@@ -1,0 +1,10 @@
+{
+  "description": "A live preview of the selected app that serves its existing pages and assets, helping developers verify the interface and deployment readiness.",
+  "robots": {
+    "index": false
+  },
+  "accessibility": {
+    "addBypassLinks": false,
+    "ignoreReducedMotion": false
+  }
+}

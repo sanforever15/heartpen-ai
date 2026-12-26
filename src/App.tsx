@@ -1,0 +1,129 @@
+import { BookOpenText, MessageSquareText, Globe2, Users, Share2, Library, Brain, Cpu, Settings, WifiOff, Wifi, Check, Loader2, AlertTriangle } from 'lucide-react'
+import { MODULES, BOOKS } from './data'
+import { useApp } from './store'
+import { Empty } from './ui'
+import { Bookshelf, WritingDesk, Outline, Versions } from './pages/creation'
+import { ChatPage, ReviewPage, PlotPage, PreviewDrawer } from './pages/ai'
+import { WorldOverview, WorldHistory, WorldMap, PowerSystem } from './pages/world'
+import { Roster, Profile, Growth } from './pages/people'
+import { GraphPage, GraphList } from './pages/graph'
+import { SearchPage, AnalysisPage, CardsPage } from './pages/library'
+import { Summaries, Foreshadows, Consistency } from './pages/memory'
+import { Providers, TaskModels, Costs } from './pages/models'
+import { SettingsModal, BackupModal, EvidenceDrawer, FinalizeDrawer, ConfirmHost } from './pages/global'
+
+const ICONS: Record<string, any> = { creation: BookOpenText, ai: MessageSquareText, world: Globe2, people: Users, graph: Share2, library: Library, memory: Brain, models: Cpu }
+
+const VIEWS: Record<string, () => any> = {
+  C01: Bookshelf, C03: WritingDesk, C04: Outline, C05: Versions,
+  A01: ChatPage, A04: ReviewPage, A05: PlotPage,
+  W01: WorldOverview, W03: WorldHistory, W04: WorldMap, W05: PowerSystem,
+  H01: Roster, H02: Profile, H03: Growth,
+  G01: GraphPage, G04: GraphList,
+  L01: SearchPage, L04: AnalysisPage, L05: CardsPage,
+  M01: Summaries, M03: Foreshadows, M04: Consistency,
+  P01: Providers, P03: TaskModels, P04: Costs,
+}
+const NEEDS_BOOK = (code: string) => !['C01', 'P01', 'P03', 'P04'].includes(code)
+
+export default function App() {
+  const a = useApp()
+  const { page, go, module, book, setBook, prefs, saveState, savedAt, observer, setObserver, viewChapter, setViewChapter, providers, ui, open, toast, setToast, undoCommit } = a
+  const mod = MODULES.find((m) => m.id === module)!
+  const View = VIEWS[page]
+  const bookInfo = BOOKS.find((b) => b.id === book)
+  const connected = providers.filter((p: any) => p.status === 'ok' && !(prefs.offline && p.kind === '云端')).length
+  const fullBleed = page === 'C03'
+
+  return (
+    <div className="app" style={{ ['--fs' as any]: prefs.fontSize + 'px', ['--lh' as any]: prefs.lineHeight }}>
+      <nav className="nav" aria-label="一级导航">
+        <div className="brand"><span className="seal">心</span><div><b>心笔AI</b><small>heartpen</small></div></div>
+        <ul>
+          {MODULES.map((m) => {
+            const I = ICONS[m.id]
+            return (
+              <li key={m.id}>
+                <button className={module === m.id ? 'on' : ''} onClick={() => go(m.pages[0][0])}>
+                  <I size={17} /> <span>{m.name}</span>
+                </button>
+              </li>
+            )
+          })}
+        </ul>
+        <div className="nav-foot">
+          <button onClick={() => open('settings')}><Settings size={16} /> 偏好与隐私</button>
+          <div className="conn">
+            {prefs.offline ? <><WifiOff size={13} /> 纯离线模式</> : <><Wifi size={13} /> {connected} 个模型通道可用</>}
+          </div>
+        </div>
+      </nav>
+
+      <div className="main">
+        <header className="topbar">
+          <div className="crumb">
+            {bookInfo ? (
+              <>
+                <b>《{bookInfo.title}》</b>
+                <span className="muted">/ {mod.name} / {mod.pages.find((p) => p[0] === page)?.[1] ?? '审阅'}</span>
+              </>
+            ) : <span className="muted">未打开作品 · {mod.name}</span>}
+          </div>
+          <div className="top-ctl">
+            {bookInfo && (
+              <>
+                <label className="field-inline">章节
+                  <select value={viewChapter} onChange={(e) => setViewChapter(Number(e.target.value))}>
+                    {[5, 9, 10, 11, 12, 13, 14, 15, 16, 18].map((n) => <option key={n} value={n}>第 {n} 章</option>)}
+                  </select>
+                </label>
+                <label className="field-inline">视角
+                  <select value={observer} onChange={(e) => setObserver(e.target.value)}>
+                    <option>作者</option><option>读者</option><option>沈砚</option>
+                  </select>
+                </label>
+              </>
+            )}
+            <span className={`savestate ${saveState}`}>
+              {saveState === 'saved' && <><Check size={13} /> 本地已保存 {savedAt}</>}
+              {saveState === 'typing' && <>输入中…</>}
+              {saveState === 'saving' && <><Loader2 size={13} className="spin" /> 保存中</>}
+              {saveState === 'failed' && <><AlertTriangle size={13} /> 尚未保存,请另存副本</>}
+            </span>
+          </div>
+        </header>
+
+        <div className="subnav" role="tablist">
+          {mod.pages.map(([code, name]) => (
+            <button key={code} role="tab" aria-selected={page === code} className={page === code ? 'on' : ''} onClick={() => go(code)}>{name}</button>
+          ))}
+          {page === 'A04' && null}
+        </div>
+
+        <main className={`content ${fullBleed ? 'bleed' : ''}`}>
+          {NEEDS_BOOK(page) && !book ? (
+            <Empty title="请先选择一部作品" desc="该页面依据当前作品的章节与设定展示内容。可先从书架打开作品,也可以先去模型中心配置模型。"
+              action={<div className="row gap"><button className="btn primary" onClick={() => setBook('b1')}>打开《雾港》</button><button className="btn" onClick={() => go('C01')}>前往书架</button><button className="btn" onClick={() => go('P01')}>配置模型</button></div>} />
+          ) : book && book !== 'b1' && !['creation', 'models'].includes(module) ? (
+            <Empty title="这部作品还没有设定内容" desc="示例数据只在《雾港》中提供。可以切换到《雾港》体验完整流程。"
+              action={<button className="btn primary" onClick={() => setBook('b1')}>切换到《雾港》</button>} />
+          ) : <View />}
+        </main>
+      </div>
+
+      {ui.preview && <PreviewDrawer />}
+      {ui.evidence && <EvidenceDrawer />}
+      {ui.finalize && <FinalizeDrawer />}
+      {ui.settings && <SettingsModal />}
+      {ui.backup && <BackupModal />}
+      <ConfirmHost />
+      {toast && (
+        <div className="toast" role="status">
+          {toast.text}
+          {toast.undo && <button onClick={undoCommit}>撤销</button>}
+          <button className="x" onClick={() => setToast(null)} aria-label="关闭">×</button>
+        </div>
+      )}
+    </div>
+  )
+}

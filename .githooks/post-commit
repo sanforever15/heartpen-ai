@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$(git branch --show-current)" = dev ] || exit 0
+git push --no-follow-tags -u origin refs/heads/dev:refs/heads/dev ||
+  echo '自动推送失败。本地提交已保留，请检查远端后重试。' >&2

@@ -1,0 +1,31 @@
+#!/bin/sh
+set -eu
+[ "$(git branch --show-current)" = dev ] || exit 0
+git diff --cached --quiet && exit 0
+git cat-file -e HEAD:version.md 2>/dev/null || exit 0
+
+read_version() {
+  git show "$1:version.md" | sed -nE 's/^当前版本：([0-9]+\.[0-9]+\.[0-9]+)$/\1/p'
+}
+old=$(read_version HEAD)
+current=$(read_version "")
+if [ -z "$old" ] || [ -z "$current" ]; then
+  echo '请检查 version.md 的当前版本号。' >&2
+  exit 1
+fi
+[ "$current" = "$old" ] || exit 0
+if ! git diff --quiet -- version.md || [ -L version.md ]; then
+  echo 'version.md 有未暂存的修改，请先检查。' >&2
+  exit 1
+fi
+IFS=. read -r x y z <<EOF
+$old
+EOF
+case "$(git config --get heartpen.change || true)" in
+  large) next="$x.$((y+1)).0" ;;
+  *) next="$x.$y.$((z+1))" ;;
+esac
+sed -i "s/^当前版本：.*/当前版本：$next/" version.md
+git add -- version.md
+[ "$(read_version "")" = "$next" ]
+echo "心笔AI 版本 $old → $next"

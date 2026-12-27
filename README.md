@@ -8,7 +8,11 @@
 
 后续前端统一使用 **React + TypeScript + Vite**。在项目根目录运行 `pnpm install --frozen-lockfile` 安装锁定依赖，`pnpm dev` 启动开发服务，`pnpm build` 生成前端构建产物。
 
-新增页面沿用 `src/pages` 与 `src/App.tsx` 中的页面编号。共享状态由 `src/store.tsx` 管理，复用 `src/ui.tsx` 和 `src/styles.css`。桌面端计划通过 Electron 接入同一套 React 页面。
+新增页面沿用 `src/pages` 与 `src/App.tsx` 中的页面编号。共享状态由 `src/store.tsx` 管理，复用 `src/ui.tsx` 和 `src/styles.css`。
+
+## 后端开发
+
+[后端开发方案](docs/后端开发方案.md) 覆盖 44 个界面的业务接口、数据表、开发顺序和验收条件。下一阶段按 Wails + Go + SQLite 路线接入现有 React 前端，Python 按需承担本地计算。先验证离线写作和重启恢复，再接入真实模型。
 
 项目采用独立开发路线。其他小说软件仅用于竞品研究，核心业务代码、作品格式和交互设计由项目自主实现。
 
@@ -35,7 +39,9 @@
 
 [设计评审版 PDF](docs/软件设计方案.pdf) · [软件设计方案](docs/软件设计方案.md) · [高清架构图](docs/软件架构图.png) · [可编辑架构图](docs/软件架构图.drawio)
 
-![心笔AI 软件架构](docs/软件架构图.png)
+现有架构图及设计评审版 V1.2 保留了此前的 Electron 方案。下一阶段桌面集成与接口开发以[后端开发方案](docs/后端开发方案.md)为准。
+
+![心笔AI 软件架构（V1.2 历史方案）](docs/软件架构图.png)
 
 ## 文档规范
 

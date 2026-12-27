@@ -18,14 +18,16 @@ import (
 )
 
 type App struct {
-	ctx     context.Context
-	root    string
-	db      *sql.DB
-	mu      sync.Mutex
-	books   map[string]*sql.DB
-	active  string
-	models  modelState
-	library libraryJobs
+	lock     *os.File
+	readOnly bool
+	ctx      context.Context
+	root     string
+	db       *sql.DB
+	mu       sync.Mutex
+	books    map[string]*sql.DB
+	active   string
+	models   modelState
+	library  libraryJobs
 }
 type Project struct {
 	ID      string `json:"id"`
@@ -79,17 +81,34 @@ func openApp(root string) (*App, error) {
 	if e := os.MkdirAll(root, 0700); e != nil {
 		return nil, e
 	}
-	db, e := database(filepath.Join(root, "应用.db"), true)
+	lock, e := acquireWriter(root)
 	if e != nil {
+		return nil, e
+	}
+	a := &App{ctx: context.Background(), root: root, books: make(map[string]*sql.DB), lock: lock, readOnly: lock == nil}
+	if a.readOnly {
+		return a, nil
+	}
+	path := filepath.Join(root, "应用.db")
+	db, e := database(path, true)
+	if e != nil {
+		lock.Close()
+		return nil, e
+	}
+	if e = upgradeEditor(db, path); e != nil {
+		db.Close()
+		lock.Close()
 		return nil, e
 	}
 	_, e = db.Exec(`CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,data TEXT NOT NULL);
  INSERT OR IGNORE INTO preferences VALUES(1,'{"fontSize":17,"lineHeight":2,"offline":false}'); PRAGMA user_version=1;`)
 	if e != nil {
 		db.Close()
+		lock.Close()
 		return nil, e
 	}
-	return &App{ctx: context.Background(), root: root, db: db, books: make(map[string]*sql.DB)}, nil
+	a.db = db
+	return a, nil
 }
 func (a *App) close() {
 	a.stopModels()
@@ -99,7 +118,12 @@ func (a *App) close() {
 	for _, db := range a.books {
 		db.Close()
 	}
-	a.db.Close()
+	if a.db != nil {
+		a.db.Close()
+	}
+	if a.lock != nil {
+		a.lock.Close()
+	}
 }
 func (a *App) GetPreferences() (p Preferences, e error) {
 	var s string
@@ -133,7 +157,14 @@ func (a *App) project(id string) (*sql.DB, error) {
 	if db := a.books[id]; db != nil {
 		return db, nil
 	}
-	db, e := database(filepath.Join(a.root, id+".db"), false)
+	path := filepath.Join(a.root, id+".db")
+	var db *sql.DB
+	var e error
+	if a.readOnly {
+		db, e = readOnlyDB(path)
+	} else {
+		db, e = database(path, false)
+	}
 	if e == nil {
 		a.books[id] = db
 	}

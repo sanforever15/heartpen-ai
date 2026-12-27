@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
 import { Plus, DatabaseBackup, PanelRight, PanelLeft, History } from 'lucide-react'
 import { Badge, Empty, Modal, PageHead, Tabs, Toggle } from '../ui'
 import { useApp } from '../store'
@@ -85,13 +85,24 @@ function Import({onClose}){
 
 function Desk(){
   const {book,sections,chapter,paras,edit,manual,go,run,flush,busy,composing,showToast,setSel,focus,setFocus,switchChapter}=useApp()
-  const input=useRef<HTMLTextAreaElement>()
+  const {editor:input}=useApp()
   const [chat,toggle]=useState(true)
   const [tree,fold]=useState(true)
   const [exporting,send]=useState(false)
   const [all,range]=useState(false)
   const [md,markdown]=useState(false)
   const text=paras.join('\n')
+  useEffect(()=>{
+    const el=input.current
+    if(focus)return
+    let live=true
+    api.GetCursor(book,chapter.id).then(mark=>{
+      if(!live||mark.version!==chapter.version||el.value!==text||document.activeElement===el)return
+      el.setSelectionRange(mark.start,mark.end)
+      select(el)
+    }).catch(showToast)
+    return ()=>{live=false}
+  },[book,chapter.id])
   useEffect(()=>{
     if(!focus)return
     const i=chapter.blocks.findIndex(b=>b.id===focus)

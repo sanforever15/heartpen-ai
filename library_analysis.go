@@ -87,29 +87,41 @@ var analysisPatterns = map[string]*regexp.Regexp{
 	"伏笔":   regexp.MustCompile(`原来|竟是|当初|想起|终于明白|不知为何|似曾相识|秘密|谜|预感`),
 }
 
+type ChapterAnalysis struct {
+	Status   string `json:"status"`
+	Chapter  string `json:"chapter"`
+	Body     string `json:"body"`
+	Evidence string `json:"evidence"`
+	Warning  string `json:"warning"`
+}
+
 type AnalysisRun struct {
-	ID                     string `json:"id"`
-	Status                 string `json:"status"`
-	Chapter                string `json:"chapter"`
-	Body                   string `json:"body"`
-	Evidence               string `json:"evidence"`
-	Warning                string `json:"warning"`
+	ID string `json:"id"`
+	ChapterAnalysis
+	Total                  int               `json:"total"`
+	Done                   int               `json:"done"`
+	Results                []ChapterAnalysis `json:"results"`
 	source, revision, book string
 }
 
-// ponytail: 单窗口一次只保留一章候选，多窗口再按运行编号分别管理。
+// ponytail: 单窗口一次只保留一个任务的候选，多窗口再按运行编号分别管理。
 type libraryJobs struct {
 	sync.Mutex
-	wg      sync.WaitGroup
-	run     AnalysisRun
-	cancel  context.CancelFunc
-	stopped bool
+	wg         sync.WaitGroup
+	run        AnalysisRun
+	cancel     context.CancelFunc
+	stopVector context.CancelFunc
+	stopped    bool
 }
 
 func (a *App) clearAnalysis(source string) {
 	j := &a.library
 	j.Lock()
 	defer j.Unlock()
+	if j.stopVector != nil {
+		j.stopVector()
+		j.stopVector = nil
+	}
 	if source != "" && j.run.source != source {
 		return
 	}
@@ -131,25 +143,43 @@ const localRights = `g.revoked='' AND json_extract(g.rights,'$.local')=1 AND (js
 
 func libraryToday() string { return time.Now().Format(time.DateOnly) }
 func (a *App) StartAnalysis(book, source string, chapter int, kind string, python bool) (string, error) {
-	if chapter < 0 || chapter >= 10000 || analysisPatterns[kind] == nil || a.activeProject() != book {
+	whole := chapter == -1
+	if chapter < -1 || chapter >= 10000 || analysisPatterns[kind] == nil || a.activeProject() != book {
 		return "", errors.New("请核对作品、章节和分析类型")
 	}
 	db, err := a.libraryDB(book)
 	if err != nil {
 		return "", err
 	}
-	r := AnalysisRun{ID: newID(), Status: "running", book: book, source: source}
+	r := AnalysisRun{ID: newID(), book: book, source: source}
+	r.Status = "running"
 	var title, name string
-	var body []byte
+	var body, headings []byte
 	path := fmt.Sprintf("$[%d]", chapter)
-	err = db.QueryRow(`SELECT e.title,s.name,g.revision,json_extract(s.chapters,?),json_extract(s.body,?) FROM sources s JOIN grants g ON s.id=g.source_id JOIN catalog_entries e ON s.entry_id=e.id WHERE s.id=? AND `+localRights, path, path, source, libraryToday()).Scan(&title, &name, &r.revision, &r.Chapter, &body)
+	if whole {
+		path = "$"
+	}
+	err = db.QueryRow(`SELECT e.title,s.name,g.revision,s.chapters,json_extract(s.body,?) FROM sources s JOIN grants g ON s.id=g.source_id JOIN catalog_entries e ON s.entry_id=e.id WHERE s.id=? AND `+localRights, path, source, libraryToday()).Scan(&title, &name, &r.revision, &headings, &body)
 	if err != nil {
 		return "", errGrant
 	}
-	var paras []string
-	if json.Unmarshal(body, &paras) != nil || len(paras) == 0 {
-		return "", errors.New("当前章节没有可分析的段落")
+	var titles []string
+	var chapters [][]string
+	if json.Unmarshal(headings, &titles) != nil || len(titles) == 0 || chapter >= len(titles) {
+		return "", errors.New("章节不存在")
 	}
+	if whole {
+		if json.Unmarshal(body, &chapters) != nil || len(chapters) != len(titles) {
+			return "", errors.New("分章资料损坏")
+		}
+	} else {
+		titles = titles[chapter : chapter+1]
+		chapters = make([][]string, 1)
+		if json.Unmarshal(body, &chapters[0]) != nil || len(chapters[0]) == 0 {
+			return "", errors.New("当前章节没有可分析的段落")
+		}
+	}
+	r.Total = len(chapters)
 	j := &a.library
 	j.Lock()
 	defer j.Unlock()
@@ -159,23 +189,58 @@ func (a *App) StartAnalysis(book, source string, chapter int, kind string, pytho
 	if j.cancel != nil {
 		j.cancel()
 	}
-	ctx, cancel := context.WithTimeout(a.ctx, 30*time.Second)
+	ctx, cancel := context.WithCancel(a.ctx)
 	j.run, j.cancel = r, cancel
 	j.wg.Add(1)
 	go func(r AnalysisRun) {
 		defer j.wg.Done()
 		defer cancel()
-		r.analyze(ctx, paras, kind, python, title+" · "+name)
-		if a.activeProject() != book || !r.valid(db) {
-			r = AnalysisRun{ID: r.ID, book: book, Status: "failed", Warning: "作品或许可已变更，分析结果已丢弃"}
-		}
-		j.Lock()
-		defer j.Unlock()
-		if j.run.ID == r.ID && j.run.Status == "running" {
-			j.run = r
+		for i, paras := range chapters {
+			if ctx.Err() != nil || a.activeProject() != book || !r.valid(db) {
+				j.discard(r.ID)
+				return
+			}
+			r.ChapterAnalysis = ChapterAnalysis{Chapter: titles[i]}
+			if len(paras) == 0 {
+				r.Status = "failed"
+				r.Warning = "本章没有正文，已跳过"
+			} else {
+				part, finish := context.WithTimeout(ctx, 30*time.Second)
+				r.analyze(part, paras, kind, python, title+" · "+name)
+				finish()
+			}
+			if ctx.Err() != nil || a.activeProject() != book || !r.valid(db) {
+				j.discard(r.ID)
+				return
+			}
+			if whole {
+				r.Results = append(r.Results, r.ChapterAnalysis)
+			}
+			r.Done++
+			j.Lock()
+			if j.run.ID != r.ID || j.run.Status != "running" {
+				j.Unlock()
+				return
+			}
+			j.run.Done = r.Done
+			if r.Done == r.Total {
+				if whole {
+					r.ChapterAnalysis = ChapterAnalysis{Status: "completed"}
+				}
+				j.run = r
+			}
+			j.Unlock()
 		}
 	}(r)
 	return r.ID, nil
+}
+
+func (j *libraryJobs) discard(id string) {
+	j.Lock()
+	defer j.Unlock()
+	if j.run.ID == id && j.run.Status == "running" {
+		j.run = AnalysisRun{}
+	}
 }
 
 func (r *AnalysisRun) analyze(ctx context.Context, paras []string, kind string, python bool, source string) {
@@ -258,11 +323,15 @@ func (a *App) CancelAnalysis(book, id string) error {
 		return errGrant
 	}
 	j.cancel()
-	j.run = AnalysisRun{ID: id, book: book, Status: "cancelled"}
+	j.run = AnalysisRun{ID: id, book: book, ChapterAnalysis: ChapterAnalysis{Status: "cancelled"}}
 	return nil
 }
 
 func (a *App) SaveNote(book, id, title string) (string, error) {
+	return a.SaveChapterNote(book, id, -1, title)
+}
+
+func (a *App) SaveChapterNote(book, id string, chapter int, title string) (string, error) {
 	title = strings.TrimSpace(title)
 	if title == "" || len(title) > 512 {
 		return "", errors.New("请核对素材卡标题")
@@ -270,6 +339,14 @@ func (a *App) SaveNote(book, id, title string) (string, error) {
 	r, err := a.GetAnalysisRun(book, id)
 	if err != nil || r.Status != "completed" {
 		return "", errGrant
+	}
+	if len(r.Results) > 0 {
+		if chapter < 0 || chapter >= len(r.Results) || r.Results[chapter].Status != "completed" {
+			return "", errors.New("请选择已完成分析的章节")
+		}
+		r.ChapterAnalysis = r.Results[chapter]
+	} else if chapter != -1 {
+		return "", errors.New("本次分析为单章")
 	}
 	db, err := a.project(book)
 	if err != nil {

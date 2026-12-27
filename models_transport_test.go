@@ -34,7 +34,7 @@ func TestModelStream(t *testing.T) {
 			io.WriteString(w, tc.data)
 		}))
 		var out string
-		in, n, err := streamModel(context.Background(), Provider{URL: s.URL, Model: "m", Channel: tc.channel}, "", "固定文本", 10, func(chunk string) error { out += chunk; return nil })
+		in, n, err := streamModel(context.Background(), Provider{URL: s.URL, Model: "m", Channel: tc.channel}, "", "固定文本", 10, nil, func(chunk string) error { out += chunk; return nil })
 		s.Close()
 		if err != nil || out != "海" || in != 6 || n != 1 {
 			t.Fatalf("%v %s %d %d", err, out, in, n)
@@ -55,7 +55,7 @@ func TestModelNoRedirectOrPartialSuccess(t *testing.T) {
 	}))
 	defer s.Close()
 	for _, url := range []string{s.URL + "/r", s.URL} {
-		_, _, err := streamModel(context.Background(), Provider{URL: url, Model: "m", Channel: "local"}, "", "示例", 10, func(string) error { return nil })
+		_, _, err := streamModel(context.Background(), Provider{URL: url, Model: "m", Channel: "local"}, "", "示例", 10, nil, func(string) error { return nil })
 		if err == nil {
 			t.Fatal("未拒绝跳转或截断")
 		}

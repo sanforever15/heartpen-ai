@@ -4,12 +4,13 @@ import { api } from '../desktop'
 import { useApp } from '../store'
 import { Badge, Confirm, Empty, Modal, PageHead, Toggle } from '../ui'
 
-export const tasks = ['构思', '续写', '改写', '润色', '剧情推演']
+export const tasks = ['构思', '续写', '改写', '润色', '剧情推演','前情摘要','一致性检查']
 const channels = {
   openai: ['OpenAI', 'https://api.openai.com/v1'],
   claude: ['Claude', 'https://api.anthropic.com/v1'],
   compat: ['OpenAI 兼容服务', ''],
   local: ['本地兼容服务', 'http://127.0.0.1:11434/v1'],
+  codex: ['Codex CLI · OpenAI 云端', 'https://api.openai.com/v1'],
 }
 export const money = (amount: number, cur: string) => amount == null ? '费用未知' : cur + ' ' + amount.toLocaleString('zh-CN', { maximumFractionDigits: 9 })
 
@@ -75,7 +76,7 @@ export function DesktopProviders() {
         <div className="row gap"><span className="seal" style={{ background: p.channel === 'local' ? 'var(--jade)' : 'var(--slate)' }}>{p.channel === 'local' ? <Cpu size={16} /> : <Cloud size={16} />}</span>
           <div><h4>{p.name}</h4><div className="sm muted">{channels[p.channel][0]} · {p.model}</div></div>
         </div>
-        <Badge tone={usable.includes(p) && p.tested ? 'green' : 'gray'}>{!p.enabled ? '已禁用' : !usable.includes(p) ? '离线停用' : p.tested ? '流式文本已验证' : '待验证'}</Badge>
+        <Badge tone={usable.includes(p) && p.tested ? 'green' : 'gray'}>{!p.enabled ? '已禁用' : !usable.includes(p) ? '离线停用' : p.tested ? (p.channel === 'codex' ? '文本生成已验证' : '流式文本已验证') : '待验证'}</Badge>
       </div>
       <p className="sm mt">{p.url}</p>
       <p className="sm muted">{p.hasKey ? '密钥已保存在系统凭据库' : '未使用密钥'}</p>
@@ -87,14 +88,27 @@ export function DesktopProviders() {
       </div>
     </section>)}</div>
     {busy && !edit && <p role="status" className="muted mt">正在处理…</p>}
-    {test && <Confirm title="检测流式文本生成" danger={false} body={<>{test.url} · {test.model} 将收到固定短句“请只回复 OK”，最多生成 32 tokens。此次测试可能收费，不包含正文。</>} confirmText="确认检测" onClose={() => setTest(null)} onConfirm={() => save(() => api.TestProvider(test.id), '连接成功，模型已返回流式文本')} />}
+    {test && <Confirm title="检测文本生成" danger={false} body={<>{test.url} · {test.model} 将收到固定短句“请只回复 OK”，输出上限 32 tokens。此次测试可能收费，不包含正文。</>} confirmText="确认检测" onClose={() => setTest(null)} onConfirm={() => save(() => api.TestProvider(test.id), '连接成功，模型已返回文本')} />}
     {edit && <Modal title={edit.id ? '配置连接' : '添加模型连接'} onClose={() => configure()} footer={<><button className="btn" onClick={() => configure()}>取消</button><button className="btn primary" disabled={busy || !edit.model.trim() || !edit.url.trim()} onClick={() => save(() => api.SaveProvider(edit, key), '已保存，可单独检测连接')}>保存连接</button></>}>
       <label className="label">通道<select className="select" value={edit.channel} disabled={!!edit.id} onChange={e => {
         const channel = e.target.value
         setKey('')
         setEdit({ ...edit, channel, url: channels[channel][1], model: '' })
-      }}>{Object.entries(channels).map(([id, [name]]) => <option key={id} value={id}>{name}</option>)}<option disabled>Codex CLI（未验证只读隔离，暂不可用）</option></select></label>
-      <label className="label">接口根地址<input className="input" value={edit.url} readOnly={['claude', 'openai'].includes(edit.channel)} onChange={e => setEdit({ ...edit, url: e.target.value })} placeholder="https://api.example.com/v1" /></label>
+      }}>{Object.entries(channels).map(([id, [name]]) => <option key={id} value={id}>{name}</option>)}</select></label>
+      {edit.channel === 'codex' && <>
+        <p className="callout warn sm">仅支持已核验的 Windows x64 0.163.0 版 codex.exe。CLI 在临时目录只读运行，需独立 API 密钥，会联网并可能收费。纯离线或硬预算下禁用。</p>
+        <button className="btn sm mt-sm" disabled={busy} onClick={async () => {
+          setBusy(true)
+          setError('')
+          try {
+            const cli = await api.PickCodex()
+            if (cli) setEdit(p => p && { ...p, cli })
+          } catch (e) { setError(String(e)) }
+          finally { setBusy(false) }
+        }}>选择并核验 codex.exe</button>
+        <p className="sm muted" style={{ overflowWrap: 'anywhere' }}>{edit.cli || '尚未选择'}</p>
+      </>}
+      <label className="label">接口根地址<input className="input" value={edit.url} readOnly={['claude', 'openai', 'codex'].includes(edit.channel)} onChange={e => setEdit({ ...edit, url: e.target.value })} placeholder="https://api.example.com/v1" /></label>
       <div className="grid g2">
         <label className="label">连接名称<input className="input" value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} placeholder="默认使用模型名" /></label>
         <label className="label">模型 ID<input className="input" value={edit.model} onChange={e => setEdit({ ...edit, model: e.target.value })} /></label>

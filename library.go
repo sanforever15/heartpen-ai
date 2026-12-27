@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sys/windows/registry"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"regexp"
@@ -112,13 +114,42 @@ func (a *App) SearchCatalog(book, q string, online bool) (CatalogResult, error) 
 	return result, nil
 }
 
+// 只对公开目录查询采用 Windows 已启用的本机 HTTP 代理。
+func catalogProxy(req *http.Request) (*url.URL, error) {
+	if p, err := http.ProxyFromEnvironment(req); p != nil || err != nil {
+		return p, err
+	}
+	k, err := registry.OpenKey(registry.CURRENT_USER, `Software\Microsoft\Windows\CurrentVersion\Internet Settings`, registry.QUERY_VALUE)
+	if err != nil {
+		return nil, nil
+	}
+	defer k.Close()
+	if enabled, _, _ := k.GetIntegerValue("ProxyEnable"); enabled != 1 {
+		return nil, nil
+	}
+	server, _, _ := k.GetStringValue("ProxyServer")
+	for _, item := range strings.Split(server, ";") {
+		protocol, address, ok := strings.Cut(strings.TrimSpace(item), "=")
+		if !ok {
+			address = protocol
+		} else if protocol != "https" {
+			continue
+		}
+		u, e := url.Parse("http://" + strings.TrimPrefix(address, "http://"))
+		if e == nil && u.User == nil && u.Port() != "" && net.ParseIP(u.Hostname()).IsLoopback() {
+			return u, nil
+		}
+	}
+	return nil, nil
+}
+
 func openLibrary(ctx context.Context, q string) ([]CatalogEntry, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", "https://openlibrary.org/search.json?fields=title,author_name,first_publish_year,key&limit=15&q="+url.QueryEscape(q), nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "HeartPen/1.0")
-	client := http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	client := http.Client{Transport: &http.Transport{Proxy: catalogProxy, DisableKeepAlives: true}, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err

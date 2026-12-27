@@ -8,6 +8,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	com "golang.org/x/sys/windows"
+	"os"
 	osruntime "runtime"
 	"testing"
 	"time"
@@ -21,6 +22,16 @@ func TestDesktop(t *testing.T) {
 	root := t.TempDir()
 	a, e := openApp(root)
 	must(t, e)
+	second := os.Getenv("HEARTPEN_TEST_READER") == "1"
+	if second {
+		defer a.close()
+		b, e := a.CreateProject(Project{Title: "双窗口", Mode: "短篇"})
+		must(t, e)
+		_, e = a.SaveDraft(b.ID, b.LastID, 0, []Block{{"p", "只读验证"}}, newID())
+		must(t, e)
+		a, e = openApp(root)
+		must(t, e)
+	}
 	opts := a.window()
 	opts.StartHidden = true
 	opts.SingleInstanceLock = nil
@@ -48,6 +59,15 @@ func TestDesktop(t *testing.T) {
  const click=async label=>{await wait(()=>button(label),label);button(label).click();await pause(100)}
  const input=(el,text)=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,text);el.dispatchEvent(new Event('input',{bubbles:true}))}
  try{
+ if(window.go.main.Reader){
+ await click("双窗口")
+ await click("双窗口")
+ if(!button('第一章'))throw Error('只读目录被清空')
+ await wait(()=>document.querySelector('article')?.innerText.includes('只读验证'),'只读窗口未显示最新正文')
+ if(window.go.main.App || document.querySelector('textarea') || window.go.main.Reader.SaveDraft)throw Error('只读窗口暴露编辑能力')
+ window.runtime.EventsEmit('smoke:result','通过')
+ return
+ }
  await click("新建作品")
  input(document.querySelector(".modal input"),"雾港")
  await click("创建并开始写作")
@@ -63,6 +83,7 @@ func TestDesktop(t *testing.T) {
  await click("第二章")
  if(area().value!=='')throw Error('章节串稿')
  input(area(),'新的段落')
+ area().setSelectionRange(1,3)
  const prompt=()=>document.querySelector('textarea[aria-label="对话指令"]')
  input(prompt(),'后章秘密')
  await click("第一章")
@@ -72,9 +93,20 @@ func TestDesktop(t *testing.T) {
  for(let n=0;n<10;n++){
  await click("第二章")
  if(prompt().value!=='后章秘密')throw Error('指令未恢复')
+ if(area().selectionStart!==1||area().selectionEnd!==3)throw Error('选区未恢复')
  await click("第一章")
  if(area().value!=='第一行🌧\n第二行')throw Error('快速切章丢稿')
  }
+ await click('定稿')
+ await click('确认定稿 · 0 条事实')
+ const summary=()=>document.querySelector('textarea[aria-label="前情摘要"]')
+ await wait(summary,'无摘要')
+ input(summary(),'这是一份人工编辑的摘要')
+ await click('确认保存')
+ await click('离线重建')
+ if(summary()?.value==='这是一份人工编辑的摘要')throw Error('重建后仍显示旧摘要')
+ await click('创作中心')
+ await click('继续写作')
  for(const tab of ["AI 对话","世界观","人物中心","知识图谱","灵感素材库","智能记忆","模型中心"]){
  await click(tab)
  for(const sub of document.querySelectorAll('.subnav button')){
@@ -103,6 +135,9 @@ func TestDesktop(t *testing.T) {
 		}
 	default:
 		t.Fatal("未收到测试结果")
+	}
+	if second {
+		return
 	}
 	a, e = openApp(root)
 	must(t, e)

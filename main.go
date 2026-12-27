@@ -35,10 +35,15 @@ func main() {
 
 func (a *App) window() *options.App {
 	var ready, done atomic.Bool
+	var api any = a
+	title := "心笔AI"
+	if a.readOnly {
+		api = &Reader{app: a}
+		title += " · 只读"
+	}
 	return &options.App{
-		Title: "心笔AI", Width: 1360, Height: 880, MinWidth: 1000, MinHeight: 650,
-		AssetServer:        &assetserver.Options{Assets: assets},
-		SingleInstanceLock: &options.SingleInstanceLock{UniqueId: "heartpen-ai-desktop", OnSecondInstanceLaunch: func(_ options.SecondInstanceData) { runtime.WindowShow(a.ctx); runtime.WindowUnminimise(a.ctx) }},
+		Title: title, Width: 1360, Height: 880, MinWidth: 1000, MinHeight: 650,
+		AssetServer: &assetserver.Options{Assets: assets},
 		OnStartup: func(ctx context.Context) {
 			a.ctx = ctx
 			runtime.EventsOn(ctx, "editor:ready", func(...any) { ready.Store(true) })
@@ -51,6 +56,6 @@ func (a *App) window() *options.App {
 			runtime.EventsEmit(ctx, "editor:flush")
 			return true
 		},
-		Bind: []interface{}{a},
+		Bind: []interface{}{api},
 	}
 }

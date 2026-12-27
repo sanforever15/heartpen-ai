@@ -20,6 +20,13 @@ pnpm install --frozen-lockfile
 
 在模型中心选择 OpenAI、Claude、HTTPS 兼容服务或本地回环地址，填写模型名并测试。云端测试可能计费。密钥存入 Windows 凭据管理器。先选择正文，再从随文对话发起改写，核对实际内容与目的地后确认发送。引用素材需要相符的目的地授权，采纳还需导出授权。日常写作无需模型、网络或 Python。
 
+## 模型、记忆与素材
+
+- 第二次打开应用会进入只读窗口，可刷新已提交的章节或导出本章。首个窗口关闭后，重新启动应用即可恢复写入权限。切章或正常退出时保留当前版本的光标和选区。旧版升级首次打开会在应用库旁保留 `应用.db.升级前` 快照。
+- 在模型中心添加 Codex CLI 时，选择官方 Windows x64 0.163.0 版 `codex.exe`，填写独立的 OpenAI API 密钥和可用模型。只支持已核验的二进制文件。通道只向 OpenAI Responses 接口发送一次确认内容，不复用 CLI 登录，禁用工具。开启硬预算或纯离线时不可用。运行前需为临时副本留出约 350 MB 磁盘空间。
+- 在智能记忆中定稿并勾选事实。前情摘要页可以按当前视角查找相关事实。作者可打开原文，在摘要或一致性检查中发起模型分析。预览含本章全文，确认后才会发送，模型回复须另行核对。
+- 灵感素材库支持按章或整书分析已授权的本地资料。关键词与字词重排无需安装模型。向量检索可选用 [BGE 中文小模型](https://huggingface.co/BAAI/bge-small-zh-v1.5)的 [Xenova 量化版](https://huggingface.co/Xenova/bge-small-zh-v1.5)。在程序目录运行 `.\准备向量模型.ps1` 下载并校验约 24 MB 的模型和词表。脚本需要系统 Python 能导入 NumPy 和 ONNX Runtime。本机验证版本为 NumPy 2.5.4、ONNX Runtime 1.31.0。模型文件不随安装包分发。检索时只在本机处理授权卡片，每次最多重排 256 张。
+
 ## 前端开发
 
 后续前端统一使用 **React + TypeScript + Vite**。在项目根目录运行 `pnpm install --frozen-lockfile` 安装锁定依赖，`pnpm dev` 启动开发服务，`pnpm build` 生成前端构建产物。
@@ -38,7 +45,12 @@ go vet ./...
 node 保存测试.mjs
 python python/test_worker.py
 go test -tags desktop,production,smoke -count=1 -run TestDesktop .
+$env:HEARTPEN_TEST_READER='1'
+go test -tags desktop,production,smoke -count=1 -run TestDesktop .
+Remove-Item Env:HEARTPEN_TEST_READER
 ```
+
+可选专项测试在运行 Go 测试前设置环境变量。`HEARTPEN_TEST_CODEX` 指定上述程序的绝对路径，仅连接本地模拟服务。`HEARTPEN_TEST_BGE=1` 读取 `build/bin/向量模型` 并在本机推理。`HEARTPEN_TEST_CATALOG=1` 会联网查询公开书目《简·爱》。默认测试不请求付费模型。
 
 项目采用独立开发路线。其他小说软件仅用于竞品研究，核心业务代码、作品格式和交互设计由项目自主实现。
 

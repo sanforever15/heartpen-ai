@@ -172,6 +172,10 @@ function Analysis() {
   const [python, setPython] = useState(false)
   const [job, setJob] = useState('')
   const [result, setResult] = useState<any>()
+  const [whole, setWhole] = useState(false)
+  const [saved, setSaved] = useState<number[]>([])
+  const [saving, setSaving] = useState(false)
+  const candidate = result?.results?.[chapter] || result
   const source = sources.find(s => s.id === id)
   const running = useRef('')
   const mounted = useRef(true)
@@ -180,6 +184,7 @@ function Analysis() {
     running.current = ''
     setJob('')
     setResult(undefined)
+    setSaved([])
   }
   useEffect(() => {
     mounted.current = true
@@ -206,16 +211,16 @@ function Analysis() {
     stop()
     setJob('pending')
     try {
-      const run = await api.StartAnalysis(book,id,chapter,kind,python && kind === '节奏')
+      const run = await api.StartAnalysis(book,id,whole ? -1 : chapter,kind,python && kind === '节奏')
       if (!mounted.current) { await api.CancelAnalysis(book,run); return }
       running.current = run
       setJob(run)
       while (running.current === run) {
         const res = await api.GetAnalysisRun(book,run)
         if (running.current !== run) return
+        setResult(res)
         if (res.status !== 'running') {
-          setResult(res)
-          setTitle(res.chapter + ' · ' + kind)
+          setTitle((res.results?.[chapter] || res).chapter + ' · ' + kind)
           setJob('')
           return
         }
@@ -224,15 +229,21 @@ function Analysis() {
     } catch(e) { stop(); showToast(String(e)) }
   }
   const save = async () => {
+    setSaving(true)
     try {
-      await api.SaveNote(book,result.id,title)
+      if (whole) {
+        await api.SaveChapterNote(book,result.id,chapter,title)
+        setSaved(items => [...items,chapter])
+      } else await api.SaveNote(book,result.id,title)
       showToast('素材卡已保存')
-      go('L05')
+      if (!whole) go('L05')
     } catch(e) { showToast(String(e)) }
+    finally { setSaving(false) }
   }
   return <>
     <PageHead title="拆书分析" desc="按章在本地统计节奏或定位关键词。请核对原文证据，再保存为素材卡。"
-      actions={<button className="btn" onClick={() => go('L01')}>管理书目与授权</button>} />
+      actions={<><button className="btn" onClick={() => go('L01')}>管理书目与授权</button>
+        <button className="btn" onClick={() => go('L05')}>我的素材卡</button></>} />
     {!!entries.length && <div className="row gap card">
       <select className="select grow" disabled={!!job} value={entry} aria-label="书目" onChange={e => {stop();setEntry(e.target.value)}}>
         {entries.map(e => <option key={e.id} value={e.id}>{[e.title,e.author,e.edition].filter(Boolean).join(' · ')}</option>)}
@@ -244,7 +255,11 @@ function Analysis() {
     {!source ? <Empty title="暂无可分析的资料" desc="选择其他书目，或在小说搜索中关联有权使用的文本。" /> :
       <div className="grid mt" style={{gridTemplateColumns:'minmax(145px,25%) minmax(0,1fr)'}}>
         <div className="card side-list" style={{maxHeight:'60vh',overflow:'auto'}}>
-          {source.chapters.map((ch,i) => <button key={i} className={chapter === i ? 'on' : ''} disabled={!!job} onClick={() => {stop();setChapter(i)}}>{ch}</button>)}
+          {source.chapters.map((ch,i) => <button key={i} className={chapter === i ? 'on' : ''} disabled={!!job} onClick={() => {
+            if (whole) setTitle(ch+' · '+kind)
+            else stop()
+            setChapter(i)
+          }}>{ch}{result?.results?.[i]?.status === 'failed' ? '（失败）' : saved.includes(i) ? '（已存）' : ''}</button>)}
         </div>
         <div className="card">
           <div className="row gap wrap">
@@ -252,14 +267,16 @@ function Analysis() {
             <span className="grow"/>
             {job ? <button className="btn" disabled={job==='pending'} onClick={stop}>取消分析</button> : <button className="btn primary" onClick={start}>执行分析</button>}
           </div>
+          <label className="check mt"><input type="checkbox" checked={whole} disabled={!!job} onChange={e=>{stop();setWhole(e.target.checked)}}/>分析整书（共 {source.chapters.length} 章），逐章核实后保存</label>
           {kind === '节奏' && <label className="check mt"><input type="checkbox" checked={python} disabled={!!job} onChange={e=>{stop();setPython(e.target.checked)}}/>使用系统 Python 分句，缺失时回退至标点统计</label>}
-          {!!job && <p role="status" className="sm muted mt">正在分析 {source.chapters[chapter]}…</p>}
-          {result?.warning && <p role="status" className="callout warn mt">{result.warning}</p>}
-          {result?.status === 'completed' && <>
-            <p className="mt">{result.body}</p>
-            <p className="callout info sm mt" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{result.evidence}</p>
+          {!!job && <p role="status" className="sm muted mt">正在分析 {source.chapters[whole ? result?.done || 0 : chapter]}…{whole && result && (' 已完成 '+result.done+' / '+result.total+' 章')}</p>}
+          {result?.results && <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {result.results.filter((r:any)=>r.status==='failed').length} 章。点击左侧章节查看证据。切换任务会清除未保存的结果。</p>}
+          {candidate?.warning && <p role="status" className="callout warn mt">{candidate.warning}</p>}
+          {candidate?.status === 'completed' && <>
+            <p className="mt">{candidate.body}</p>
+            <p className="callout info sm mt" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{candidate.evidence}</p>
             <label className="label">素材卡标题<input className="input" value={title} maxLength={150} onChange={e=>setTitle(e.target.value)}/></label>
-            <button className="btn primary mt" disabled={!title.trim()} onClick={save}>核实并保存素材卡</button>
+            <button className="btn primary mt" disabled={saving || !title.trim() || saved.includes(chapter)} onClick={save}>{saved.includes(chapter) ? '本章已保存' : '核实并保存素材卡'}</button>
           </>}
         </div>
       </div>}
@@ -271,13 +288,26 @@ function Cards() {
   const [q,setQ] = useState('')
   const [cards,setCards] = useState<Note[]>([])
   const [picked,pick] = useState<string[]>([])
+  const [mode,setMode] = useState('keyword')
+  const [working,workingOn] = useState(false)
+  const [notice,report] = useState('')
   useEffect(() => {
     let stale = false
+    report('')
+    setCards([])
+    workingOn(true)
     const timer = setTimeout(() => {
-      api.SearchNotes(book,q).then((items:Note[]) => { if (!stale) setCards(items) }).catch((e:any)=>showToast(String(e)))
-    },150)
+      const search = mode==='vector'&&q.trim()?api.VectorNotes:mode==='keyword'?api.SearchNotes:api.RankNotes
+      search(book,q).catch(e=>{
+        if(stale)return []
+        if(mode!=='vector')throw e
+        report(String(e)+'，本次已切换为字词重排。')
+        return api.RankNotes(book,q)
+      }).then((items:Note[]) => { if (!stale) setCards(items) })
+        .catch(e=>{if(!stale)showToast(String(e))}).finally(()=>{if(!stale)workingOn(false)})
+    },mode==='vector'?650:150)
     return () => {clearTimeout(timer); stale = true}
-  },[q])
+  },[book,q,mode])
   const add = () => {
     const ids = [...new Set([...noteRefs(book),...picked])]
     if (ids.length > 20) return showToast('每次对话最多引用 20 张素材卡')
@@ -288,7 +318,14 @@ function Cards() {
     <PageHead title="素材卡检索" desc="仅展示本地许可有效的素材。加入对话后，发送前将再次核验目的地与授权。"
       actions={<><button className="btn" onClick={()=>go('L04')}>拆书分析</button><button className="btn primary" disabled={!picked.length} onClick={add}>加入本次对话（{picked.length}）</button></>} />
     <input type="search" className="input" value={q} aria-label="搜索素材卡" placeholder="检索标题、分析方法或证据" onChange={e=>setQ(e.target.value)} />
-    {!cards.length ? <Empty title="暂无匹配的素材卡" desc="在拆书分析中核实并保存素材卡后可在这里检索。" /> :
+    <div className="row gap mt-sm wrap">
+      <select aria-label="检索方式" className="select" style={{width:180}} value={mode} onChange={e=>setMode(e.target.value)}>
+        <option value="keyword">关键词</option><option value="terms">字词与近义词重排</option><option value="vector">中文向量模型 · BGE</option>
+      </select>
+      <span className="sm muted">{mode==='vector'?'仅本机计算，最多对 256 张候选卡排序，显示最相关的 20 张。':'只检索当前作品授权有效的素材卡。'}</span>
+    </div>
+    {notice&&<p role="status" className="callout warn mt">{notice}</p>}
+    {working?<p role="status" className="muted mt">正在本机检索…</p>:!cards.length ? <Empty title="暂无匹配的素材卡" desc="在拆书分析中核实并保存素材卡后可在这里检索。" /> :
       <div className="grid ga mt">{cards.map(n => <div className="card" key={n.id} style={{overflowWrap:'anywhere'}}>
         <label className="check"><input type="checkbox" checked={picked.includes(n.id)} onChange={e=>pick(e.target.checked?[...picked,n.id]:picked.filter(id=>id!==n.id))}/><b>{n.title}</b></label>
         <p className="mt-sm">{n.body}</p>

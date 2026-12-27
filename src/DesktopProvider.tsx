@@ -26,6 +26,8 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   const [focus,setFocus]=useState('')
   const timer=useRef<number>()
   const session=useRef<ReturnType<typeof writer>>()
+  const editor=useRef<HTMLTextAreaElement>(null)
+  const projectId=useRef('')
   const lock=useRef(false)
   const composing=useRef(false)
 
@@ -42,7 +44,14 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   }
   async function flush() {
     if(composing.current) throw Error('请先完成中文选词')
-    await session.current?.flush()
+    const current=session.current
+    const el=editor.current
+    await current?.flush()
+    if(current && current===session.current && el && el===editor.current) {
+      const c=current.current()
+      await api.SaveCursor(projectId.current,c.id,{version:c.version,start:el.selectionStart,end:el.selectionEnd})
+        .catch(()=>showToast('正文已保存，本次未能记录选区'))
+    }
   }
   const refresh=async()=>setBooks(await api.ListProjects())
   function attach(id:string,c:any,list:any[]) {
@@ -52,6 +61,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
         status(state);setChapter(current)
         if(error)showToast(error)
       })
+    projectId.current=id
     session.current=next
     setChapter(c);setSections(list);status('saved');setSel(null);setFocus('')
   }
@@ -108,7 +118,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   },[])
   const paras=chapter?.blocks.map(b=>b.text)??[]
   const value={
-    desktop:true,page,module:moduleOf(page),go,book,project,chapter,books,sections,paras,openBook,switchChapter,
+    desktop:true,editor,page,module:moduleOf(page),go,book,project,chapter,books,sections,paras,openBook,switchChapter,
     viewChapter:sections.findIndex(s=>s.id===chapter?.id)+1,setViewChapter:(n:number)=>switchChapter(sections[n-1].id),
     jump:switchChapter,focus,setFocus,observer,setObserver,sel,setSel,draft,setDraft,prefs,setPrefs,providers,
     ui,open:(k:string,v=true)=>setUi(u=>({...u,[k]:v})),close:(k:string)=>setUi(u=>({...u,[k]:false})),

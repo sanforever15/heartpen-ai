@@ -8,7 +8,7 @@ New-Item -ItemType Directory -Path build/bin -Force | Out-Null
 go build -trimpath -tags desktop,production -ldflags '-s -w -H windowsgui' -o build/bin/心笔AI.exe .
 if ($LASTEXITCODE) { throw '桌面构建失败' }
 (Get-FileHash -LiteralPath build/bin/心笔AI.exe).Hash | Set-Content build/bin/程序校验值.txt -Encoding ASCII
-Copy-Item -LiteralPath 安装.ps1 -Destination build/bin
+Copy-Item -LiteralPath 安装.ps1,准备向量模型.ps1 -Destination build/bin
 $licenses = 'build/bin/第三方许可.txt'
 $modules = go list -deps -tags desktop,production -f '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}|{{.Module.Dir}}{{end}}{{end}}' .
 if ($LASTEXITCODE) { throw '无法枚举 Go 模块' }
@@ -24,5 +24,5 @@ $notices = foreach ($item in $items) {
     foreach ($file in $files) { Get-Content -LiteralPath $file.FullName -Encoding UTF8 -Raw }
 }
 $notices | Set-Content $licenses -Encoding UTF8
-Compress-Archive -LiteralPath build/bin/心笔AI.exe,build/bin/程序校验值.txt,build/bin/安装.ps1,build/bin/第三方许可.txt -DestinationPath build/心笔AI-Windows.zip -Force
+Compress-Archive -LiteralPath build/bin/心笔AI.exe,build/bin/程序校验值.txt,build/bin/安装.ps1,build/bin/准备向量模型.ps1,build/bin/第三方许可.txt -DestinationPath build/心笔AI-Windows.zip -Force
 Write-Output '构建完成，产物位于 build 目录。'

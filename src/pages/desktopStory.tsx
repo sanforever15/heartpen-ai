@@ -58,7 +58,7 @@ function Story() {
         page==='M04' && api.ReviewMemory(book,c,observer),
         author && api.ReadChapter(book,c)
       ])
-      if(live) setData({full, limited, summary, map, issues, current})
+      if(live) setData({full, limited, summary, map, issues, current, tick})
     }
     read().catch(e=>live&&setError(String(e)))
     return ()=>{live=false}
@@ -154,20 +154,26 @@ function Story() {
   }
   return <>
     {head}
-    {page==='M01'&&<Summary key={tick} summary={data.summary} people={people} act={act} busy={busy}/>}
+    {page==='M01'&&<>
+      <FactSearch evidence={evidence} position={position}/>
+      <Summary key={data.tick} summary={data.summary} people={people} act={act} busy={busy||data.tick!==tick}/>
+    </>}
     {page==='M02'&&(author?<Final chapter={data.current} busy={busy} act={act}/>:<Empty title="请切换到作者视角定稿"/>)}
     {page==='M04'&&<div className="grid">
-      <div className="callout info">{author?'核对本章的段落证据、习得时间与路线耗时。文字匹配仅供复核，未分析人物动机。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
-      {author&&data.issues.length===0&&<Empty title="本章未发现上述问题"/>}
+      <div className="callout info">{author?'离线核对本章的证据、技能习得、晴雨克制和同一句内的多段行程。省略地名、天气或用时的描写可能需要手动判断。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
+      {author&&data.issues.length===0&&<p className="muted">离线核对未发现上述问题。</p>}
       {data.issues.map((issue,i)=>{
-        const e=[...nodes,...edges].find(x=>x.id===issue.entry)
+        const refs=[issue.entry,...(issue.related||[])].map(id=>[...nodes,...edges].find(x=>x.id===id)).filter(Boolean)
         return <div key={i} className="card"><h4>{issue.reason}</h4>
           {issue.text&&<p><mark className="ev">{issue.text}</mark></p>}
           <div className="tag-cloud mt"><button className="btn sm" onClick={()=>issue.block?jump(c,issue.block):go('C03')}>核对本章</button>
-            {e&&<button className="btn sm" onClick={()=>setEdit(e)}>查看设定与例外</button>}
-            {e?.block&&<button className="btn sm" onClick={()=>evidence(e)}>原始依据</button>}
+            {refs.map(e=><div key={e.id} className="tag-cloud">
+              <button className="btn sm" onClick={()=>setEdit(e)}>查看设定 · {label(e)}</button>
+              {e.block&&<button className="btn sm" onClick={()=>evidence(e)}>原始依据</button>}
+            </div>)}
           </div></div>
       })}
+      {author&&<MemoryReview key={tick} task="一致性检查"/>}
     </div>}
     {graph&&<>
       <div className="tag-cloud">{search}
@@ -329,25 +335,104 @@ function Final({chapter,busy,act}:any) {
   </div>
 }
 
+function MemoryReview({task,copy,disabled}: {task:string,copy?:(r:any)=>void,disabled?:boolean}) {
+  const {book,chapter,observer,draft,setDraft,go,jump}=useApp()
+  const [list,setList]=useState<any[]>([])
+  const [selected,setSelected]=useState(draft.reviewTask===task?draft.review:'')
+  const [error,setError]=useState('')
+  const summary=task==='前情摘要'
+  useEffect(()=>{
+    let live=true
+    api.StoryCandidates(book,chapter.id,observer,task)
+      .then(rows=>{if(live)setList(rows||[])})
+      .catch(err=>{if(live)setError(String(err))})
+    return ()=>{live=false}
+  },[book,chapter.id,chapter.version,task,observer])
+  const candidate=selected?list.find(r=>r.id===selected):list[0]
+  const prepare=()=>{
+    const text=summary
+      ? '用约 300 字提炼本章转折、人物目标变化、已揭示的事实和未解伏笔。只依据本章正文，先前摘要仅作背景。每处关键转折附原文短引，格式为第3段「原文连续短句」。'
+      : '逐项检查人物动机与已知信息、天气和技能条件、行程的各段交通方式与耗时。每项先给出第3段「原文连续短句」这样的准确引文，再给设定依据、矛盾或疑问及最小修改建议。信息不足请标记为待核实。'
+    setDraft({task,text,model:'',thread:'',threadScope:JSON.stringify([book,chapter.id,observer])})
+    go('A01')
+  }
+  return <section className="card mt">
+    <div className="row sp">
+      <h4>{summary?'语义摘要候选':'模型复核 · 动机、天气与行程'}</h4>
+      <button className="btn" onClick={prepare} disabled={disabled}>预览{task}请求</button>
+    </div>
+    <p className="sm muted">对话页将展示接收方、本章全文、可见设定和先前摘要，确认后才发送。只显示当前版本已完成的结果。</p>
+    {error&&<p role="alert" className="err-t">{error}</p>}
+    {list.length>0&&<label className="label">候选记录
+      <select className="select" value={candidate?.id||''} onChange={e=>setSelected(e.target.value)}>
+        {!candidate&&<option value="" disabled>原候选已失效，请重新选择</option>}
+        {list.map(r=><option key={r.id} value={r.id}>{r.stamp} · {r.destination}</option>)}
+      </select>
+    </label>}
+    {selected&&!candidate&&!error&&<p className="muted mt">所选回复不属于本章当前版本，或本章尚未定稿。</p>}
+    {candidate&&<>
+      <div className="mt"><Badge tone="amber">待作者核实</Badge></div>
+      <p className="mt-sm" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{candidate.text}</p>
+      <p className="sm muted mt">逐字匹配的原文 · {candidate.evidence?.length||0} 处。其余引文请手动核对。</p>
+      <div className="tag-cloud mt-sm">{candidate.evidence?.map((e,i)=>
+        <button className="btn sm" key={i} title={e.text} onClick={()=>jump(e.chapter,e.block)}>第 {chapter.blocks.findIndex(b=>b.id===e.block)+1} 段 · {e.text.slice(0,18)}</button>)}</div>
+      {copy&&<button className="btn mt" disabled={disabled} onClick={()=>copy(candidate)}>填入编辑区，暂不保存</button>}
+    </>}
+  </section>
+}
+
+function FactSearch({evidence,position}){
+  const {book,chapter,observer,showToast}=useApp()
+  const [query,type]=useState('')
+  const [hits,setHits]=useState<any[]>(null)
+  useEffect(()=>{
+    setHits(null)
+    if(!query.trim())return
+    let live=true
+    const timer=setTimeout(()=>api.FindFacts(book,chapter.id,observer,query)
+      .then(rows=>{if(live)setHits(rows)}).catch(e=>{if(live)showToast(e)}),240)
+    return ()=>{live=false;clearTimeout(timer)}
+  },[book,chapter.id,observer,query])
+  return <section className="card" style={{marginBottom:14}}>
+    <div className="row gap"><h4>查找已确认事实</h4>
+      <input className="input grow" type="search" value={query} onChange={e=>type(e.target.value)} maxLength={120}
+        placeholder="例如，陆遥何时离开宗门？" aria-label="查找已确认事实"/>
+    </div>
+    <p className="sm muted mt-sm">{hits?.length===0?'未找到已确认的相关事实。':'只查询当前章节和视角能看到的事实，最多显示五条。'}</p>
+    {hits?.map(f=><div className="row gap mt-sm" key={f.id}>
+      <Badge>{position(f.from)}</Badge><p className="grow">{f.name}</p>
+      {observer==='作者'&&f.block&&<button className="btn sm" onClick={()=>evidence(f)}>原文证据</button>}
+    </div>)}
+  </section>
+}
+
 function Summary({summary,people,busy,act}:any){
   const {book,chapter,observer}=useApp()
   const [s,set]=useState(summary)
   const author=observer==='作者'
   const [target,setTarget]=useState(observer)
-  return <article className="card">
+  const changed=s.text!==summary.text||s.locked!==summary.locked||!!s.runId
+  return <><article className="card">
     <div className="row sp"><h4>本章前情</h4><Badge tone={s.stale?'amber':'green'}>{s.stale?'内容过期 · 已停用':s.current?'已定稿':'尚未定稿'}</Badge></div>
     {s.revision&&<p className="muted sm">来源修订 {s.revision.slice(0,8)} · {s.updated} UTC</p>}
     {author?<>
-      <textarea className="textarea mt" rows={8} aria-label="前情摘要" value={s.text} onChange={ev=>set({...s,text:ev.target.value})} placeholder="定稿后自动摘取章首，可在此手动修订。"/>
+      <textarea className="textarea mt" rows={8} aria-label="前情摘要" value={s.text} onChange={ev=>set({...s,text:ev.target.value})} placeholder="定稿后自动摘录本章，可在此手动修订。"/>
+      {s.runId&&<p className="callout warn mt-sm">模型候选尚未保存。核实正文与引文后，再确认写入作者摘要。</p>}
       <div className="tag-cloud mt">
         <label><input type="checkbox" checked={s.locked} onChange={ev=>set({...s,locked:ev.target.checked})}/> 锁定摘要</label>
-        <label>保存至 <select className="select" style={{width:160}} value={target} onChange={ev=>setTarget(ev.target.value)}><option>作者</option><option>读者</option>{choices(people)}</select></label>
-        <button className="btn" disabled={busy||s.locked||!s.current} onClick={()=>act(()=>api.RebuildSummary(book,chapter.id),'已从章首重建')}>重建摘要</button>
+        <label>保存至 <select className="select" disabled={!!s.runId} style={{width:160}} value={target} onChange={ev=>setTarget(ev.target.value)}><option>作者</option><option>读者</option>{choices(people)}</select></label>
+        <button className="btn" disabled={busy||changed||s.locked||!s.current} onClick={()=>act(()=>api.RebuildSummary(book,chapter.id),'已从正文重新摘录')}>离线重建</button>
+        {changed&&<button className="btn" disabled={busy} onClick={()=>set(summary)}>还原编辑区</button>}
         <button className="btn primary" disabled={busy||!s.current||!s.text.trim()} onClick={()=>act(()=>api.SaveSummary(book,{...s,observer:target,revision:s.current}))}>确认保存</button>
       </div>
       {target!=='作者'&&<p className="callout warn mt">请先删除未披露的情节。保存后，此摘要将用于所选视角的模型请求。</p>}
     </>:<p className="mt" style={{whiteSpace:'pre-wrap'}}>{s.text||'当前视角暂无可用摘要'}</p>}
   </article>
+    {author&&s.current&&<>
+      {changed&&<p className="muted sm mt">请先保存或还原正在编辑的摘要，再生成或填入其他候选。</p>}
+      <MemoryReview task="前情摘要" disabled={busy||changed} copy={!s.locked?r=>{setTarget('作者');set({...s,text:r.text,runId:r.id})}:undefined}/>
+    </>}
+  </>
 }
 
 function Canvas({nodes,edges,select,zoom,setZoom}:any){

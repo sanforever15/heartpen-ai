@@ -28,6 +28,7 @@ type Provider struct {
 	Enabled  bool     `json:"enabled"`
 	HasKey   bool     `json:"hasKey"`
 	Tested   bool     `json:"tested"`
+	CLI      string   `json:"cli,omitempty"`
 }
 
 func (p Provider) valid() error {
@@ -35,12 +36,16 @@ func (p Provider) valid() error {
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(p.URL, "?#") || len(p.URL) > 1024 || strings.TrimSpace(p.Model) == "" || len(p.Model) > 200 || len(p.Name) > 128 || (p.Currency != "CNY" && p.Currency != "USD") {
 		return errors.New("INVALID_INPUT 请检查地址、模型和币种")
 	}
-	if p.Channel == "local" {
+	if p.Channel == "codex" {
+		if p.URL != "https://api.openai.com/v1" || !codexModel.MatchString(p.Model) || p.CLI == "" {
+			return errors.New("请选择已核验的 codex.exe 并填写有效模型名")
+		}
+	} else if p.Channel == "local" {
 		if !net.ParseIP(u.Hostname()).IsLoopback() || (u.Scheme != "http" && u.Scheme != "https") {
 			return errors.New("本地模型仅允许回环地址，如 http://127.0.0.1:11434/v1")
 		}
 	} else if u.Scheme != "https" || !(p.Channel == "compat" || p.Channel == "openai" && p.URL == "https://api.openai.com/v1" || p.Channel == "claude" && p.URL == "https://api.anthropic.com/v1") {
-		return errors.New("只允许官方接口或 HTTPS 兼容服务。无法验证只读隔离时禁用 Codex")
+		return errors.New("只允许官方接口或 HTTPS 兼容服务")
 	}
 	for _, price := range []*float64{p.Input, p.Output} {
 		if price != nil && (*price < 0 || *price > 1e7 || math.IsNaN(*price)) {
@@ -84,7 +89,13 @@ type modelFrame struct {
 	}
 }
 
-func streamModel(ctx context.Context, p Provider, key, prompt string, limit int, emit func(string) error) (input, output int, err error) {
+func streamModel(ctx context.Context, p Provider, key, prompt string, limit int, allowed func() bool, emit func(string) error) (input, output int, err error) {
+	if p.Channel == "codex" {
+		if err := p.valid(); err != nil {
+			return 0, 0, err
+		}
+		return runCodex(ctx, p, key, prompt, limit, allowed, emit)
+	}
 	path := "/chat/completions"
 	body := map[string]any{"model": p.Model, "stream": true, "messages": []map[string]string{{"role": "user", "content": prompt}}}
 	switch p.Channel {

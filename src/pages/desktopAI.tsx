@@ -7,6 +7,7 @@ import { noteRefs, setNoteRefs } from './desktopLibrary'
 import { DesktopCosts, DesktopProviders, money, tasks, useModels } from './desktopAIProviders'
 
 const pre = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } as const
+const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
 
 export function DesktopAI() {
   const { page, book, chapter, observer } = useApp()
@@ -36,6 +37,8 @@ function Chat({ compact = false }) {
   const scroll = useRef<HTMLDivElement>(null)
   const task = observer !== '作者' && draft.task !== '剧情推演' ? '构思' : draft.task || '构思'
   const model = draft.model || defaults[task] || ''
+  const memory = memoryPage[task]
+  const codex = usable.find(p=>p.id===model)?.channel==='codex'
   const canUse = usable.some(p => p.id === model)
   const scope = JSON.stringify([book, chapter.id, observer])
   const thread = (draft.threadScope === scope ? draft.thread : null) ?? threads[0]?.request.thread ?? ''
@@ -84,7 +87,7 @@ function Chat({ compact = false }) {
     try {
       await flush()
       const current = await api.ReadChapter(book, chapter.id)
-      const s = observer === '作者' ? sel : null
+      const s = observer === '作者' && !memory ? sel : null
       const selection = s && {
         first: current.blocks[s.start]?.id, last: current.blocks[s.end]?.id,
         from: s.from ?? 0, to: s.to ?? current.blocks[s.end]?.text.length,
@@ -92,7 +95,7 @@ function Chat({ compact = false }) {
       }
       const result = await api.PreviewContext({
         projectId: book, chapterId: chapter.id, version: current.version, selection,
-        text: draft.text || '', providerId: model, observer, refs, task, thread,
+        text: draft.text || '', providerId: model, observer, refs:memory?[]:refs, task, thread,
         limit: Number(draft.limit || 2048),
       })
       setPreview({ ...result, op: crypto.randomUUID() })
@@ -124,7 +127,7 @@ function Chat({ compact = false }) {
           {r.status === 'running' && <span role="status"> 正在生成…</span>}
           {r.error && <p className="sm muted">{r.error}</p>}
           {r.status === 'completed' && r.request.task !== '构思' && <div className="mt-sm">
-            <button className="btn sm" onClick={() => { update({ review: r.id }); go(r.request.task === '剧情推演' ? 'A05' : 'A04') }}><FileDiff size={13} />{r.request.task === '剧情推演' ? '查看分支' : '审阅候选稿'}</button>
+            <button className="btn sm" onClick={() => { update({ review: r.id,reviewTask:r.request.task }); go(memoryPage[r.request.task] || (r.request.task === '剧情推演' ? 'A05' : 'A04')) }}><FileDiff size={13} />{memoryPage[r.request.task]?'核对结果':r.request.task === '剧情推演' ? '查看分支' : '审阅候选稿'}</button>
           </div>}
         </div>
       </div>)}
@@ -132,8 +135,9 @@ function Chat({ compact = false }) {
     <div className="compose">
       {!preview && warning}
       {!usable.length && <div className="callout warn sm">暂无可用模型<button className="btn sm" onClick={() => go('P01')}>配置连接</button></div>}
-      {sel && observer === '作者' && <div className="excerpt">选区 · {sel.text.slice(0, 70)}</div>}
-      {!!refs.length && <div className="tag-cloud">{refs.map(id => <button key={id} className="chip" onClick={() => {
+      {memory && <p className="callout warn sm">预览将包含本章全文、可见设定与前章摘要。不会附加选区或素材卡。</p>}
+      {!memory && sel && observer === '作者' && <div className="excerpt">选区 · {sel.text.slice(0, 70)}</div>}
+      {!memory && !!refs.length && <div className="tag-cloud">{refs.map(id => <button key={id} className="chip" onClick={() => {
         const next = refs.filter(x => x !== id)
         setNoteRefs(book, next)
         setRefs(next)
@@ -148,10 +152,10 @@ function Chat({ compact = false }) {
           <option value="">选择模型</option>
           {usable.map(p => <option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}
         </select>
-        <input className="input" type="number" min={1} max={16384} title="输出上限（tokens）" aria-label="输出上限" style={{ width: 80 }} value={draft.limit ?? 2048} onChange={e => update({ limit: e.target.value })} />
+        <input className="input" type="number" min={codex?16:1} max={16384} title="输出上限（tokens）" aria-label="输出上限" style={{ width: 80 }} value={draft.limit ?? 2048} onChange={e => update({ limit: e.target.value })} />
       </div>
       <div className="row sp">
-        {observer === '作者' ? <button className="btn ghost sm" onClick={() => go('L05')}>＋ 引用素材</button> : <span className="sm muted">仅使用可见设定</span>}
+        {memory ? <button className="btn ghost sm" onClick={()=>go(memory)}>返回智能记忆</button> : observer === '作者' ? <button className="btn ghost sm" onClick={() => go('L05')}>＋ 引用素材</button> : <span className="sm muted">仅使用可见设定</span>}
         {active ? <button className="btn" onClick={() => api.CancelRun(book, active.id).catch(fail)}><Square size={13} />停止</button>
           : <button className="btn primary" disabled={busy || !canUse} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
@@ -160,7 +164,8 @@ function Chat({ compact = false }) {
       footer={<><button className="btn" disabled={busy} onClick={() => setPreview(null)}>返回修改</button><button className="btn primary" disabled={busy} onClick={send}>确认发送</button></>}>
       {warning}
       <h4>接收方</h4><p style={pre}>{preview.destination}</p>
-      <p className="sm mt">输入按 {preview.input} tokens 预留，输出上限 {preview.request.limit} tokens</p>
+      <p className="sm mt">预计输入 {preview.input} tokens，输出上限 {preview.request.limit} tokens</p>
+      {codex && <p className="callout warn mt">Codex CLI 将通过心笔AI向 OpenAI 发送一次预览内容，不开放工具调用。费用以回执为准，硬预算下禁止发送。</p>}
       <div className="callout warn mt-sm">预计预留 {money(preview.cost, preview.currency)}。发送后可能计费。</div>
       <h4 className="mt">完整发送内容</h4><div className="card mt-sm sm" style={pre}>{preview.prompt}</div>
     </Drawer>}

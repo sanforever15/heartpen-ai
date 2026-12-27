@@ -91,6 +91,9 @@ func (s *AISelection) locate(blocks []Block) (int, int, int, int, error) {
 	return i, j, from, to, nil
 }
 func (a *App) prompt(q AIRequest, p Provider) (string, error) {
+	if p.Channel == "codex" && q.Limit < 16 {
+		return "", errors.New("Codex 输出上限至少为 16 tokens")
+	}
 	if aiTasks[q.Task] == "" || q.Limit < 1 || q.Limit > 16384 || len(q.Text) > 64000 || len(q.Thread) > 100 || len(q.Refs) > 24 || q.Task == "构思" && strings.TrimSpace(q.Text) == "" {
 		return "", errors.New("INVALID_INPUT 请检查任务、指令和输出上限")
 	}
@@ -116,7 +119,19 @@ func (a *App) prompt(q AIRequest, p Provider) (string, error) {
 	if q.Task == "续写" && q.Selection == nil && len(c.Blocks) > 0 {
 		data["章末"] = c.Blocks[len(c.Blocks)-1].Text
 	}
-	story, e := a.storyContext(q.ProjectID, q.ChapterID, q.Observer)
+	contextFor := a.storyContext
+	if q.Task == "前情摘要" || q.Task == "一致性检查" {
+		if q.Selection != nil || len(q.Refs) > 0 {
+			return "", errors.New("SCOPE_DENIED 智能记忆任务不接受选区或素材卡")
+		}
+		var body strings.Builder
+		for i, b := range c.Blocks {
+			fmt.Fprintf(&body, "第%d段 %s\n", i+1, b.Text)
+		}
+		data["本章全文"] = body.String()
+		contextFor = a.priorStoryContext
+	}
+	story, e := contextFor(q.ProjectID, q.ChapterID, q.Observer)
 	if e != nil {
 		return "", e
 	}
@@ -285,7 +300,18 @@ func (a *App) generate(ctx context.Context, db *sql.DB, r AIRun, p Provider, key
 	}
 	a.models.Unlock()
 	var checkpoint time.Time
-	in, out, e := streamModel(ctx, p, key, prompt, r.Request.Limit, func(chunk string) error {
+	// CLI 初始化后再核验一次，避免启动期间发生的撤权或修改被忽略。
+	allowed := func() bool {
+		a.models.Lock()
+		defer a.models.Unlock()
+		latest, e := a.provider(p.ID)
+		if e != nil || !latest.Enabled || latest.URL != p.URL || latest.Model != p.Model || a.offline() {
+			return false
+		}
+		text, e := a.prompt(r.Request, latest)
+		return e == nil && text == prompt
+	}
+	in, out, e := streamModel(ctx, p, key, prompt, r.Request.Limit, allowed, func(chunk string) error {
 		a.models.Lock()
 		defer a.models.Unlock()
 		if ctx.Err() != nil {

@@ -89,6 +89,7 @@ func (a *App) FinalizeChapter(p string, req StoryFinal) (Chapter, error) {
 }
 
 type StorySummary struct {
+	RunID    string `json:"runId"`
 	Chapter  string `json:"chapter"`
 	Observer string `json:"observer"`
 	Revision string `json:"revision"`
@@ -97,6 +98,73 @@ type StorySummary struct {
 	Locked   bool   `json:"locked"`
 	Stale    bool   `json:"stale"`
 	Updated  string `json:"updated"`
+}
+
+type StoryCandidate struct {
+	Evidence    []StoryEvidence `json:"evidence"`
+	ID          string          `json:"id"`
+	Text        string          `json:"text"`
+	Stamp       string          `json:"stamp"`
+	Destination string          `json:"destination"`
+}
+
+var storyQuote = regexp.MustCompile(`第\s*([0-9]+)\s*段[ ：:]*[「“]([^」”\n]+)[」”]`)
+
+// 列表与采纳复用同一条查询，版本变动、取消与未完成的回复不能成为依据。
+func storyCandidates(db storyReader, p, c, task, id string) ([]StoryCandidate, error) {
+	rows, err := db.Query(`SELECT r.id,json_extract(r.data,'$.text'),coalesce(json_extract(r.data,'$.stamp'),''),coalesce(json_extract(r.data,'$.destination'),'')
+ FROM ai_runs r JOIN drafts d ON d.chapter_id=r.chapter
+ LEFT JOIN story_finals f ON f.chapter=r.chapter AND f.stale=0
+ WHERE r.chapter=? AND json_extract(r.data,'$.request.projectId')=? AND json_extract(r.data,'$.request.chapterId')=r.chapter
+ AND json_extract(r.data,'$.id')=r.id AND json_extract(r.data,'$.request.version')=d.version
+ AND json_extract(r.data,'$.request.observer')='作者' AND json_extract(r.data,'$.status')='completed'
+ AND json_extract(r.data,'$.request.task')=? AND (?='一致性检查' OR f.revision IS NOT NULL)
+ AND trim(json_extract(r.data,'$.text'))<>'' AND (?='' OR r.id=?) ORDER BY r.rowid DESC LIMIT 20`, c, p, task, task, id, id)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	list := []StoryCandidate{}
+	for rows.Next() {
+		var v StoryCandidate
+		if err = rows.Scan(&v.ID, &v.Text, &v.Stamp, &v.Destination); err != nil {
+			return nil, err
+		}
+		list = append(list, v)
+	}
+	return list, rows.Err()
+}
+
+func (a *App) StoryCandidates(p, c, who, task string) ([]StoryCandidate, error) {
+	if who != "作者" || task != "前情摘要" && task != "一致性检查" {
+		return nil, errors.New("请在作者视角查看本章记忆候选")
+	}
+	db, err := a.runDB(p)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	list, err := storyCandidates(tx, p, c, task, "")
+	if err != nil || len(list) == 0 {
+		return list, err
+	}
+	ch, err := chapterRow(tx, c)
+	if err != nil {
+		return nil, err
+	}
+	for i, r := range list {
+		for _, m := range storyQuote.FindAllStringSubmatch(r.Text, 100) {
+			n, err := strconv.Atoi(m[1])
+			if err == nil && n > 0 && n <= len(ch.Blocks) && strings.TrimSpace(m[2]) != "" && strings.Contains(ch.Blocks[n-1].Text, m[2]) {
+				list[i].Evidence = append(list[i].Evidence, StoryEvidence{Chapter: c, Block: ch.Blocks[n-1].ID, Text: m[2]})
+			}
+		}
+	}
+	return list, nil
 }
 
 func (a *App) GetSummary(p, c, who string) (StorySummary, error) {
@@ -123,7 +191,24 @@ func (a *App) SaveSummary(p string, s StorySummary) error {
 	if strings.TrimSpace(s.Text) == "" || len(s.Text) > 100000 || s.Observer == "" {
 		return errors.New("请选择可见范围并填写摘要")
 	}
-	result, err := db.Exec(`INSERT OR REPLACE INTO summaries(chapter,observer,revision,body,locked)
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if s.RunID != "" {
+		if s.Observer != "作者" {
+			return errors.New("模型摘要仅供作者审阅，请另行编写受限视角版本")
+		}
+		list, err := storyCandidates(tx, p, s.Chapter, "前情摘要", s.RunID)
+		if err != nil {
+			return err
+		}
+		if len(list) != 1 {
+			return errors.New("摘要候选已过期或未完成，请重新生成")
+		}
+	}
+	result, err := tx.Exec(`INSERT OR REPLACE INTO summaries(chapter,observer,revision,body,locked)
  SELECT chapter,?,revision,?,? FROM story_finals WHERE chapter=? AND revision=? AND stale=0`, s.Observer, s.Text, s.Locked, s.Chapter, s.Revision)
 	if err != nil {
 		return err
@@ -131,20 +216,40 @@ func (a *App) SaveSummary(p string, s StorySummary) error {
 	if n, _ := result.RowsAffected(); n != 1 {
 		return errors.New("本章尚未定稿或定稿已变更")
 	}
-	return nil
+	return tx.Commit()
 }
 func rebuildStory(tx *sql.Tx, c, revision string, blocks []Block) error {
-	// ponytail: 离线重建仅摘取章首 240 字，语义摘要需另外授权模型。
-	var text []rune
+	// 离线摘录覆盖开头、转折和结尾，保留原句顺序。
+	parts := []string{}
 	for _, b := range blocks {
-		text = append(text, []rune(strings.TrimSpace(b.Text))...)
-		if len(text) >= 240 {
-			text = text[:240]
-			break
+		if s := strings.TrimSpace(b.Text); s != "" {
+			parts = append(parts, s)
+		}
+	}
+	text := strings.Join(parts, "\n")
+	if runes := []rune(text); len(runes) > 300 {
+		if len(parts) < 3 {
+			text = string(runes[:135]) + "……" + string(runes[len(runes)-135:])
+		} else {
+			var excerpts []string
+			n := min(5, len(parts))
+			for i := 0; i < n; i++ {
+				part := []rune(parts[i*(len(parts)-1)/(n-1)])
+				budget := 280 / n
+				if len(part) > budget {
+					if i == n-1 {
+						part = part[len(part)-budget:]
+					} else {
+						part = part[:budget]
+					}
+				}
+				excerpts = append(excerpts, string(part))
+			}
+			text = strings.Join(excerpts, "……\n")
 		}
 	}
 	_, err := tx.Exec(`INSERT INTO summaries(chapter,observer,revision,body,locked) VALUES(?,'作者',?,?,0)
- ON CONFLICT(chapter,observer) DO UPDATE SET revision=excluded.revision,body=excluded.body,stale=0,updated=CURRENT_TIMESTAMP WHERE locked=0`, c, revision, string(text))
+ ON CONFLICT(chapter,observer) DO UPDATE SET revision=excluded.revision,body=excluded.body,stale=0,updated=CURRENT_TIMESTAMP WHERE locked=0`, c, revision, text)
 	if err != nil {
 		return err
 	}
@@ -175,7 +280,41 @@ func (a *App) RebuildSummary(p, c string) error {
 	}
 	return tx.Commit()
 }
+func (a *App) FindFacts(p, c, who, q string) ([]StoryEntry, error) {
+	q = strings.TrimSpace(q)
+	if q == "" || len(q) > 512 {
+		return nil, errors.New("请输入不超过 512 字节的检索词")
+	}
+	visible, err := a.storyList(p, c, who, "事实")
+	if err != nil {
+		return nil, err
+	}
+	byID := map[string]StoryEntry{}
+	var notes []LibraryNote
+	for _, fact := range visible {
+		if fact.Stale || fact.Status != "已确认" {
+			continue
+		}
+		byID[fact.ID] = fact
+		notes = append(notes, LibraryNote{ID: fact.ID, Title: fact.Name, Body: fact.Detail})
+	}
+	results := []StoryEntry{}
+	for _, n := range rankNotes(notes, q) {
+		results = append(results, byID[n.ID])
+		if len(results) == 5 {
+			break
+		}
+	}
+	return results, nil
+}
+
 func (a *App) storyContext(p, c, who string) (string, error) {
+	return a.storyText(p, c, who, true)
+}
+func (a *App) priorStoryContext(p, c, who string) (string, error) {
+	return a.storyText(p, c, who, false)
+}
+func (a *App) storyText(p, c, who string, includeCurrent bool) (string, error) {
 	db, err := a.project(p)
 	if err != nil {
 		return "", err
@@ -203,10 +342,17 @@ func (a *App) storyContext(p, c, who string) (string, error) {
 		if e.Left != "" && (names[e.Left] == "" || names[e.Right] == "") {
 			continue
 		}
-		fmt.Fprintf(&text, "%s：%s %s %s %s %s %s %s\n", e.Kind, names[e.Left], e.Name, names[e.Right], e.Alias, e.Detail, e.Phase, e.Except)
+		info := e.Detail
+		if e.Kind == "路线" && e.Minutes > 0 {
+			info += fmt.Sprintf(" 单程%d分钟", e.Minutes)
+		}
+		if e.Except != "" {
+			info += " 例外条件：" + e.Except
+		}
+		fmt.Fprintf(&text, "%s：%s %s %s %s %s %s\n", e.Kind, names[e.Left], e.Name, names[e.Right], e.Alias, info, e.Phase)
 	}
 	rows, err := tx.Query(`SELECT m.body FROM summaries m JOIN sections s ON s.id=m.chapter JOIN story_finals f ON f.chapter=m.chapter AND f.revision=m.revision
- WHERE m.stale=0 AND f.stale=0 AND m.observer=? AND s.sort_key<=(SELECT sort_key FROM sections WHERE id=?) ORDER BY m.locked DESC,s.sort_key DESC LIMIT 5`, who, c)
+ WHERE m.stale=0 AND f.stale=0 AND m.observer=? AND s.sort_key<=(SELECT sort_key FROM sections WHERE id=?) AND (? OR s.id<>?) ORDER BY m.locked DESC,s.sort_key DESC LIMIT 5`, who, c, includeCurrent, c)
 	if err != nil {
 		return "", err
 	}
@@ -277,13 +423,12 @@ func (a *App) GetEvidence(p, c, who, id string) (StoryEvidence, error) {
 }
 
 type StoryIssue struct {
-	Entry  string `json:"entry"`
-	Block  string `json:"block"`
-	Text   string `json:"text"`
-	Reason string `json:"reason"`
+	Entry   string   `json:"entry"`
+	Related []string `json:"related"`
+	Block   string   `json:"block"`
+	Text    string   `json:"text"`
+	Reason  string   `json:"reason"`
 }
-
-var journeyTime = regexp.MustCompile(`([0-9]+|[一二两三四五六七八九十])(刻钟|分钟|小时)`)
 
 func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 	issues := []StoryIssue{}
@@ -338,8 +483,13 @@ func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
+	var routes []StoryEntry
 	for _, e := range list {
 		if e.Status != "已确认" || e.Stale || names[e.Left] == "" || names[e.Right] == "" {
+			continue
+		}
+		if e.Kind == "路线" {
+			routes = append(routes, e)
 			continue
 		}
 		for _, b := range ch.Blocks {
@@ -350,23 +500,21 @@ func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 			if e.Name == "习得" && order[e.From] > order[c] {
 				reason = fmt.Sprintf("%s 到第 %d 章才习得 %s，请核实是否提前使用", names[e.Left], order[e.From], names[e.Right])
 			}
-			if e.Kind == "路线" && e.Minutes > 0 {
-				if m := journeyTime.FindStringSubmatch(b.Text); len(m) > 0 {
-					n, err := strconv.Atoi(m[1])
-					if err != nil {
-						n = map[string]int{"一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5, "六": 6, "七": 7, "八": 8, "九": 9, "十": 10}[m[1]]
-					}
-					minutes := e.Minutes
-					if strings.Contains(b.Text, "往返") {
-						minutes *= 2
-					}
-					if n*map[string]int{"刻钟": 15, "分钟": 1, "小时": 60}[m[2]] < minutes {
-						reason = fmt.Sprintf("%s 至 %s · %s 需 %d 分钟，原文为%s，请核实交通方式", names[e.Left], names[e.Right], e.Name, minutes, m[0])
-					}
-				}
+			if e.Name == "克制" || e.Layer == "技能克制" {
+				reason = reviewWeather(b.Text, names[e.Left], names[e.Right], e.Detail)
 			}
 			if reason != "" {
 				issues = append(issues, StoryIssue{Entry: e.ID, Block: b.ID, Text: b.Text, Reason: reason})
+			}
+		}
+	}
+	if len(routes) > 0 {
+		for _, b := range ch.Blocks {
+			for _, sentence := range strings.FieldsFunc(b.Text, func(r rune) bool { return strings.ContainsRune("。！？；\n", r) }) {
+				if issue, ok := reviewJourney(sentence, names, routes); ok {
+					issue.Block, issue.Text = b.ID, b.Text
+					issues = append(issues, issue)
+				}
 			}
 		}
 	}

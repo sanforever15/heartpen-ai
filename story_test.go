@@ -279,3 +279,204 @@ func TestStoryRouteReview(t *testing.T) {
 		t.Fatal(issues, err)
 	}
 }
+
+func TestStoryItinerary(t *testing.T) {
+	a, p, c := storyFixture(t, 1)
+	var stops []string
+	for _, name := range []string{"北门", "木桥", "潮汐台"} {
+		place, err := a.SaveWorldEntry(p, StoryEntry{Name: name, Kind: "地点", From: c[0]})
+		if err != nil {
+			t.Fatal(err)
+		}
+		stops = append(stops, place.ID)
+	}
+	for i, d := range []int{25, 30} {
+		if _, err := a.SaveRoute(p, StoryEntry{Name: "步行", Left: stops[i], Right: stops[i+1], Minutes: d, From: c[0], Both: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	ch, err := a.readChapter(p, c[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		text      string
+		conflicts int
+	}{
+		{"他步行从北门经木桥到潮汐台，全程只用了三十分钟。", 1},
+		{"他步行从北门经木桥到潮汐台，全程一小时。", 0},
+		{"他步行从北门经木桥到潮汐台，一个半小时往返。", 1},
+		{"他步行从北门经木桥到潮汐台，一小时五十分钟往返。", 0},
+		{"他骑马从北门经木桥到潮汐台，全程十分钟。", 0},
+		{"他步行从北门到木桥半小时，又等了五分钟。", 0},
+	} {
+		ch.Blocks[0].Text = tc.text
+		ch, err = a.SaveDraft(p, c[0], ch.Version, ch.Blocks, newID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		issues, err := a.ReviewMemory(p, c[0], "作者")
+		if err != nil || len(issues) != tc.conflicts {
+			t.Fatalf("%s %v %v", tc.text, issues, err)
+		}
+		if tc.conflicts == 1 && (!strings.Contains(issues[0].Reason, "木桥") || issues[0].Block != ch.Blocks[0].ID) {
+			t.Fatal(issues)
+		}
+	}
+}
+
+func TestStoryWeather(t *testing.T) {
+	a, p, c := storyFixture(t, 1)
+	rain, err := a.SaveWorldEntry(p, StoryEntry{Name: "凝潮术", Kind: "技能", From: c[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	fire, err := a.SaveWorldEntry(p, StoryEntry{Name: "听火诀", Kind: "技能", From: c[0]})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := a.SaveRelation(p, StoryEntry{Name: "克制", Layer: "技能克制", Detail: "仅在雨中生效", Left: rain.ID, Right: fire.ID, From: c[0], Except: "灵符"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err := a.readChapter(p, c[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ text, want string }{
+		{"凝潮术压制了听火诀。", "天气未知"},
+		{"晴空万里，凝潮术压制了听火诀。", "晴"},
+		{"大雨倾盆，凝潮术压制了听火诀。", ""},
+		{"大雨倾盆，听火诀压制了凝潮术。", "方向"},
+		{"晴空万里，靠灵符使凝潮术压制了听火诀。", ""},
+		{"凝潮术与听火诀各有长处。", ""},
+	} {
+		ch.Blocks[0].Text = tc.text
+		ch, err = a.SaveDraft(p, c[0], ch.Version, ch.Blocks, newID())
+		if err != nil {
+			t.Fatal(err)
+		}
+		issues, err := a.ReviewMemory(p, c[0], "作者")
+		if err != nil || tc.want == "" && len(issues) != 0 || tc.want != "" && (len(issues) != 1 || issues[0].Entry != r.ID || !strings.Contains(issues[0].Reason, tc.want)) {
+			t.Fatalf("%s %v %v", tc.text, issues, err)
+		}
+	}
+}
+
+func TestStoryTravelModes(t *testing.T) {
+	names := map[string]string{"n": "北门", "q": "木桥", "t": "潮汐台"}
+	routes := []StoryEntry{{ID: "walk", Left: "n", Right: "q", Name: "步行", Minutes: 20}, {ID: "boat", Left: "q", Right: "t", Name: "乘船", Minutes: 35}}
+	issue, found := reviewJourney("步行从北门到木桥，再乘船去潮汐台，全程半小时", names, routes)
+	if !found || len(issue.Related) != 1 || issue.Related[0] != "boat" || !strings.Contains(issue.Reason, "55 分钟") {
+		t.Fatal(issue)
+	}
+	routes[1].Minutes = 0
+	if issue, found = reviewJourney("步行从北门到木桥，再乘船去潮汐台，全程半小时", names, routes); found {
+		t.Fatal("未知航程不能推算", issue)
+	}
+}
+
+func TestStoryOfflineSummary(t *testing.T) {
+	a, p, c := storyFixture(t, 2)
+	blocks := []Block{{newID(), "开头。" + strings.Repeat("很久以前。", 150)}, {newID(), "中途发现了线索。"}, {newID(), "凶手逃走了。"}}
+	ch, err := a.SaveDraft(p, c[0], 0, blocks, newID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.FinalizeChapter(p, StoryFinal{Chapter: c[0], Version: ch.Version, Operation: newID()}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := a.GetSummary(p, c[0], "作者")
+	if err != nil || !strings.Contains(s.Text, "开头") || !strings.Contains(s.Text, "线索") || !strings.Contains(s.Text, "逃走") {
+		t.Fatal(s, err)
+	}
+	current, err := a.priorStoryContext(p, c[0], "作者")
+	if err != nil || current != "" {
+		t.Fatal("生成摘要时重复了本章摘要", current, err)
+	}
+	next, err := a.priorStoryContext(p, c[1], "作者")
+	if err != nil || !strings.Contains(next, "逃走") {
+		t.Fatal(next, err)
+	}
+}
+
+func TestStoryModelCandidate(t *testing.T) {
+	a, p, c := storyFixture(t, 2)
+	ch, err := a.SaveDraft(p, c[0], 0, []Block{{newID(), "他回到了故乡。"}}, newID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err = a.FinalizeChapter(p, StoryFinal{Chapter: c[0], Version: ch.Version, Operation: newID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := a.runDB(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run := AIRun{ID: newID(), Status: "completed", Text: "他重返故乡。", Request: AIRequest{ProjectID: p, ChapterID: c[0], Version: ch.Version, Observer: "作者", Task: "前情摘要"}}
+	insert := func(r AIRun) {
+		buffer, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, c[0], string(buffer)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(run)
+	review := run
+	review.ID = newID()
+	review.Request.Task = "一致性检查"
+	review.Text = "动机待核实。第1段「他回到了故乡」；第1段「捏造的话」；第9段「他回到了故乡」。"
+	insert(review)
+	notes, err := a.StoryCandidates(p, c[0], "作者", "一致性检查")
+	if err != nil || len(notes) != 1 || len(notes[0].Evidence) != 1 || notes[0].Evidence[0].Block != ch.Blocks[0].ID || notes[0].Evidence[0].Text != "他回到了故乡" {
+		t.Fatal("模型引文未与原文对照", notes, err)
+	}
+	wrong := run
+	wrong.ID = newID()
+	wrong.Request.ChapterID = c[1]
+	insert(wrong)
+	wrong = run
+	wrong.ID = newID()
+	wrong.Request.Observer = "读者"
+	insert(wrong)
+	wrong = run
+	wrong.ID = newID()
+	wrong.Status = "cancelled"
+	insert(wrong)
+	candidates, err := a.StoryCandidates(p, c[0], "作者", "前情摘要")
+	if err != nil || len(candidates) != 1 || candidates[0].ID != run.ID {
+		t.Fatal(candidates, err)
+	}
+	hidden, err := a.StoryCandidates(p, c[0], "读者", "前情摘要")
+	if len(hidden) != 0 {
+		t.Fatal("读者看到作者候选", hidden, err)
+	}
+	s, err := a.GetSummary(p, c[0], "作者")
+	if err != nil || s.Text == run.Text {
+		t.Fatal("自动采纳了候选", err)
+	}
+	s.RunID = wrong.ID
+	s.Text = run.Text
+	if err = a.SaveSummary(p, s); err == nil {
+		t.Fatal("采纳了取消的请求")
+	}
+	s.RunID = run.ID
+	if err = a.SaveSummary(p, s); err != nil {
+		t.Fatal(err)
+	}
+	old := s
+	ch, err = a.SaveDraft(p, c[0], ch.Version, ch.Blocks, newID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.SaveSummary(p, old); err == nil {
+		t.Fatal("旧候选覆盖新版本")
+	}
+	candidates, err = a.StoryCandidates(p, c[0], "作者", "前情摘要")
+	if err != nil || len(candidates) != 0 {
+		t.Fatal(candidates, err)
+	}
+}

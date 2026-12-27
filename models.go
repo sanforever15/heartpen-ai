@@ -104,6 +104,13 @@ func (a *App) SaveProvider(p Provider, key string) (Provider, error) {
 	if e := p.valid(); e != nil {
 		return Provider{}, e
 	}
+	if p.Channel == "codex" {
+		if e := verifyCodex(p.CLI); e != nil {
+			return Provider{}, e
+		}
+	} else {
+		p.CLI = ""
+	}
 	p.HasKey = false
 	p.Tested = false
 	var prev Provider
@@ -114,6 +121,9 @@ func (a *App) SaveProvider(p Provider, key string) (Provider, error) {
 		prev, e = a.provider(p.ID)
 		if e != nil {
 			return Provider{}, e
+		}
+		if prev.Channel != p.Channel {
+			return Provider{}, errors.New("更换通道请另建连接")
 		}
 		if prev.URL == p.URL {
 			p.HasKey = prev.HasKey
@@ -128,7 +138,7 @@ func (a *App) SaveProvider(p Provider, key string) (Provider, error) {
 			return Provider{}, e
 		}
 		p.HasKey = true
-	} else if !p.HasKey && (p.Channel == "openai" || p.Channel == "claude") {
+	} else if !p.HasKey && (p.Channel == "openai" || p.Channel == "claude" || p.Channel == "codex") {
 		return Provider{}, errors.New("请填写 API 密钥")
 	}
 	if e := a.storeProvider(p); e != nil {
@@ -152,11 +162,13 @@ func (a *App) DisableProvider(id string, disabled bool) error {
 }
 
 var aiTasks = map[string]string{
-	"构思":   "回答作者的问题，所有建议均待确认。",
-	"续写":   "只返回新增正文，每段一行，不重复已有段落。",
-	"改写":   "仅改写选区，保持原段数与顺序，每段一行，只返回正文。",
-	"润色":   "仅润色选区，保留事实、段数与顺序，每段一行，只返回正文。",
-	"剧情推演": "提出三个不同分支，每个分支说明代价和后果，每个分支一行。",
+	"前情摘要":  "仅依据本章正文提炼关键事件、转折、人物状态和未解伏笔。使用中文，保留不确定性，不补写情节，不输出分析过程。",
+	"一致性检查": "逐项核对人物动机、认知、天气、技能条件与跨地点行程。每条给出原文短引、段号、冲突依据和建议。区分明确矛盾与待核实推测，证据不足时不要下结论。",
+	"构思":    "回答作者的问题，所有建议均待确认。",
+	"续写":    "只返回新增正文，每段一行，不重复已有段落。",
+	"改写":    "仅改写选区，保持原段数与顺序，每段一行，只返回正文。",
+	"润色":    "仅润色选区，保留事实、段数与顺序，每段一行，只返回正文。",
+	"剧情推演":  "提出三个不同分支，每个分支说明代价和后果，每个分支一行。",
 }
 
 func (a *App) SetTaskModel(task, id string) error {
@@ -272,6 +284,14 @@ func (a *App) reserve(id, project, task string, p Provider, in, out int) error {
 	now := time.Now()
 	e := a.db.QueryRow(`SELECT amount FROM model_budget WHERE currency=? AND hard=1`, p.Currency).Scan(&cap)
 	cost := p.price(in, out)
+	if p.Channel == "codex" {
+		if out < 16 {
+			return errors.New("Codex 输出上限至少 16 tokens")
+		}
+		if e == nil {
+			return errors.New("BUDGET_LIMIT 硬预算下禁止调用 Codex CLI")
+		}
+	}
 	if e == nil {
 		var used float64
 		var unknown int
@@ -299,6 +319,14 @@ func (a *App) settle(id string, p Provider, in, out int) error {
 func (a *App) aiKey(p Provider) (string, error) {
 	if !p.Enabled || a.offline() && p.Channel != "local" {
 		return "", errors.New("通道已禁用或处于纯离线模式")
+	}
+	if p.Channel == "codex" {
+		if e := verifyCodex(p.CLI); e != nil {
+			return "", e
+		}
+		if !p.HasKey {
+			return "", errors.New("请先配置独立 API 密钥")
+		}
 	}
 	if p.HasKey {
 		return readModelSecret(p)
@@ -335,7 +363,11 @@ func (a *App) TestProvider(id string) error {
 	ctx, done := a.modelContext(run, 30*time.Second)
 	defer done()
 	a.models.Unlock()
-	in, out, err := streamModel(ctx, p, key, "请只回复 OK", 32, func(string) error { return nil })
+	allowed := func() bool {
+		latest, err := a.provider(id)
+		return err == nil && latest.Enabled && latest.Model == p.Model && latest.URL == p.URL && !a.offline()
+	}
+	in, out, err := streamModel(ctx, p, key, "请只回复 OK", 32, allowed, func(string) error { return nil })
 	if e = a.settle(run, p, in, out); e != nil {
 		return e
 	}

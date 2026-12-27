@@ -36,17 +36,22 @@ func main() {
 func (a *App) window() *options.App {
 	var ready, done atomic.Bool
 	var api any = a
-	title := "心笔AI"
+	title := "心笔AI · 启动中"
 	if a.readOnly {
 		api = &Reader{app: a}
-		title += " · 只读"
+		title = "心笔AI · 只读"
 	}
 	return &options.App{
 		Title: title, Width: 1360, Height: 880, MinWidth: 1000, MinHeight: 650,
 		AssetServer: &assetserver.Options{Assets: assets},
 		OnStartup: func(ctx context.Context) {
 			a.ctx = ctx
-			runtime.EventsOn(ctx, "editor:ready", func(...any) { ready.Store(true) })
+			runtime.EventsOn(ctx, "editor:ready", func(...any) {
+				if !a.readOnly {
+					ready.Store(true)
+					runtime.WindowSetTitle(ctx, "心笔AI")
+				}
+			})
 			runtime.EventsOn(ctx, "editor:closed", func(...any) { done.Store(true); runtime.Quit(ctx) })
 		},
 		OnBeforeClose: func(ctx context.Context) bool {

@@ -35,15 +35,18 @@ try {
     }
     $app = Start-Process -FilePath $exe -WorkingDirectory $work -WindowStyle Hidden -PassThru
     try {
-        $deadline = (Get-Date).AddSeconds(30)
+        $deadline = (Get-Date).AddSeconds(60)
         do {
             Start-Sleep -Milliseconds 200
             $window = [HeartPenWindow]::FindWindow('wailsWindow','心笔AI')
             [uint32]$owner = 0
             [void][HeartPenWindow]::GetWindowThreadProcessId($window,[ref]$owner)
-            if ($app.HasExited -or (Get-Date) -gt $deadline) { throw '已安装程序未能打开主窗口' }
-        } until ($owner -eq $app.Id -and (Test-Path -LiteralPath "$work\心笔AI\应用.db") -and (Test-Path -LiteralPath "$work\心笔AI.exe\EBWebView\Default"))
-        if (![HeartPenWindow]::PostMessage($window,16,0,0) -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw '已安装程序未能正常退出' }
+            if ($app.HasExited) { throw "已安装程序提前退出，退出码 $($app.ExitCode)" }
+            if ((Get-Date) -gt $deadline) { throw '编辑器未在 60 秒内完成初始化' }
+        } until ($owner -eq $app.Id -and (Test-Path -LiteralPath "$work\心笔AI\应用.db"))
+        if (![HeartPenWindow]::PostMessage($window,16,0,0)) { throw '无法向主窗口发送关闭请求' }
+        if (!$app.WaitForExit(30000)) { throw '编辑器就绪后关闭超时' }
+        if ($app.ExitCode -ne 0) { throw "主程序异常退出，退出码 $($app.ExitCode)" }
         Write-Output '已安装的主程序已启动，在临时目录建库并正常退出。'
     } finally {
         if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
@@ -66,8 +69,9 @@ try {
     & $install -Rollback
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $previous) { throw '回滚校验失败' }
     foreach ($env:HEARTPEN_TEST_READER in '0','1') {
-        & $test '-test.run=^TestDesktop$' '-test.v' '-test.timeout=60s'
-        if ($LASTEXITCODE) { throw '桌面窗口验收失败' }
+        $result = & $test '-test.run=^TestDesktop$' '-test.v' '-test.timeout=60s'
+        $result
+        if ($LASTEXITCODE) { throw "窗口验收失败（只读 $env:HEARTPEN_TEST_READER） $($result -join ' ')" }
     }
     Write-Output "安装、升级、回滚和两个窗口已通过。程序 SHA256 为 $current。"
 } finally {

@@ -109,6 +109,14 @@ func TestDesktop(t *testing.T) {
  await click('继续写作')
  for(const tab of ["AI 对话","世界观","人物中心","知识图谱","灵感素材库","智能记忆","模型中心"]){
  await click(tab)
+ if(tab==="模型中心"){
+ await click("添加连接")
+ await click("填入本地千问")
+ await click("保存连接")
+ await wait(()=>document.querySelector("main").innerText.includes("heartpen-qwen"),"本地预设未保存")
+ const [p]=await window.go.main.App.ListProviders()
+ if(p.channel!=="local"||p.url!=="http://127.0.0.1:18521/v1"||p.input!==0||p.output!==0||p.hasKey)throw Error("本地预设参数错误")
+ }
  for(const sub of document.querySelectorAll('.subnav button')){
  sub.click();await pause(120)
  if(!document.querySelector('main')?.innerText.trim())throw Error('页面异常 '+tab+sub.innerText)

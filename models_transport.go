@@ -107,6 +107,10 @@ func streamModel(ctx context.Context, p Provider, key, prompt string, limit int,
 		body["stream_options"] = map[string]bool{"include_usage": true}
 	default:
 		body["max_tokens"] = limit
+		// ponytail: 仅对已验证的千问预设索取用量，其他服务确认支持后再启用。
+		if p.Channel == "local" && p.Model == "heartpen-qwen" {
+			body["stream_options"] = map[string]bool{"include_usage": true}
+		}
 	}
 	data, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, "POST", p.URL+path, bytes.NewReader(data))

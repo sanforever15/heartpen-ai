@@ -20,6 +20,14 @@ pnpm install --frozen-lockfile
 
 在模型中心选择 OpenAI、Claude、HTTPS 兼容服务或本地回环地址，填写模型名并测试。云端测试可能计费。密钥存入 Windows 凭据管理器。先选择正文，再从随文对话发起改写，核对实际内容与目的地后确认发送。引用素材需要相符的目的地授权，采纳还需导出授权。日常写作无需模型、网络或 Python。
 
+## 本地 AI 写作
+
+1. 在解压目录或安装目录运行 `.\启动本地写作.ps1`。首次下载 [llama.cpp Windows x64 CPU 引擎](https://github.com/ggml-org/llama.cpp/releases/tag/b13728)和[千问 2.5 0.5B 指令模型](https://modelscope.cn/models/Qwen/Qwen2.5-0.5B-Instruct-GGUF)，共约 520 MB。两者均按固定 SHA-256 校验，保存在脚本旁的“本地写作”目录。此后可断网启动。
+2. 等窗口显示 `listening`，进入“模型中心 → 厂商与连接 → 添加连接 → 填入本地千问”，保存并检测。无需密钥，输入和输出单价均为零。可以在“任务模型”中分配给续写，也可以在对话中临时选择。
+3. 打开章节，输入续写要求，预览发送范围，生成后按段采纳或撤销。这个小模型适合短段尝试，输入和输出合计最多 8192 个词元。长篇建议选取相关片段。遇到上下文过长时缩短引用，程序不会自动切换到云端。
+
+使用时保持脚本窗口打开，按 Ctrl+C 停止。服务仅绑定 `127.0.0.1:18521`，同机进程可访问，请在可信电脑使用。安装包不含引擎和模型。已有本地兼容服务可直接手填地址与模型名。
+
 ## 模型、记忆与素材
 
 - 第二次打开应用会进入只读窗口，可刷新已提交的章节或导出本章。首个窗口关闭后，重新启动应用即可恢复写入权限。切章或正常退出时保留当前版本的光标和选区。旧版升级首次打开会在应用库旁保留 `应用.db.升级前` 快照。
@@ -51,6 +59,15 @@ Remove-Item Env:HEARTPEN_TEST_READER
 ```
 
 可选专项测试在运行 Go 测试前设置环境变量。`HEARTPEN_TEST_CODEX` 指定上述程序的绝对路径，仅连接本地模拟服务。`HEARTPEN_TEST_BGE=1` 读取 `build/bin/向量模型` 并在本机推理。`HEARTPEN_TEST_CATALOG=1` 会联网查询公开书目《简·爱》。默认测试不请求付费模型。
+
+启动本地千问后，在单独的 PowerShell 窗口设置 `$env:HEARTPEN_TEST_PROVIDER='local'`，运行 `go test -count=1 -v -run '^TestWritingProvider$' .`。测试使用临时作品和固定短句，核对生成、原稿保护、采纳、撤销及用量回执。测试后关闭该终端。
+
+云端验收默认关闭。仅在获准消费的独立测试环境中选择 `openai`、`claude` 或 `codex` 作为 `HEARTPEN_TEST_PROVIDER`，设置 `HEARTPEN_TEST_MODEL`，从安全渠道注入 `HEARTPEN_TEST_API_KEY`，明确设置 `HEARTPEN_TEST_PAID=1` 后单独运行上述测试。Codex 还需指定 `HEARTPEN_TEST_CODEX`。每次运行发起一轮生成，输出上限 96 个词元。请勿把密钥写入仓库或命令历史。
+
+## Windows 发布验收
+
+- 执行 `.\构建.ps1 -Acceptance` 同时生成测试版压缩包和 `build/心笔AI-内部验收.zip`。后者仅供内部测试。将它解压到装有 WebView2 的 Windows x64 测试机，退出心笔AI，运行 `.\桌面验收.ps1 -PreviousPackage 'D:\旧版\心笔AI-Windows.zip'`。省略旧包时仅用占位文件验证回滚。测试在临时目录检查安装和程序替换，再通过同次编译的测试程序验证读写与只读窗口。
+- 签名构建使用 `.\构建.ps1 -Thumbprint $指纹 -TimestampServer $时间戳地址 -Acceptance`。需在当前用户或本机个人证书库提供带私钥的有效代码签名证书。主程序及三个脚本通过 SHA-256 签名、证书身份与时间戳验证后生成 `build/心笔AI-Windows-已签名.zip`。验收时传入独立核实的 `-Thumbprint $指纹`。默认生成的未签名包限内部测试。
 
 项目采用独立开发路线。其他小说软件仅用于竞品研究，核心业务代码、作品格式和交互设计由项目自主实现。
 

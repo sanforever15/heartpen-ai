@@ -25,4 +25,5 @@ try {
 }
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '第三方许可.txt') -Destination $root -Force
 Copy-Item -LiteralPath (Join-Path $PSScriptRoot '准备向量模型.ps1') -Destination $root -Force
+Copy-Item -LiteralPath (Join-Path $PSScriptRoot '启动本地写作.ps1') -Destination $root -Force
 Write-Output "程序已安装至 $exe。作品库保持原位置。"

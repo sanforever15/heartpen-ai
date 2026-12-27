@@ -1,0 +1,49 @@
+﻿# 心笔AI · 桌面验收
+param([string]$PreviousPackage, [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$Thumbprint)
+$ErrorActionPreference = 'Stop'
+$work = Join-Path ([IO.Path]::GetTempPath()) ('心笔验收-' + [guid]::NewGuid())
+$source = Join-Path $work '安装包'
+$test = Join-Path $PSScriptRoot '窗口测试.exe'
+$package = if ($Thumbprint) { '心笔AI-Windows-已签名.zip' } else { '心笔AI-Windows.zip' }
+$oldPath,$oldData,$oldReader = $env:Path,$env:LOCALAPPDATA,$env:HEARTPEN_TEST_READER
+try {
+    Expand-Archive -LiteralPath (Join-Path $PSScriptRoot $package) -DestinationPath $source
+    $env:LOCALAPPDATA = $work
+    $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
+    $install = Join-Path $source '安装.ps1'
+    $exe = Join-Path $work 'Programs\心笔AI\心笔AI.exe'
+    $current = (Get-FileHash -LiteralPath (Join-Path $source '心笔AI.exe')).Hash
+    if ($Thumbprint) {
+        foreach ($name in '安装.ps1','启动本地写作.ps1','准备向量模型.ps1','心笔AI.exe') {
+            $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $source $name)
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $Thumbprint -or !$sig.TimeStamperCertificate) {
+                throw "签名或时间戳无效 $name"
+            }
+        }
+    } else { Write-Warning '验收未签名的内部测试包。' }
+    & $install
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $current) { throw '首次安装校验失败' }
+    if ($PreviousPackage) {
+        $old = Join-Path $work '旧包'
+        Expand-Archive -LiteralPath $PreviousPackage -DestinationPath $old
+        $before = Join-Path $old '心笔AI.exe'
+    } else {
+        Write-Warning '未指定上一版，使用窗口测试程序作为回滚占位文件。'
+        $before = $test
+    }
+    $previous = (Get-FileHash -LiteralPath $before).Hash
+    if ($previous -eq $current) { throw '两个版本完全相同，无法验证回滚。' }
+    Copy-Item -LiteralPath $before -Destination $exe -Force
+    & $install
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $current) { throw '升级校验失败' }
+    & $install -Rollback
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $previous) { throw '回滚校验失败' }
+    foreach ($env:HEARTPEN_TEST_READER in '0','1') {
+        & $test '-test.run=^TestDesktop$' '-test.v' '-test.timeout=60s'
+        if ($LASTEXITCODE) { throw '桌面窗口验收失败' }
+    }
+    Write-Output "安装、升级、回滚和两个窗口已通过。程序 SHA256 为 $current。"
+} finally {
+    $env:Path,$env:LOCALAPPDATA,$env:HEARTPEN_TEST_READER = $oldPath,$oldData,$oldReader
+    if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
+}

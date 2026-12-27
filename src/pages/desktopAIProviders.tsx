@@ -90,10 +90,14 @@ export function DesktopProviders() {
     {busy && !edit && <p role="status" className="muted mt">正在处理…</p>}
     {test && <Confirm title="检测文本生成" danger={false} body={<>{test.url} · {test.model} 将收到固定短句“请只回复 OK”，输出上限 32 tokens。此次测试可能收费，不包含正文。</>} confirmText="确认检测" onClose={() => setTest(null)} onConfirm={() => save(() => api.TestProvider(test.id), '连接成功，模型已返回文本')} />}
     {edit && <Modal title={edit.id ? '配置连接' : '添加模型连接'} onClose={() => configure()} footer={<><button className="btn" onClick={() => configure()}>取消</button><button className="btn primary" disabled={busy || !edit.model.trim() || !edit.url.trim()} onClick={() => save(() => api.SaveProvider(edit, key), '已保存，可单独检测连接')}>保存连接</button></>}>
+      {!edit.id && <div className="row gap">
+        <button className="btn sm" disabled={busy} onClick={() => configure({ name: '本地千问 0.5B', channel: 'local', model: 'heartpen-qwen', url: 'http://127.0.0.1:18521/v1', currency: 'CNY', input: 0, output: 0, enabled: true })}><Cpu size={14} />填入本地千问</button>
+        <span className="sm muted">先运行程序目录的“启动本地写作.ps1”，无需密钥。</span>
+      </div>}
       <label className="label">通道<select className="select" value={edit.channel} disabled={!!edit.id} onChange={e => {
         const channel = e.target.value
         setKey('')
-        setEdit({ ...edit, channel, url: channels[channel][1], model: '' })
+        setEdit({ name: '', channel, url: channels[channel][1], model: '', enabled: true, currency: edit.currency })
       }}>{Object.entries(channels).map(([id, [name]]) => <option key={id} value={id}>{name}</option>)}</select></label>
       {edit.channel === 'codex' && <>
         <p className="callout warn sm">仅支持已核验的 Windows x64 0.163.0 版 codex.exe。CLI 在临时目录只读运行，需独立 API 密钥，会联网并可能收费。纯离线或硬预算下禁用。</p>

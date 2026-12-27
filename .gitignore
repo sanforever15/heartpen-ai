@@ -1,6 +1,7 @@
 node_modules/
 dist/
 build/
+/本地写作/
 .cache/
 .env*
 .vite/

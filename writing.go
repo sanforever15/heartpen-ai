@@ -15,6 +15,7 @@ type Block struct {
 	Text string `json:"text"`
 }
 type Section struct {
+	Before  string `json:"before,omitempty"`
 	ID      string `json:"id"`
 	Title   string `json:"title"`
 	Volume  string `json:"volume"`
@@ -73,6 +74,18 @@ func insertSection(tx *sql.Tx, s Section, blocks []Block) error {
 	return e
 }
 func (a *App) SaveSection(id string, s Section) (Section, error) {
+	// 目录是卷名的层级路径，章节 ID 与正文独立于路径，旧版仍能打开。
+	if s.Volume != "" {
+		parts := strings.Split(s.Volume, "/")
+		for i, v := range parts {
+			v = strings.TrimSpace(v)
+			if v == "" || v == "." || v == ".." || strings.ContainsAny(v, "\n\r\x00") {
+				return s, errors.New("目录各层名称不能为空或为相对路径")
+			}
+			parts[i] = v
+		}
+		s.Volume = strings.Join(parts, "/")
+	}
 	db, e := a.project(id)
 	if e != nil {
 		return s, e
@@ -88,6 +101,14 @@ func (a *App) SaveSection(id string, s Section) (Section, error) {
 	if s.ID == "" {
 		s.ID = newID()
 		e = insertSection(tx, s, []Block{{newID(), ""}})
+		if e == nil && s.Before != "" {
+			var pos int
+			if e = tx.QueryRow("SELECT sort_key FROM sections WHERE id=?", s.Before).Scan(&pos); e != nil {
+				return s, errors.New("插入位置已变化")
+			}
+			_, e = tx.Exec("UPDATE sections SET sort_key=CASE WHEN id=? THEN ? ELSE sort_key+1 END WHERE sort_key>=?", s.ID, pos, pos)
+			s.Before = ""
+		}
 	} else {
 		e = tx.QueryRow("UPDATE sections SET title=?,volume=?,outline=? WHERE id=? RETURNING id", s.Title, s.Volume, s.Outline, s.ID).Scan(&s.ID)
 	}
@@ -230,7 +251,18 @@ func saveTx(tx *sql.Tx, cid string, base int, blocks []Block, op, source string)
 	_, e = tx.Exec("INSERT INTO operations VALUES(?,?,?,?)", op, hash[:], c.Version, c.RevisionID)
 	return c, e
 }
-func (a *App) saveChapter(id, cid string, base int, blocks []Block, op, source string) (Chapter, error) {
+func (a *App) saveChapter(id, cid string, base int, blocks []Block, op, source string) (result Chapter, err error) {
+	defer func() {
+		var sqliteErr interface{ Code() int }
+		if errors.As(err, &sqliteErr) {
+			switch sqliteErr.Code() & 255 {
+			case 5, 6:
+				err = errors.New("DB_BUSY 数据库正忙，请稍后重试或另存副本")
+			case 13:
+				err = errors.New("DISK_FULL 可用空间不足，请清理空间后重试或另存到其他磁盘")
+			}
+		}
+	}()
 	db, e := a.project(id)
 	if e != nil {
 		return Chapter{}, e

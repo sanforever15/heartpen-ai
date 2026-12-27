@@ -198,36 +198,17 @@ func (a *App) RestoreBackup() (Project, error) {
 	return a.restore(data)
 }
 func (a *App) ExportProject(id, cid string, markdown bool) (bool, error) {
-	list, e := a.ListSections(id)
-	if e != nil {
-		return false, e
+	if cid != "" {
+		return a.ExportRange(id, cid, cid, markdown)
 	}
-	var text strings.Builder
-	ext := ".txt"
-	if markdown {
-		ext = ".md"
+	sections, err := a.ListSections(id)
+	if err != nil {
+		return false, err
 	}
-	for _, s := range list {
-		if cid != "" && s.ID != cid {
-			continue
-		}
-		c, e := a.readChapter(id, s.ID)
-		if e != nil {
-			return false, e
-		}
-		if markdown {
-			text.WriteString("## ")
-		}
-		text.WriteString(c.Title + "\n")
-		for _, b := range c.Blocks {
-			text.WriteString(b.Text + "\n")
-		}
-		text.WriteString("\n")
+	if len(sections) == 0 {
+		return false, errors.New("没有可导出的章节")
 	}
-	if text.Len() == 0 {
-		return false, errors.New("没有选择章节")
-	}
-	return a.writeFile("心笔正文", ext, []byte(text.String()))
+	return a.ExportRange(id, sections[0].ID, sections[len(sections)-1].ID, markdown)
 }
 func (a *App) SaveCopy(text string) (bool, error) {
 	return a.writeFile("待保存草稿", ".txt", []byte(text))

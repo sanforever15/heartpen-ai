@@ -28,6 +28,7 @@ type App struct {
 	active   string
 	models   modelState
 	library  libraryJobs
+	impact   PurgeImpact
 }
 type Project struct {
 	ID      string `json:"id"`
@@ -322,17 +323,20 @@ func (a *App) SetProjectStatus(id, status string) error {
 	_, e = db.Exec("UPDATE project_meta SET status=?,edited=?", status, nowText())
 	return e
 }
-func (a *App) PurgeProject(id, title string) error {
-	p, e := a.metadata(id)
-	if e != nil {
-		return e
-	}
+func (a *App) PurgeProject(id, title, token string) error {
 	a.mu.Lock()
 	defer a.mu.Unlock()
-	if a.active == id || p.Status != "回收站" || p.Title != title {
-		return errors.New("请关闭作品并核对回收站书名")
+	i := a.impact
+	a.impact = PurgeImpact{}
+	db := a.books[id]
+	if db == nil || a.readOnly || a.active == id || token == "" || token != i.Token || id != i.ID || title != i.Title || !time.Now().Before(i.expires) {
+		return errors.New("确认已失效，请重新核对回收站作品")
 	}
-	if e = a.books[id].Close(); e != nil {
+	var same bool
+	if e := db.QueryRow("SELECT status='回收站' AND title=? AND total_changes()=? FROM project_meta WHERE id=?", title, i.version, id).Scan(&same); e != nil || !same {
+		return errors.New("作品已变更，请重新预览")
+	}
+	if e := db.Close(); e != nil {
 		return e
 	}
 	delete(a.books, id)

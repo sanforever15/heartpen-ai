@@ -51,18 +51,20 @@ function Shelf(){
               <button className="btn sm" onClick={()=>setEdit(p)}>编辑</button>
               <button className="btn sm" onClick={()=>change(p,'归档')}>归档</button>
             </>:<button className="btn sm" onClick={()=>change(p,'在写')}>还原</button>}
-            {tab==='回收站'?<button className="btn danger sm" onClick={()=>{ask(p);type('')}}>永久删除</button>:<button className="btn sm" onClick={()=>change(p,'回收站')}>移入回收站</button>}
+            {tab==='回收站'?<button className="btn danger sm" onClick={()=>run(async()=>{ask(await api.PreviewImpact(p.id));type('')})}>永久删除</button>:<button className="btn sm" onClick={()=>change(p,'回收站')}>移入回收站</button>}
           </div>}
         </div>
       </div>)}
     </div>
     {edit&&<NewBook initial={edit.id?edit:undefined} onClose={()=>setEdit(null)}/>}
-    {purge&&<Modal title="永久删除作品" onClose={()=>ask(null)} footer={<button className="btn danger" disabled={name!==purge.title} onClick={()=>run(async()=>{await api.PurgeProject(purge.id,name);ask(null);await refresh()})}>确认永久删除</button>}>
+    {purge&&<Modal title="永久删除作品" onClose={()=>ask(null)} footer={<button className="btn danger" disabled={name!==purge.title} onClick={()=>run(async()=>{ask(null);await api.PurgeProject(purge.id,name,purge.token);await refresh()})}>确认永久删除</button>}>
+      <p className="callout warn">涉及 {purge.chapters} 章、{purge.revisions} 个修订。确认仅在两分钟内有效。</p>
       此操作会永久删除本机正文、版本和对话，无法撤销。请输入书名《{purge.title}》确认。<input aria-label="确认书名" className="input mt" value={name} onChange={e=>type(e.target.value)}/>
     </Modal>}
     {importing&&<Import onClose={()=>choose(false)}/>}
     {backup&&<Modal title="备份与恢复" onClose={()=>back(false)} footer={<button className="btn primary" onClick={()=>run(async()=>{const p=await api.RestoreBackup();if(p.id){back(false);await openBook(p.id)}})}>从备份恢复为新作品</button>}>
       <p className="callout info">备份包含章节、修订、人物、设定、关系和记忆。素材、模型会话及密钥不写入归档。文件未加密，请妥善保管。</p>
+      <button className="btn" onClick={()=>run(async()=>{const p=await api.VerifyBackup();if(p.id)showToast('备份试恢复成功，书架未变更')})}>仅校验备份</button>
       {books.filter(b=>b.status!=='异常').map(p=><div className="row sp mt" key={p.id}>{p.title}<button className="btn" onClick={()=>run(async()=>{if(await api.CreateBackup(p.id))showToast('备份已保存')})}>创建备份</button></div>)}
     </Modal>}
   </>
@@ -89,7 +91,9 @@ function Desk(){
   const [chat,toggle]=useState(true)
   const [tree,fold]=useState(true)
   const [exporting,send]=useState(false)
-  const [all,range]=useState(false)
+  const [scope,range]=useState('one')
+  const [first,from]=useState(chapter.id)
+  const [last,to]=useState(chapter.id)
   const [md,markdown]=useState(false)
   const text=paras.join('\n')
   useEffect(()=>{
@@ -149,8 +153,9 @@ function Desk(){
       <footer className="ed-status">本章 {Array.from(text.replace(/\s/g,'')).length} 字　·　Ctrl + S 保存版本</footer>
     </section>
     {chat&&<DesktopChatPanel/>}
-    {exporting&&<Modal title="导出正文" onClose={()=>send(false)} footer={<button className="btn primary" onClick={()=>run(async()=>{await flush();if(await api.ExportProject(book,all?'':chapter.id,md)){send(false);showToast('已导出正文')}})}>选择保存位置</button>}>
-      <label className="label">导出范围<select className="select" value={all?'all':'one'} onChange={e=>range(e.target.value==='all')}><option value="one">当前章</option><option value="all">全书</option></select></label>
+    {exporting&&<Modal title="导出正文" onClose={()=>send(false)} footer={<button className="btn primary" onClick={()=>run(async()=>{await flush();if(await (scope==='range'?api.ExportRange(book,first,last,md):api.ExportProject(book,scope==='all'?'':chapter.id,md))){send(false);showToast('已导出正文')}})}>选择保存位置</button>}>
+      <label className="label">导出范围<select className="select" value={scope} onChange={e=>range(e.target.value)}><option value="one">当前章</option><option value="range">连续章节</option><option value="all">全书</option></select></label>
+      {scope==='range'&&['起始章','结束章'].map((label,i)=><label className="label" key={label}>{label}<select className="select" value={i?last:first} onChange={e=>(i?to:from)(e.target.value)}>{sections.map((s,j)=><option key={s.id} value={s.id}>{j+1} · {s.title}</option>)}</select></label>)}
       <label><input type="checkbox" checked={md} onChange={e=>markdown(e.target.checked)}/>使用 Markdown 格式（默认 TXT）</label>
     </Modal>}
   </div>
@@ -161,10 +166,18 @@ function Outline(){
   const [s,set]=useState<any>()
   const save=()=>run(async()=>{await api.SaveSection(book,s);await reload();set(null)})
   const move=(id,d)=>run(async()=>{await api.MoveSection(book,id,d);await reload()})
+  const [folded,fold]=useState<string[]>([])
   return <>
     <PageHead title="大纲与目录" desc="调整章节顺序后，请重新核对设定和摘要。" actions={<button className="btn primary" onClick={()=>set({title:'',volume:'',outline:''})}>新增章节</button>}/>
-    {sections.map((c,i)=><div className="card mt" key={c.id}>
-      <div className="row sp gap"><h3>{c.volume}　{c.title}</h3><div className="row gap">
+    {sections.map((c,i)=>{
+      const levels=c.volume?c.volume.split('/'):[]
+      const paths=levels.map((_,n)=>levels.slice(0,n+1).join('/'))
+      const prev=sections[i-1]?.volume||''
+      return <div key={c.id}>
+      {paths.map((path,n)=>prev===path||prev.startsWith(path+'/')||paths.slice(0,n).some(p=>folded.includes(p))?null:
+        <button className="btn ghost mt" key={path} style={{marginLeft:Math.min(n,8)*16}} aria-expanded={!folded.includes(path)} onClick={()=>fold(folded.includes(path)?folded.filter(p=>p!==path):[...folded,path])}>{folded.includes(path)?'▸':'▾'} {levels[n]}</button>)}
+      {!paths.some(p=>folded.includes(p))&&<div className="card mt" style={{marginLeft:Math.min(paths.length,8)*16}}>
+      <div className="row sp gap"><h3>{c.title}</h3><div className="row gap">
         <span className="muted">{c.words} 字</span>
         <button className="btn sm" disabled={!i} onClick={()=>move(c.id,-1)}>上移</button>
         <button className="btn sm" disabled={i===sections.length-1} onClick={()=>move(c.id,1)}>下移</button>
@@ -172,9 +185,10 @@ function Outline(){
         <button className="btn sm" onClick={async()=>{await switchChapter(c.id);go('C03')}}>写作</button>
       </div></div>
       <p style={{whiteSpace:'pre-wrap'}}>{c.outline}</p>
-    </div>)}
+    </div>}</div>})}
     {s&&<Modal title={s.id?'编辑章节':'新增章节'} onClose={()=>set(null)} footer={<button className="btn primary" disabled={!s.title.trim()} onClick={save}>保存</button>}>
-      <label className="label">卷或阶段<input className="input" value={s.volume} onChange={e=>set({...s,volume:e.target.value})}/></label>
+      <label className="label">多级目录（用 / 分层）<input className="input" placeholder="第一卷/初到江南" value={s.volume} onChange={e=>set({...s,volume:e.target.value})}/></label>
+      {!s.id&&<label className="label">插入位置<select className="select" value={s.before||''} onChange={e=>set({...s,before:e.target.value})}><option value="">全书末尾</option>{sections.map(c=><option value={c.id} key={c.id}>《{c.title}》之前</option>)}</select></label>}
       <label className="label">章名<input className="input" value={s.title} onChange={e=>set({...s,title:e.target.value})}/></label>
       <label className="label">章纲<textarea className="textarea" value={s.outline} onChange={e=>set({...s,outline:e.target.value})}/></label>
     </Modal>}

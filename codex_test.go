@@ -100,7 +100,7 @@ func TestCodexRevokedBeforeDispatch(t *testing.T) {
 func TestCodexLocalCLI(t *testing.T) {
 	exe := os.Getenv("HEARTPEN_TEST_CODEX")
 	if exe == "" {
-		t.Skip("可指定 0.163.0 版 codex.exe，使用本地模拟接口验证")
+		t.Skip("可指定已核验的 codex.exe，使用本地模拟接口验证")
 	}
 	checkModel(t, verifyCodex(exe))
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

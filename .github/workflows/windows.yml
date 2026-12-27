@@ -52,6 +52,10 @@ jobs:
           }
       - name: 解压内部验收包
         run: Expand-Archive -LiteralPath build/心笔AI-内部验收.zip -DestinationPath build/验收
+      - name: 验证两百节点图谱翻页
+        run: |
+          $env:HEARTPEN_TEST_GRAPH='1'
+          & .\build\验收\窗口测试.exe '-test.run=^TestDesktop$' '-test.v' '-test.timeout=60s'
       - name: 安装并验证主程序和两个工作窗口
         run: |
           try { .\build\验收\桌面验收.ps1 }

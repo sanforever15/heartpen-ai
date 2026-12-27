@@ -23,6 +23,22 @@ func TestDesktop(t *testing.T) {
 	a, e := openApp(root)
 	must(t, e)
 	second := os.Getenv("HEARTPEN_TEST_READER") == "1"
+	graph := !second && os.Getenv("HEARTPEN_TEST_GRAPH") == "1"
+	if graph {
+		b, err := a.CreateProject(Project{Title: "图谱验收", Mode: "长篇"})
+		must(t, err)
+		db, err := a.project(b.ID)
+		must(t, err)
+		_, err = db.Exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2000)
+		INSERT INTO story_entries(id,chapter,body)
+		SELECT 'n'||x,?1,json_object('id','n'||x,'name','弟子'||x,'kind','人物','from',?1,'status','已确认') FROM n`, b.LastID)
+		must(t, err)
+		_, err = db.Exec(`WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<9999)
+		INSERT INTO story_entries(id,chapter,body)
+		SELECT 'e'||x,?1,json_object('id','e'||x,'name','同门'||x,'kind','关系','from',?1,'status','已确认',
+		'left','n'||(x%1000+1),'right','n'||(1001+(x+x/1000)%1000),'layer','人际') FROM n`, b.LastID)
+		must(t, err)
+	}
 	if second {
 		defer a.close()
 		b, e := a.CreateProject(Project{Title: "双窗口", Mode: "短篇"})
@@ -40,6 +56,11 @@ func TestDesktop(t *testing.T) {
 	opts.OnDomReady = func(ctx context.Context) {
 		runtime.EventsOn(ctx, "smoke:result", func(args ...any) {
 			msg := args[0].(string)
+			if graph && msg == "通过" && len(args) < 2 {
+				msg = "缺少图谱性能记录"
+			} else if len(args) > 1 {
+				t.Log(args[1])
+			}
 			select {
 			case result <- msg:
 			default:
@@ -66,6 +87,37 @@ func TestDesktop(t *testing.T) {
  await wait(()=>document.querySelector('article')?.innerText.includes('只读验证'),'只读窗口未显示最新正文')
  if(window.go.main.App || document.querySelector('textarea') || window.go.main.Reader.SaveDraft)throw Error('只读窗口暴露编辑能力')
  window.runtime.EventsEmit('smoke:result','通过')
+ return
+ }
+ if((await window.go.main.App.ListProjects())[0]?.title==='图谱验收'){
+ await click("继续写作")
+ await click("知识图谱")
+ await wait(()=>document.querySelector('.graph-box'),'图谱未打开')
+ const limit=document.querySelector('select[aria-label="图谱每页条数"]')
+ if(!limit)throw Error('缺少每页100条选项')
+ limit.value='100'
+ limit.dispatchEvent(new Event('change',{bubbles:true}))
+ const ready=()=>document.querySelectorAll('.graph-box details .btn')
+ await wait(()=>ready().length===200,'未展示200个节点')
+ const elapsed=[],query=[]
+ const api=window.go.main.App,read=api.QueryGraphPage
+ api.QueryGraphPage=async(...args)=>{const start=performance.now();const page=await read(...args);query.push(performance.now()-start);return page}
+ for(let i=1;i<=20;i++){
+ const start=performance.now()
+ button('下一页').click()
+ while(!document.querySelector('.graph-box')?.textContent.includes('同门'+i*100+' →')){
+ if(performance.now()-start>4000)throw Error('图谱翻页超时 '+i)
+ await pause(5)
+ }
+ const nodes=ready()
+ if(new Set(Array.from(nodes,b=>b.textContent)).size!==200||!nodes[199].offsetHeight)throw Error('图谱未完成布局')
+ elapsed.push(performance.now()-start)
+ }
+ if(query.length!==20)throw Error('分页请求次数异常 '+query.length)
+ const p95=values=>values.sort((a,b)=>a-b)[18]
+ const message='20 次翻页，200 节点，查询含桥接 P95 '+p95(query).toFixed(1)+' 毫秒，点击至布局 P95 '+p95(elapsed).toFixed(1)+' 毫秒'
+ if(p95(elapsed)>1000)throw Error(message)
+ window.runtime.EventsEmit('smoke:result','通过',message)
  return
  }
  await click("新建作品")
@@ -170,7 +222,7 @@ func TestDesktop(t *testing.T) {
 	default:
 		t.Fatal("未收到测试结果")
 	}
-	if second {
+	if second || graph {
 		return
 	}
 	a, e = openApp(root)

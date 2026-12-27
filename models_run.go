@@ -31,6 +31,7 @@ type AIRequest struct {
 	Text       string       `json:"text"`
 	Thread     string       `json:"thread"`
 	History    bool         `json:"history"`
+	Recall     string       `json:"recall"`
 }
 type AIPreview struct {
 	ID          string    `json:"id"`
@@ -138,7 +139,10 @@ func (a *App) compose(q AIRequest, p Provider, info *AIPreview) (string, error) 
 		}
 		data["本章全文"] = body.String()
 	}
-	story, entries, e := a.contextSnapshot(q.ProjectID, q.ChapterID, q.Observer, !memory)
+	if q.Recall != "" && (q.Observer != "作者" || memory || len([]rune(q.Recall)) > 64 || strings.TrimSpace(q.Recall) == "") {
+		return "", errors.New("SCOPE_DENIED 仅作者可在写作时指定 1 至 64 字的原文检索词")
+	}
+	story, entries, e := a.contextSnapshot(q.ProjectID, q.ChapterID, q.Observer, !memory, q.Recall)
 	if e != nil {
 		return "", e
 	}
@@ -190,13 +194,15 @@ func (a *App) PreviewContext(q AIRequest) (AIPreview, error) {
 	return v, nil
 }
 
+const runSchema = `CREATE TABLE IF NOT EXISTS ai_runs(id TEXT PRIMARY KEY, thread TEXT, chapter TEXT, data TEXT, before_json TEXT, apply_op TEXT, undo_op TEXT);
+ CREATE INDEX IF NOT EXISTS ai_thread ON ai_runs(thread)`
+
 func (a *App) runDB(project string) (*sql.DB, error) {
 	db, e := a.project(project)
 	if e != nil {
 		return nil, e
 	}
-	_, e = db.Exec(`CREATE TABLE IF NOT EXISTS ai_runs(id TEXT PRIMARY KEY, thread TEXT, chapter TEXT, data TEXT, before_json TEXT, apply_op TEXT, undo_op TEXT);
- CREATE INDEX IF NOT EXISTS ai_thread ON ai_runs(thread)`)
+	_, e = db.Exec(runSchema)
 	return db, e
 }
 func (a *App) StartRun(id, token, op string) (string, error) {

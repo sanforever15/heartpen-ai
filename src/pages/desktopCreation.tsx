@@ -20,12 +20,13 @@ function Shelf(){
   const [name,type]=useState('')
   const [importing,choose]=useState(false)
   const [backup,back]=useState(false)
+  const [report,setReport]=useState('')
   const [mode,filter]=useState('')
   const list=books.filter(p=>p.title.includes(q)&&(!mode||p.mode===mode)&&(p.status===tab||(tab==='在写'&&p.status==='异常')))
   const change=(p,status)=>run(async()=>{await api.SetProjectStatus(p.id,status);await refresh()})
   return <>
     <PageHead title="作品书架" desc="作品保存在这台电脑。可随时导出正文，或备份整部作品。" actions={<>
-      <button className="btn" onClick={()=>back(true)}><DatabaseBackup size={15}/>备份与恢复</button>
+      <button className="btn" onClick={()=>{setReport('');back(true)}}><DatabaseBackup size={15}/>备份与恢复</button>
       <button className="btn" onClick={()=>choose(true)}>导入旧稿</button>
       <button className="btn primary" onClick={()=>setEdit({})}><Plus size={15}/>新建作品</button></>}/>
     <div className="row sp gap">
@@ -63,9 +64,19 @@ function Shelf(){
     </Modal>}
     {importing&&<Import onClose={()=>choose(false)}/>}
     {backup&&<Modal title="备份与恢复" onClose={()=>back(false)} footer={<button className="btn primary" onClick={()=>run(async()=>{const p=await api.RestoreBackup();if(p.id){back(false);await openBook(p.id)}})}>从备份恢复为新作品</button>}>
-      <p className="callout info">备份包含章节、修订、人物、设定、关系和记忆。素材、模型会话及密钥不写入归档。文件未加密，请妥善保管。</p>
+      <p className="callout info">普通备份包含章节、修订、人物、设定、关系和记忆，最多 128 MiB。两种备份均不含模型密钥，文件未加密，请妥善保管。</p>
+      <p className="sm mt">扩展备份另含书目、允许本地处理和导出的有效素材、未引用素材的已完成对话。恢复后素材须重新授权，对话仅供查阅。压缩前最多 512 MiB，单条记录最多 96 MiB。</p>
+      <p role="status" className="sm mt">{report}</p>
       <button className="btn" onClick={()=>run(async()=>{const p=await api.VerifyBackup();if(p.id)showToast('备份试恢复成功，书架未变更')})}>仅校验备份</button>
-      {books.filter(b=>b.status!=='异常').map(p=><div className="row sp mt" key={p.id}>{p.title}<button className="btn" onClick={()=>run(async()=>{if(await api.CreateBackup(p.id))showToast('备份已保存')})}>创建备份</button></div>)}
+      {books.filter(b=>b.status!=='异常').map(p=><div className="row gap mt wrap" key={p.id}>
+        <span className="grow">{p.title}</span>
+        <button className="btn" onClick={()=>run(async()=>{setReport('');if(await api.CreateBackup(p.id))showToast('备份已保存')})}>普通备份</button>
+        <button className="btn" onClick={()=>run(async()=>{
+          setReport('')
+          const result=await api.CreateExtendedBackup(p.id)
+          if(result)setReport('《'+p.title+'》扩展备份已试恢复并保存。'+result)
+        })}>扩展备份</button>
+      </div>)}
     </Modal>}
   </>
 }

@@ -50,9 +50,27 @@ func vectorRank(ctx context.Context, dir string, notes []LibraryNote, q string) 
 		notes = pool
 	}
 	texts := make([]string, len(notes))
+	var exact []int
 	for i, n := range notes {
-		r := []rune(n.Title + " " + n.Evidence + " " + n.Body)
-		texts[i] = string(r[:min(len(r), 640)])
+		text := n.Title + " " + n.Evidence + " " + n.Body
+		if strings.Contains(strings.ToLower(text), strings.ToLower(q)) && len(exact) < 20 {
+			exact = append(exact, i)
+		}
+		r := []rune(text)
+		// 每张卡只送一段给模型。长卡先从重叠片段中定位最相关的上下文。
+		texts[i] = string(r[:min(len(r), 240)])
+		if len(r) > 240 {
+			var parts []LibraryNote
+			for start := 0; start < len(r); start += 180 {
+				parts = append(parts, LibraryNote{Body: string(r[start:min(start+240, len(r))])})
+				if start+240 >= len(r) {
+					break
+				}
+			}
+			if best := rankNotes(parts, q); len(best) > 0 {
+				texts[i] = best[0].Body
+			}
+		}
 	}
 	job := newID()
 	data, e := json.Marshal(map[string]any{"v": 1, "jobId": job, "query": q, "notes": texts})
@@ -74,14 +92,20 @@ func vectorRank(ctx context.Context, dir string, notes []LibraryNote, q string) 
 	if e != nil || len(raw) > 4096 || json.Unmarshal(raw, &result) != nil || result.Job != job || len(result.Order) != min(20, len(notes)) {
 		return nil, errVector
 	}
-	ranked := []LibraryNote{}
 	seen := map[int]bool{}
 	for _, i := range result.Order {
 		if i < 0 || i >= len(notes) || seen[i] {
 			return nil, errVector
 		}
 		seen[i] = true
-		ranked = append(ranked, notes[i])
+	}
+	ranked := make([]LibraryNote, 0, len(result.Order))
+	clear(seen)
+	for _, i := range append(exact, result.Order...) {
+		if !seen[i] && len(ranked) < 20 {
+			seen[i] = true
+			ranked = append(ranked, notes[i])
+		}
 	}
 	return ranked, nil
 }

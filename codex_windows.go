@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"golang.org/x/sys/windows"
 	"io"
 	"net"
 	"net/http"
@@ -23,11 +24,11 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 )
 
-// 仅允许已核验 OpenAI 签名、工具开关与参数的 Windows x64 0.163.0 发行包。
+// 仅允许已核验 OpenAI 签名、工具开关与参数的 Windows x64 发行包。
 const codexDigest = "2692c8c7bb2cf8b0aefe638741fc90236f4b824c59578ce84994f9de58200993"
 
 var codexModel = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9_.-]{0,99}$")
-var badCodex = errors.New("无法验证 Codex 只读隔离。请选用官方 Windows x64 0.163.0 的 codex.exe，不支持脚本或其他版本")
+var badCodex = errors.New("无法验证 Codex 只读隔离。请选用官方 Windows x64 0.163.0 或 0.180.0-alpha.5.1 的 codex.exe，不支持脚本或其他版本")
 
 func verifyCodex(path string) error {
 	return checkCodex(path, io.Discard)
@@ -37,17 +38,21 @@ func checkCodex(path string, dst io.Writer) error {
 	if !filepath.IsAbs(path) || len(filepath.VolumeName(path)) != 2 || !strings.EqualFold(filepath.Base(path), "codex.exe") {
 		return badCodex
 	}
-	real, e := filepath.EvalSymlinks(path)
-	if e != nil || !strings.EqualFold(real, path) {
-		return badCodex
-	}
 	f, e := os.Open(path)
 	if e != nil {
 		return badCodex
 	}
 	defer f.Close()
+	// WindowsApps 的上级目录可能不可枚举，直接核验已打开的文件句柄。
+	buf := make([]uint16, 32768)
+	size, err := windows.GetFinalPathNameByHandle(windows.Handle(f.Fd()), &buf[0], uint32(len(buf)), 0)
+	if err != nil || size >= uint32(len(buf)) || !strings.EqualFold(windows.UTF16ToString(buf[:size]), `\\?\`+path) {
+		return badCodex
+	}
 	hash := sha256.New()
-	if n, e := io.Copy(io.MultiWriter(hash, dst), io.LimitReader(f, 341270321)); e != nil || n != 341270320 || fmt.Sprintf("%x", hash.Sum(nil)) != codexDigest {
+	n, e := io.Copy(io.MultiWriter(hash, dst), io.LimitReader(f, 412363569))
+	digest := fmt.Sprintf("%x", hash.Sum(nil))
+	if e != nil || !(n == 341270320 && digest == codexDigest || n == 412363568 && digest == "354298e06c4272b6e5413bfd0554bc8f35e7862bc0dabe432909948964751beb") {
 		return badCodex
 	}
 	return nil

@@ -12,6 +12,17 @@ func TestCatalogOnline(t *testing.T) {
 		t.Skip("仅在启用公开书目测试后联网")
 	}
 	a, p, _ := storyFixture(t, 1)
+	chinese, err := a.SearchCatalog(p, "红楼梦", true)
+	must(t, err)
+	found := false
+	for _, entry := range chinese.Entries {
+		if entry.Origin == "中文维基文库" && (entry.Title == "紅樓夢" || entry.Title == "红楼梦") {
+			found = true
+		}
+	}
+	if !found {
+		t.Error("未获得中文书目", chinese.Warning)
+	}
 	r, e := a.SearchCatalog(p, "Jane Eyre", true)
 	must(t, e)
 	for _, b := range r.Entries {

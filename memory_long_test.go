@@ -175,6 +175,19 @@ func TestMemoryUpgrade(t *testing.T) {
 	}
 }
 
+func TestParallelDays(t *testing.T) {
+	a, p, ids := storyFixture(t, 3)
+	memoryFinal(t, a, p, ids[0], "【北境】第十二天，渡河。", StoryEntry{Name: "【北境】第十二天"})
+	memoryFinal(t, a, p, ids[1], "【南城】第六天，开市。", StoryEntry{Name: "【南城】第六天"})
+	_, err := a.SaveDraft(p, ids[2], 0, []Block{{"a", "【南城】第七天。"}, {"b", "【北境】第十天。"}, {"c", "【南城】第六天。"}}, newID())
+	must(t, err)
+	issues, err := a.ReviewMemory(p, ids[2], "作者")
+	must(t, err)
+	if len(issues) != 2 || issues[0].Block != "b" || issues[1].Block != "c" || len(issues[1].Evidence) != 1 || issues[1].Evidence[0].Block != "a" {
+		t.Fatal(issues)
+	}
+}
+
 func TestMemoryTimeline(t *testing.T) {
 	a, p, ids := storyFixture(t, 3)
 	first := memoryFinal(t, a, p, ids[0], "第十二天，沈砚来到雾港。", StoryEntry{Name: "第十二天，沈砚来到雾港"})

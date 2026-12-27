@@ -384,9 +384,10 @@ func (a *App) CompareCharacter(p, from, to, who, id string) (CharacterGrowth, er
 }
 
 type GraphPage struct {
-	Nodes []StoryEntry `json:"nodes"`
-	Edges []StoryEntry `json:"edges"`
-	Total int          `json:"total"`
+	Choices []GraphChoice `json:"choices,omitempty"`
+	Nodes   []StoryEntry  `json:"nodes"`
+	Edges   []StoryEntry  `json:"edges"`
+	Total   int           `json:"total"`
 }
 
 type GraphChoice struct {
@@ -401,11 +402,15 @@ func (a *App) GraphChoices(p, c, who string) ([]GraphChoice, error) {
 	if err != nil {
 		return nil, err
 	}
-	options := make([]GraphChoice, 0, len(g.Nodes))
-	for _, n := range g.Nodes {
+	return graphOptions(g.Nodes), nil
+}
+
+func graphOptions(nodes []StoryEntry) []GraphChoice {
+	options := make([]GraphChoice, 0, len(nodes))
+	for _, n := range nodes {
 		options = append(options, GraphChoice{n.ID, n.Name, n.Kind, n.Alias})
 	}
-	return options, nil
+	return options
 }
 
 func (a *App) QueryGraphPage(p, c, who string, f GraphFilter, search string, offset, limit int) (GraphPage, error) {
@@ -418,6 +423,9 @@ func (a *App) QueryGraphPage(p, c, who string, f GraphFilter, search string, off
 		return page, err
 	}
 	search = strings.TrimSpace(search)
+	if offset == 0 && search == "" && f.Center == "" && len(f.Layers) == 0 {
+		page.Choices = graphOptions(g.Nodes)
+	}
 	match := func(e StoryEntry) bool {
 		return strings.Contains(e.Name, search) || strings.Contains(e.Alias, search) || strings.Contains(e.Detail, search)
 	}

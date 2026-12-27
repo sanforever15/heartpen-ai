@@ -64,6 +64,40 @@ func TestDialogueScope(t *testing.T) {
 	}
 }
 
+func TestPriorManuscript(t *testing.T) {
+	a, p, ids := storyFixture(t, 4)
+	first := memoryFinal(t, a, p, ids[0], strings.Repeat("夜", 600)+"朱砂印藏在匣底")
+	memoryFinal(t, a, p, ids[1], "昨日无事")
+	memoryFinal(t, a, p, ids[3], "朱砂印未来秘密")
+	provider, err := a.SaveProvider(Provider{Channel: "local", URL: "http://127.0.0.1:18521/v1", Model: "heartpen-qwen", Enabled: true, Currency: "CNY"}, "")
+	must(t, err)
+	q := AIRequest{ProjectID: p, ChapterID: ids[2], Task: "构思", Text: "谁来了", ProviderID: provider.ID, Observer: "作者", Limit: 100}
+	db, err := a.project(p)
+	must(t, err)
+	_, err = db.Exec("DELETE FROM summaries")
+	must(t, err)
+	v, err := a.PreviewContext(q)
+	must(t, err)
+	if strings.Contains(v.Prompt, "匣底") {
+		t.Fatal("未经选择携带原文")
+	}
+	must(t, json.Unmarshal([]byte(`{"recall":"朱砂印"}`), &q))
+	v, err = a.PreviewContext(q)
+	must(t, err)
+	if !strings.Contains(v.Prompt, "藏在匣底") || strings.Contains(v.Prompt, "未来秘密") {
+		t.Fatal(v.Prompt)
+	}
+	q.Observer = "读者"
+	if _, err = a.PreviewContext(q); err == nil {
+		t.Fatal("受限视角泄露原稿")
+	}
+	_, err = a.SaveDraft(p, ids[0], first.Version, []Block{{newID(), "已撤回"}}, newID())
+	must(t, err)
+	if _, err = a.StartRun(v.ID, v.Token, newID()); err == nil || !strings.Contains(err.Error(), "PREVIEW_EXPIRED") {
+		t.Fatal(err)
+	}
+}
+
 func TestRebaseEdit(t *testing.T) {
 	c := Chapter{Version: 2, Blocks: []Block{{"p", "新增🌊海风轻吹"}}}
 	r := AIRun{Status: "completed", Text: "晚风", Request: AIRequest{Version: 1, Task: "润色", Selection: &AISelection{First: "p", Last: "p", Text: "海风", From: 0, To: 2}}}

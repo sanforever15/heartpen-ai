@@ -11,6 +11,63 @@ import (
 	"time"
 )
 
+func TestUsageReconciliation(t *testing.T) {
+	root := t.TempDir()
+	a, e := openApp(root)
+	checkModel(t, e)
+	defer func() {
+		if a != nil {
+			a.close()
+		}
+	}()
+	checkModel(t, a.initModels())
+	unknown, known := newID(), newID()
+	p := Provider{Name: "测试", Currency: "CNY"}
+	checkModel(t, a.reserve(unknown, "书", "续写", p, 10, 20))
+	checkModel(t, a.settle(unknown, p, 0, 0))
+	rate := 100000.0
+	p.Input, p.Output = &rate, &rate
+	checkModel(t, a.SetBudget("CNY", 1, true))
+	if a.reserve(known, "书", "改写", p, 1, 1) == nil {
+		t.Fatal("未知费用未阻断硬预算")
+	}
+	for _, bad := range []struct {
+		cur    string
+		amount float64
+	}{{"USD", 0}, {"CNY", -1}, {"CNY", 1e10}} {
+		if a.ReconcileUsage(unknown, bad.cur, bad.amount) == nil {
+			t.Fatal("接受错误币种或金额")
+		}
+	}
+	checkModel(t, a.ReconcileUsage(unknown, "CNY", 0))
+	if a.ReconcileUsage(unknown, "CNY", 1) == nil {
+		t.Fatal("覆盖了已核对金额")
+	}
+	checkModel(t, a.reserve(known, "书", "改写", p, 1, 1))
+	if a.ReconcileUsage(known, "CNY", 0) == nil {
+		t.Fatal("仍在预留时允许核对")
+	}
+	checkModel(t, a.settle(known, p, 2, 1))
+	checkModel(t, a.ReconcileUsage(known, "CNY", 0.9))
+	a.close()
+	a, e = openApp(root)
+	checkModel(t, e)
+	account, e := a.QueryUsage()
+	checkModel(t, e)
+	if len(account.Rows) != 2 || account.Rows[0].Status != "已回执" || account.Rows[0].Cost == nil || *account.Rows[0].Cost != 0.3 || account.Rows[1].Status != "待核对" || account.Rows[1].Cost != nil {
+		t.Fatal("原始费用或回执丢失", account.Rows)
+	}
+	for i, want := range []float64{0.9, 0} {
+		row := account.Rows[i]
+		if row.Paid == nil || *row.Paid != want || row.Checked == "" {
+			t.Fatal("核对结果未保存", row)
+		}
+	}
+	if a.reserve(newID(), "书", "改写", p, 1, 1) == nil {
+		t.Fatal("硬预算仍按估价扣减")
+	}
+}
+
 func TestModelAdoptionRights(t *testing.T) {
 	a, e := openApp(t.TempDir())
 	checkModel(t, e)

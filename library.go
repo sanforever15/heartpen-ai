@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows/registry"
 	"io"
@@ -59,6 +60,12 @@ type LibraryNote struct {
 	Revision string `json:"revision"`
 }
 
+const librarySchema = `CREATE TABLE IF NOT EXISTS catalog_entries(id TEXT PRIMARY KEY,title TEXT,author TEXT,edition TEXT,origin TEXT,star INTEGER);
+ CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,entry_id TEXT REFERENCES catalog_entries(id),name TEXT,chapters TEXT,body TEXT);
+ CREATE TABLE IF NOT EXISTS grants(source_id TEXT PRIMARY KEY REFERENCES sources(id),revision TEXT,rights TEXT,revoked TEXT DEFAULT '');
+ CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY,title TEXT,body TEXT,evidence TEXT);
+ CREATE TABLE IF NOT EXISTS note_sources(note_id TEXT REFERENCES notes(id),source_id TEXT REFERENCES sources(id),PRIMARY KEY(note_id,source_id));`
+
 func (a *App) libraryDB(book string) (*sql.DB, error) {
 	if book == "" || book != a.activeProject() {
 		return nil, errors.New("请先打开当前作品")
@@ -67,11 +74,7 @@ func (a *App) libraryDB(book string) (*sql.DB, error) {
 	if err != nil {
 		return nil, err
 	}
-	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS catalog_entries(id TEXT PRIMARY KEY,title TEXT,author TEXT,edition TEXT,origin TEXT,star INTEGER);
- CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,entry_id TEXT REFERENCES catalog_entries(id),name TEXT,chapters TEXT,body TEXT);
- CREATE TABLE IF NOT EXISTS grants(source_id TEXT PRIMARY KEY REFERENCES sources(id),revision TEXT,rights TEXT,revoked TEXT DEFAULT '');
- CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY,title TEXT,body TEXT,evidence TEXT);
- CREATE TABLE IF NOT EXISTS note_sources(note_id TEXT REFERENCES notes(id),source_id TEXT REFERENCES sources(id),PRIMARY KEY(note_id,source_id));`)
+	_, err = db.Exec(librarySchema)
 	return db, err
 }
 
@@ -120,6 +123,7 @@ func (result *CatalogResult) searchOnline(ctx context.Context, client *http.Clie
 	}{
 		{name: "Open Library", endpoint: "https://openlibrary.org/search.json?fields=title,author_name,first_publish_year,key&limit=15&q="},
 		{name: "Apple Books", endpoint: "https://itunes.apple.com/search?media=ebook&entity=ebook&country=us&limit=15&term="},
+		{name: "中文维基文库", endpoint: "https://zh.wikisource.org/w/api.php?action=query&format=json&list=search&srnamespace=0&srlimit=10&srsearch="},
 	}
 	var wg sync.WaitGroup
 	for i := range sites {
@@ -174,7 +178,7 @@ func queryCatalog(ctx context.Context, client *http.Client, site, endpoint strin
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("User-Agent", "HeartPen/1.0")
+	req.Header.Set("User-Agent", "HeartPen (https://github.com/sanforever15/heartpen-ai)")
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -184,6 +188,12 @@ func queryCatalog(ctx context.Context, client *http.Client, site, endpoint strin
 		return nil, errors.New("目录服务暂不可用")
 	}
 	var reply struct {
+		Query struct {
+			Search []struct {
+				Title  string
+				PageID int64
+			}
+		}
 		Docs []struct {
 			Title  string
 			Author []string `json:"author_name"`
@@ -205,6 +215,12 @@ func queryCatalog(ctx context.Context, client *http.Client, site, endpoint strin
 		}
 	}
 	switch {
+	case site == "中文维基文库" && reply.Query.Search != nil:
+		for _, doc := range reply.Query.Search {
+			if doc.PageID > 0 {
+				add(doc.Title, "", fmt.Sprintf("页面 %d", doc.PageID))
+			}
+		}
 	case site == "Open Library" && reply.Docs != nil:
 		for _, doc := range reply.Docs {
 			add(doc.Title, strings.Join(doc.Author, "、"), string(doc.Year)+" "+doc.Key)
@@ -245,7 +261,7 @@ func (a *App) SaveBookmark(book string, e CatalogEntry) (string, error) {
 	if e.Title == "" || len(e.Title)+len(e.Edition)+len(e.Author) > 2000 {
 		return "", errors.New("请填写有效的书名、作者和版本")
 	}
-	if e.Origin != "Open Library" && e.Origin != "Apple Books" {
+	if e.Origin != "Open Library" && e.Origin != "Apple Books" && e.Origin != "中文维基文库" {
 		e.Origin = "本地书单"
 	}
 	id := newID()

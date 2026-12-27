@@ -12,14 +12,14 @@ var skillAction = regexp.MustCompile("压制|克制|击败|胜过|战胜|压过"
 var rainy = regexp.MustCompile("下雨|雨中|大雨|暴雨|雨天|雨夜|细雨|雨水|雨势|雨幕|落雨|雨点")
 var sunny = regexp.MustCompile("晴|无雨|没下雨|不下雨|雨停|雨过天青|烈日|阳光明媚")
 
-var explicitDay = regexp.MustCompile(`^第([0-9零一二两三四五六七八九十]+)[天日]`)
+var explicitDay = regexp.MustCompile(`^(?:【([^【】\n]{1,32})】\s*)?第([0-9零一二两三四五六七八九十]+)[天日]`)
 
-// ponytail: 只对照段首明确的第几天。倒叙和多条时间线由作者判断。
-func storyDay(text string) int {
+// ponytail: 多线叙事使用显式段首标记，未标注的倒叙由作者判断。
+func storyDay(text string) (string, int) {
 	if m := explicitDay.FindStringSubmatch(strings.TrimSpace(text)); m != nil {
-		return durationNumber(m[1])
+		return m[1], durationNumber(m[2])
 	}
-	return 0
+	return "", 0
 }
 
 func reviewWeather(text, left, right, rule string) string {

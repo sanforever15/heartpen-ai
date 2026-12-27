@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { api } from '../desktop'
 import { useApp } from '../store'
@@ -40,7 +40,7 @@ function Story() {
   const [growth,setGrowth] = useState<any>()
   const [order,setOrder] = useState('story')
   const [zoom,setZoom] = useState(1)
-  const limit=40
+  const [limit,setLimit]=useState(40)
   const [offset,setOffset] = useState(0)
   const [filter,updateFilter] = useState({center:'',layers:[] as string[],depth:1})
   const setFilter=(value:typeof filter)=>{setOffset(0);updateFilter(value)}
@@ -53,8 +53,9 @@ function Story() {
     setError('')
     async function read() {
       await flush()
+      const first=graph&&!offset&&!query.trim()&&!filter.center&&!filter.layers.length
       const [full, limited, summary, map, issues, current] = await Promise.all([
-        graph ? (data?.tick===tick?data.full:api.GraphChoices(book,c,observer).then(nodes=>({nodes,edges:[]}))) : api.QueryGraph(book,c,observer,{}),
+        !graph ? api.QueryGraph(book,c,observer,{}) : data?.tick===tick ? data.full : first ? undefined : api.GraphChoices(book,c,observer).then(nodes=>({nodes,edges:[]})),
         graph ? api.QueryGraphPage(book,c,observer,filter,query,offset,limit) : undefined,
         page==='M01' && api.GetSummary(book,c,observer),
         page==='W04' && api.GetMap(book,c,observer),
@@ -62,11 +63,11 @@ function Story() {
         author && (graph&&data?.tick===tick ? data.current : api.ReadChapter(book,c))
       ])
       if(live&&graph&&offset>0&&offset>=limited.total){setOffset(0);return}
-      if(live) setData({full, limited, summary, map, issues, current, tick})
+      if(live) setData({full:full??{nodes:limited.choices||[],edges:[]}, limited, summary, map, issues, current, tick})
     }
     read().catch(e=>live&&setError(String(e)))
     return ()=>{live=false}
-  },[tick,filter,offset,graph?query:''])
+  },[tick,filter,offset,limit,graph?query:''])
   useEffect(()=>{
     if(page!=='H03'||!data)return
     let live=true
@@ -89,7 +90,9 @@ function Story() {
   }
   const nodes:any[]=data?.full.nodes||[]
   const edges:any[]=data?.limited?.edges||data?.full.edges||[]
-  const people=nodes.filter(e=>e.kind==='人物')
+  const people=useMemo(()=>nodes.filter(e=>e.kind==='人物'),[nodes])
+  const observerOptions=useMemo(()=>choices(people),[people])
+  const centers=useMemo(()=>graph?choices(nodes):null,[nodes,graph])
   const names=new Map(nodes.map(n=>[n.id,n.name]))
   const name=(id:string)=>names.get(id)||''
   const label=(e:any)=>e.left ? [name(e.left),e.both?'↔':'→',name(e.right),'·',e.name].join(' ') : e.name
@@ -102,7 +105,7 @@ function Story() {
   const create=author&&addKind&&<button className="btn primary" onClick={()=>open(addKind)}><Plus size={14}/>新建{page==='W01'?'设定':addKind}</button>
   const toolbar=<div className="tag-cloud">
     <select className="select" style={{width:165}} value={observer} aria-label="观察者" onChange={e=>setObserver(e.target.value)}>
-      <option>作者</option><option>读者</option>{choices(people)}
+      <option>作者</option><option>读者</option>{observerOptions}
       {!['作者','读者'].includes(observer)&&!name(observer)&&<option value={observer}>人物视角</option>}
     </select>
     {graph&&<Tabs items={[['G01','画布'],['G04','列表']]} value={page} onChange={go}/>}
@@ -171,7 +174,7 @@ function Story() {
     </>}
     {page==='M02'&&(author?<Final chapter={data.current} busy={busy} act={act}/>:<Empty title="请切换到作者视角定稿"/>)}
     {page==='M04'&&<div className="grid">
-      <div className="callout info">{author?'离线核对来源、伏笔期限、技能习得、晴雨克制和同句行程。时间检查对照前章已确认事实与本章段首的“第几天”，倒叙由你判断。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
+      <div className="callout info">{author?'离线核对来源、伏笔期限、技能习得、晴雨克制和同句行程。时间检查对照前章已确认事实与本章段首的“第几天”。用“【北境】第十天”标注独立时间线，倒叙由你判断。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
       {author&&data.issues.length===0&&<p className="muted">离线核对未发现上述问题。</p>}
       {data.issues.map((issue,i)=>{
         const refs=[issue.entry,...(issue.related||[])].map(id=>[...nodes,...edges].find(x=>x.id===id)).filter(Boolean)
@@ -190,13 +193,16 @@ function Story() {
     </div>}
     {graph&&<>
       <div className="tag-cloud">{search}
-        <select className="select" style={{width:155}} aria-label="中心节点" value={filter.center} onChange={ev=>setFilter({...filter,center:ev.target.value})}><option value="">全部节点</option>{choices(nodes)}</select>
+        <select className="select" style={{width:155}} aria-label="中心节点" value={filter.center} onChange={ev=>setFilter({...filter,center:ev.target.value})}><option value="">全部节点</option>{centers}</select>
         {filter.center&&<button className="btn" onClick={()=>setFilter({...filter,depth:3-filter.depth})}>展开 {filter.depth} 层</button>}
         {layers.map(l=><label className="chip" key={l}><input type="checkbox" checked={filter.layers.includes(l)} onChange={ev=>setFilter({...filter,layers:ev.target.checked?[...filter.layers,l]:filter.layers.filter(x=>x!==l)})}/>{l}</label>)}
       </div>
       <p className="sm muted mt-sm">未勾选时显示全部图层 · 按名称选择中心人物或地点</p>
       <div className="tag-cloud mt-sm">
         <span role="status">共 {data.limited.total} 项关系及独立节点</span>
+        <select className="select" aria-label="图谱每页条数" style={{width:130}} value={limit} onChange={ev=>{setOffset(0);setLimit(Number(ev.target.value))}}>
+          <option value={40}>每页 40 项</option><option value={100}>每页 100 项</option>
+        </select>
         <button className="btn sm" disabled={!offset} onClick={()=>setOffset(offset-limit)}>上一页</button>
         <span>{offset/limit+1} / {Math.max(1,Math.ceil(data.limited.total/limit))}</span>
         <button className="btn sm" disabled={offset+limit>=data.limited.total} onClick={()=>setOffset(offset+limit)}>下一页</button>

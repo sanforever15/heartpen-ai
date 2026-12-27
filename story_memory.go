@@ -5,7 +5,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
 	"regexp"
 	"slices"
 	"strconv"
@@ -18,35 +17,8 @@ func ensureStorySchema(db *sql.DB, path string) error {
 	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='story_dependencies')").Scan(&ready); err != nil || ready {
 		return err
 	}
-	tmp := path + "." + newID()
-	defer os.Remove(tmp)
-	if _, err := db.Exec("VACUUM INTO ?", tmp); err != nil {
-		return err
-	}
-	snapshot, err := readOnlyDB(tmp)
-	if err != nil {
-		return err
-	}
-	var ok bool
-	err = snapshot.QueryRow("SELECT (SELECT * FROM pragma_integrity_check)='ok' AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&ok)
-	snapshot.Close()
-	if err != nil || !ok {
-		return errors.New("记忆升级前快照校验失败，已保留原库")
-	}
-	if err = os.Rename(tmp, path+".记忆升级前"); err != nil {
-		return err
-	}
-	tx, err := db.Begin()
-	if err != nil {
-		return err
-	}
-	defer tx.Rollback()
-	_, err = tx.Exec("DROP TRIGGER IF EXISTS story_changed; DROP TRIGGER IF EXISTS story_reordered;" + storySchema +
+	return migrateChecked(db, path+".记忆升级前", "DROP TRIGGER IF EXISTS story_changed; DROP TRIGGER IF EXISTS story_reordered;"+storySchema+
 		"INSERT INTO story_dependencies SELECT * FROM summary_sources_now;")
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
 }
 
 type StoryFinal struct {
@@ -431,12 +403,12 @@ func (a *App) priorStoryContext(p, c, who string) (string, error) {
 	return a.storyText(p, c, who, false)
 }
 func (a *App) storyText(p, c, who string, includeCurrent bool) (string, error) {
-	text, _, err := a.contextSnapshot(p, c, who, includeCurrent)
+	text, _, err := a.contextSnapshot(p, c, who, includeCurrent, "")
 	return text, err
 }
 
 // 设定与相关事实复用同一份可见快照，避免重复读图和混用修订。
-func (a *App) contextSnapshot(p, c, who string, includeCurrent bool) (string, []StoryEntry, error) {
+func (a *App) contextSnapshot(p, c, who string, includeCurrent bool, recall string) (string, []StoryEntry, error) {
 	db, err := a.project(p)
 	if err != nil {
 		return "", nil, err
@@ -451,6 +423,27 @@ func (a *App) contextSnapshot(p, c, who string, includeCurrent bool) (string, []
 		return "", nil, err
 	}
 	text, err := snapshotText(tx, c, who, includeCurrent, entries)
+	if err == nil && recall != "" && who == "作者" {
+		// ponytail: 先扫描定稿，检索耗时超标后再增加按修订维护的全文索引。
+		rows, e := tx.Query(`SELECT s.sort_key,b.key+1,substr(b.value->>'text',max(1,instr(b.value->>'text',?)-80),224)
+		FROM sections s JOIN story_finals f ON f.chapter=s.id AND f.stale=0
+		JOIN revisions r ON r.id=f.revision AND r.chapter_id=s.id, json_each(r.blocks_json) b
+		WHERE s.sort_key<(SELECT sort_key FROM sections WHERE id=?) AND instr(b.value->>'text',?)>0
+		ORDER BY s.sort_key DESC,b.key LIMIT 5`, recall, c, recall)
+		if e != nil {
+			return "", nil, e
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var chapter, paragraph int
+			var excerpt string
+			if e = rows.Scan(&chapter, &paragraph, &excerpt); e != nil {
+				return "", nil, e
+			}
+			text += fmt.Sprintf("前章原文（第%d章第%d段）：%s\n", chapter, paragraph, strings.ReplaceAll(excerpt, "\n", " "))
+		}
+		err = rows.Err()
+	}
 	return text, entries, err
 }
 func snapshotText(tx storyReader, c, who string, includeCurrent bool, entries []StoryEntry) (string, error) {
@@ -602,26 +595,41 @@ func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 		return nil, err
 	}
 	names := map[string]string{}
-	var lastDay int
-	var prior StoryEntry
+	type moment struct {
+		day            int
+		entry, chapter string
+		block          Block
+	}
+	latest := map[string]moment{}
 	for _, e := range list {
 		if !e.Stale && e.Status == "已确认" {
 			names[e.ID] = e.Name
 			if e.Kind == "伏笔" && e.Due != "" && order[e.Due] < order[c] && (e.Phase == "" || e.Phase == "埋设" || e.Phase == "推进") {
 				issues = append(issues, StoryIssue{Entry: e.ID, Reason: fmt.Sprintf("伏笔“%s”已逾期，原计划第 %d 章回收", e.Name, order[e.Due])})
 			}
-			if e.Kind == "事实" && e.From != c && order[e.From] >= order[prior.From] {
-				if day := storyDay(e.Name); day > 0 {
-					prior, lastDay = e, day
+			if e.Kind == "事实" && e.From != c {
+				key, day := storyDay(e.Name)
+				old := latest[key]
+				if day > 0 && (order[e.From] > order[old.chapter] || e.From == old.chapter && day > old.day) {
+					latest[key] = moment{day: day, entry: e.ID, chapter: e.From}
 				}
 			}
 		}
 	}
-	if lastDay > 0 {
-		for _, b := range ch.Blocks {
-			if day := storyDay(b.Text); day > 0 && day < lastDay {
-				issues = append(issues, StoryIssue{Entry: prior.ID, Block: b.ID, Text: b.Text, Reason: fmt.Sprintf("时间倒退至第 %d 天，第 %d 章已到第 %d 天，请核实是否为倒叙", day, order[prior.From], lastDay)})
+	for _, b := range ch.Blocks {
+		key, day := storyDay(b.Text)
+		if day == 0 {
+			continue
+		}
+		old := latest[key]
+		if day < old.day {
+			issue := StoryIssue{Entry: old.entry, Block: b.ID, Text: b.Text, Reason: fmt.Sprintf("%s时间倒退至第 %d 天，第 %d 章已到第 %d 天，请核实是否为倒叙", key, day, order[old.chapter], old.day)}
+			if old.chapter == c {
+				issue.Evidence = []StoryEvidence{{Chapter: c, Block: old.block.ID, Text: old.block.Text}}
 			}
+			issues = append(issues, issue)
+		} else {
+			latest[key] = moment{day: day, chapter: c, block: b}
 		}
 	}
 	rows, err := tx.Query(`SELECT body FROM story_entries WHERE json_extract(body,'$.name')='习得' AND stale=0`)

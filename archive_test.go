@@ -2,8 +2,139 @@ package main
 
 import (
 	"bytes"
+	"compress/gzip"
+	"encoding/json"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
 	"testing"
+	"time"
 )
+
+func TestArchiveExportGuard(t *testing.T) {
+	a, e := openApp(t.TempDir())
+	must(t, e)
+	defer a.close()
+	p, e := a.CreateProject(Project{Title: "雨", Mode: "长篇"})
+	must(t, e)
+	must(t, a.initModels())
+	path := filepath.Join(t.TempDir(), "演练.heartpen")
+	_, finish := a.modelContext(newID(), time.Minute)
+	_, e = a.writeExtendedBackup(p.ID, path, libraryToday())
+	finish()
+	if e == nil || !strings.Contains(e.Error(), "模型") {
+		t.Error("运行期间未阻止备份", e)
+	}
+	if _, e = a.writeExtendedBackup(p.ID, path, "2000-01-01"); e == nil || !strings.Contains(e.Error(), "日期") {
+		t.Error("试恢复跨日未阻止写盘", e)
+	}
+	if _, e = os.Stat(path); !os.IsNotExist(e) {
+		t.Fatal("拒绝备份时仍写入文件", e)
+	}
+	_, e = a.writeExtendedBackup(p.ID, path, libraryToday())
+	must(t, e)
+}
+
+func TestArchiveExtended(t *testing.T) {
+	a, e := openApp(t.TempDir())
+	must(t, e)
+	defer a.close()
+	p, e := a.CreateProject(Project{Title: strings.Repeat("雾", 170), Mode: "长篇"})
+	must(t, e)
+	entry, e := a.SaveBookmark(p.ID, CatalogEntry{Title: "札记", Author: "作者"})
+	must(t, e)
+	g := SourceGrant{Holder: "作者", Basis: "原创", Local: true, Export: true, Training: true, Destination: "旧接收方"}
+	s, e := a.AttachSource(p.ID, entry, "允许", "山雨将至", g)
+	must(t, e)
+	g.Export = false
+	hidden, e := a.AttachSource(p.ID, entry, "禁止", "禁止迁移", g)
+	must(t, e)
+	db, e := a.runDB(p.ID)
+	must(t, e)
+	_, e = db.Exec("INSERT INTO notes VALUES('ok','摘录','山雨','出处'),('bad','混合','禁止迁移','出处');")
+	must(t, e)
+	_, e = db.Exec("INSERT INTO note_sources VALUES('ok',?),('bad',?),('bad',?)", s, s, hidden)
+	must(t, e)
+	r := AIRun{ID: newID(), Request: AIRequest{Thread: newID(), ChapterID: p.LastID, ProjectID: p.ID, Observer: "作者", Task: "构思", Text: "出场"}, Status: "completed", Text: "撑伞", Destination: "旧接收方"}
+	for i := 0; i < 2; i++ {
+		if i == 1 {
+			r.ID = newID()
+			r.Request.Refs = []string{"bad"}
+			r.Text = "禁止迁移"
+		}
+		raw, _ := json.Marshal(r)
+		_, e = db.Exec("INSERT INTO ai_runs(id,thread,chapter,data) VALUES(?,?,?,?)", r.ID, r.Request.Thread, p.LastID, string(raw))
+		must(t, e)
+	}
+	data, report, e := a.extendedArchive(p.ID)
+	must(t, e)
+	if report != "已排除 来源 1、素材卡 1、对话轮次 1" {
+		t.Fatal(report)
+	}
+	z, e := gzip.NewReader(bytes.NewReader(data[65:]))
+	must(t, e)
+	raw, e := io.ReadAll(z)
+	must(t, e)
+	must(t, z.Close())
+	if bytes.Contains(raw, []byte("禁止迁移")) || bytes.Contains(raw, []byte("旧接收方")) {
+		t.Fatal("受限内容或连接信息进入压缩包")
+	}
+	if _, e = a.restore(data[:len(data)-1]); e == nil {
+		t.Fatal("损坏的压缩备份不应被接受")
+	}
+	_, e = verifyRestore(data)
+	must(t, e)
+	q, e := a.restore(data)
+	must(t, e)
+	threads, e := a.ListThreads(q.ID)
+	must(t, e)
+	if len(threads) != 1 || threads[0].Text != "撑伞" || threads[0].Request.ProjectID != q.ID || threads[0].Status == "completed" || threads[0].Destination != "" {
+		t.Fatal("对话未作为新作品只读记录恢复", threads)
+	}
+	book, e := a.GetCatalogEntry(q.ID, entry)
+	must(t, e)
+	if len(book.Sources) != 1 || book.Sources[0].ID != s || book.Sources[0].Available || book.Sources[0].Grant.Destination != "" {
+		t.Fatal("授权未隔离", book)
+	}
+	g.Export = true
+	must(t, a.UpdateGrant(q.ID, s, book.Sources[0].Revision, g))
+	notes, e := a.SearchNotes(q.ID, "")
+	must(t, e)
+	if len(notes) != 1 || notes[0].Body != "山雨" {
+		t.Fatal(notes)
+	}
+}
+
+func TestArchiveLarge(t *testing.T) {
+	if testing.Short() {
+		t.Skip("跳过 132 MiB 压缩备份演练")
+	}
+	a, e := openApp(t.TempDir())
+	must(t, e)
+	defer a.close()
+	p, e := a.CreateProject(Project{Title: "旧城", Mode: "长篇"})
+	must(t, e)
+	db, e := a.project(p.ID)
+	must(t, e)
+	text := strings.Repeat("雨", (4<<20)/3)
+	body, _, e := encodeBlocks([]Block{{newID(), text}})
+	must(t, e)
+	_, e = db.Exec(`WITH RECURSIVE seq(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM seq WHERE i<33)
+	INSERT INTO revisions SELECT 'r'||i,?,i,'手动保存',?,'今天' FROM seq`, p.LastID, body)
+	must(t, e)
+	data, _, e := a.extendedArchive(p.ID)
+	must(t, e)
+	q, e := a.restore(data)
+	must(t, e)
+	copyDB, e := a.project(q.ID)
+	must(t, e)
+	var n int
+	must(t, copyDB.QueryRow("SELECT count(*) FROM revisions WHERE blocks_json=?", body).Scan(&n))
+	if n != 33 {
+		t.Fatal("修订数据缺失", n)
+	}
+}
 
 func TestArchive(t *testing.T) {
 	a, e := openApp(t.TempDir())

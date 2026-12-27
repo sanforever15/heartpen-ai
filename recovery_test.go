@@ -7,6 +7,27 @@ import (
 	"testing"
 )
 
+func TestUpgradeRejectsBrokenReference(t *testing.T) {
+	root := t.TempDir()
+	path := filepath.Join(root, "应用.db")
+	db, err := sql.Open("sqlite", path)
+	must(t, err)
+	defer db.Close()
+	_, err = db.Exec(`PRAGMA foreign_keys=OFF; PRAGMA user_version=1;
+	CREATE TABLE preferences(id INTEGER PRIMARY KEY,data TEXT);
+	CREATE TABLE links(id INTEGER REFERENCES preferences(id)); INSERT INTO links VALUES(9);`)
+	must(t, err)
+	if a, err := openApp(root); err == nil {
+		a.close()
+		t.Fatal("错误外键通过迁移")
+	}
+	var n int
+	must(t, db.QueryRow("SELECT count(*) FROM sqlite_master WHERE name='editor_positions'").Scan(&n))
+	if n != 0 {
+		t.Fatal("失败的升级修改了原库")
+	}
+}
+
 func TestUpgradeAndCursor(t *testing.T) {
 	root := t.TempDir()
 	old, e := sql.Open("sqlite", filepath.Join(root, "应用.db"))

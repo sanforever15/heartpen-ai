@@ -168,4 +168,8 @@ func TestWorldGraphLarge(t *testing.T) {
 	if err != nil || g.Total != 245 || len(g.Nodes) != 5 || g.Nodes[4].Name != "弟子245" {
 		t.Fatal(g, err)
 	}
+	first, err := a.QueryGraphPage(p, c[0], "读者", GraphFilter{}, "", 0, 100)
+	if err != nil || len(first.Nodes) != 100 || len(first.Choices) != 245 || len(g.Choices) != 0 {
+		t.Fatal("首次读取应携带全部可见节点选项，翻页不再传递", err)
+	}
 }

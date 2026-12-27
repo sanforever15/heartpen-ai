@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { FileDiff, Plus, Send, Square } from 'lucide-react'
 import { api } from '../desktop'
 import { useApp } from '../store'
-import { Badge, Drawer, Empty, PageHead } from '../ui'
+import { Badge, Drawer, Empty, Modal, PageHead } from '../ui'
 import { noteRefs, setNoteRefs } from './desktopLibrary'
 import { DesktopCosts, DesktopProviders, money, tasks, useModels } from './desktopAIProviders'
 
@@ -30,6 +30,7 @@ function Chat({ compact = false }) {
   const [threads, setThreads] = useState<any[]>([])
   const [messages, setMessages] = useState<any[]>([])
   const [preview, setPreview] = useState<any>()
+  const [recall, setRecall] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [refs, setRefs] = useState(() => observer === '作者' ? noteRefs(book) : [])
@@ -97,6 +98,7 @@ function Chat({ compact = false }) {
         projectId: book, chapterId: chapter.id, version: current.version, selection,
         text: draft.text || '', providerId: model, observer, refs:memory?[]:refs, task, thread,
         limit: Number(draft.limit || 2048), history: !!draft.history && !memory && !refs.length,
+        recall: observer==='作者' && !memory ? recall.trim() : '',
       })
       setPreview({ ...result, op: crypto.randomUUID() })
     } catch (e) { fail(e) }
@@ -109,6 +111,7 @@ function Chat({ compact = false }) {
       const id = await api.StartRun(preview.id, preview.token, preview.op)
       const r = await api.GetRun(book, id)
       update({ thread: r.request.thread, threadScope: scope, text: '' })
+      setRecall('')
       setMessages(rows => [...rows.filter(x => x.id !== id), r])
       setPreview(null)
     } catch (e) { fail(e) }
@@ -134,6 +137,9 @@ function Chat({ compact = false }) {
     </div>
     <div className="compose">
       {!preview && warning}
+      {observer==='作者' && !memory && <label className="label">本轮引用前章原文（选填，最多 5 段）
+        <input className="input" maxLength={64} value={recall} onChange={e=>setRecall(e.target.value)} placeholder="输入关键词，从此前已定稿章节摘录，发送前可预览" />
+      </label>}
       {!usable.length && <div className="callout warn sm">暂无可用模型<button className="btn sm" onClick={() => go('P01')}>配置连接</button></div>}
       {memory && <p className="callout warn sm">预览将包含本章全文、可见设定与前章摘要。不会附加选区或素材卡。</p>}
       {!memory && !refs.length && <label className="check sm"><input type="checkbox" checked={!!draft.history} onChange={e=>update({history:e.target.checked})}/>携带本会话最近 6 轮（同版本、视角和模型，排除素材）</label>}
@@ -201,6 +207,7 @@ function Candidates({ plot }: { plot: boolean }) {
   const [list, setList] = useState<any[]>([])
   const [selected, choose] = useState<number[]>([])
   const [ok, confirm] = useState(false)
+  const [impact, setImpact] = useState<any>()
   const [busy, setBusy] = useState(false)
   const r = list.find(row => row.id === draft.review) || list[0]
   const title = plot ? '剧情推演' : '改稿审阅'
@@ -216,19 +223,35 @@ function Candidates({ plot }: { plot: boolean }) {
   useEffect(load, [book, chapter.id, chapter.version])
   const start = <button className="btn primary" onClick={() => { setDraft({ ...draft, task: plot ? '剧情推演' : '润色', model: '' }); go(plot ? 'A01' : 'C03') }}>{plot ? '推演新分支' : '去写作台选段'}</button>
   if (!r) return <Empty title={'本章暂无' + title + '结果'} action={start} />
+  async function previewUndo() {
+    setBusy(true)
+    try {
+      await flush()
+      setImpact({ ...await api.PreviewUndoChange(book, r.id), id: r.id, op: crypto.randomUUID() })
+    } catch (e) { fail(e) }
+    finally { setBusy(false) }
+  }
   async function commit(undo = false) {
     setBusy(true)
     try {
       await flush()
-      if (undo) await api.UndoChange(book, r.id, crypto.randomUUID())
+      if (undo) await api.UndoChangeAt(book, impact.id, impact.version, impact.snapshot, impact.op)
       else await api.ApplyChange(book, r.id, chapter.version, selected, crypto.randomUUID())
+      setImpact(undefined)
       await reload()
       load()
       choose([])
       confirm(false)
       showToast(plot ? '已追加到待审章纲' : undo ? '已创建反向修订' : '已创建采纳修订')
       if (plot) go('C04')
-    } catch (e) { fail(e) }
+    } catch (e) {
+      if (undo && String(e).includes('REV_CONFLICT')) {
+        setImpact(undefined)
+        await reload().catch(fail)
+        await previewUndo()
+      }
+      fail(e)
+    }
     finally { setBusy(false) }
   }
   const s = q.selection
@@ -253,8 +276,24 @@ function Candidates({ plot }: { plot: boolean }) {
         <input type={plot ? 'radio' : 'checkbox'} disabled={!!r.applied || r.inOutline} checked={selected.includes(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />{text}
       </label>)}
       {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>
-        {!r.undone && (chapter.version === r.applied ? <button className="btn" disabled={busy} onClick={() => commit(true)}>撤销采纳</button> : <button className="btn" onClick={() => go('C05')}>已有后续修改，查看版本历史</button>)}
+        {!r.undone && <button className="btn" disabled={busy} onClick={previewUndo}>预览撤销</button>}
       </div> : <button className="btn primary" disabled={busy || !selected.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : '采纳所选段落'}</button>}
     </section>
+    {impact?.id === r.id && <Modal title={'撤销采纳 · 当前稿 v' + impact.version} onClose={() => setImpact(undefined)}
+      footer={impact.conflict ? <button className="btn" onClick={() => go('C05')}>查看版本历史</button>
+        : <button className="btn primary" disabled={busy || chapter.version !== impact.version} onClick={() => commit(true)}>确认撤销并保留历史</button>}>
+      {impact.conflict ? <p role="alert" className="callout warn">{impact.conflict} 未修改正文。</p> : <>
+        <p className="callout info">仅撤销以下改动，其余手稿保留。{!impact.changes?.length ? '采纳前后正文相同。' : q.observer === '作者'
+          ? `若已定稿需重新定稿，${impact.entries} 条关联记录和 ${impact.summaries} 份摘要将标为过期。`
+          : '若已定稿需重新定稿，关联记录和摘要将标为过期。'}</p>
+        {chapter.version !== impact.version && <p role="alert">正文已变化，请重新预览。</p>}
+        {impact.changes?.map(part => <div key={part.number} className="card mt-sm" style={pre}>
+          <h4>当前稿第 {part.number} 段起 · {part.remove.length} 段</h4>
+          <p>{part.remove.map(b => b.text).join('\n')}</p>
+          <h4>{part.restore.length ? '恢复为 ' + part.restore.length + ' 段' : '删除以上新增段落'}</h4>
+          <p>{part.restore.map(b => b.text).join('\n')}</p>
+        </div>)}
+      </>}
+    </Modal>}
   </>
 }

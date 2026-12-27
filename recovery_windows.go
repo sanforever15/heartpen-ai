@@ -60,29 +60,63 @@ func upgradeEditor(db *sql.DB, path string) error {
 	if e != nil {
 		return e
 	}
+	const schema = "CREATE TABLE IF NOT EXISTS editor_positions(project TEXT,chapter TEXT,version INTEGER,start INTEGER,finish INTEGER,PRIMARY KEY(project,chapter))"
 	if old {
-		file := path + ".升级前"
-		temp := file + "." + newID()
-		defer os.Remove(temp)
-		if _, e = db.Exec("VACUUM INTO ?", temp); e != nil {
-			return e
-		}
-		copy, e := readOnlyDB(temp)
-		if e != nil {
-			return e
-		}
-		var check string
-		e = copy.QueryRow("PRAGMA integrity_check").Scan(&check)
-		copy.Close()
-		if e != nil || check != "ok" {
-			return errors.New("升级前快照校验失败，已保留原库")
-		}
-		if e = os.Rename(temp, file); e != nil {
-			return e
-		}
+		return migrateChecked(db, path+".升级前", schema)
 	}
-	_, e = db.Exec(`CREATE TABLE IF NOT EXISTS editor_positions(project TEXT,chapter TEXT,version INTEGER,start INTEGER,finish INTEGER,PRIMARY KEY(project,chapter))`)
+	_, e = db.Exec(schema)
 	return e
+}
+
+// 在快照中演练并回滚，原库使用同一段 SQL，在提交前重新核查。
+func migrateChecked(db *sql.DB, backup, schema string) error {
+	tmp := backup + "." + newID()
+	defer os.Remove(tmp)
+	if _, err := db.Exec("VACUUM INTO ?", tmp); err != nil {
+		return err
+	}
+	trial, err := database(tmp, false)
+	if err != nil {
+		return err
+	}
+	apply := func(target *sql.DB, commit bool) error {
+		tx, err := target.Begin()
+		if err != nil {
+			return err
+		}
+		defer tx.Rollback()
+		if _, err = tx.Exec(schema); err != nil {
+			return err
+		}
+		var ok bool
+		if err = tx.QueryRow("SELECT (SELECT * FROM pragma_integrity_check)='ok' AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&ok); err != nil {
+			return err
+		}
+		if !ok {
+			return errors.New("升级校验失败，已保留原库")
+		}
+		if !commit {
+			return tx.Rollback()
+		}
+		return tx.Commit()
+	}
+	err = apply(trial, false)
+	closeErr := trial.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	if _, err = os.Stat(backup); err == nil {
+		backup += "." + newID()
+	} else if !os.IsNotExist(err) {
+		return err
+	}
+	if err = os.Rename(tmp, backup); err != nil {
+		return err
+	}
+	return apply(db, true)
 }
 
 type Cursor struct {

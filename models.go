@@ -28,6 +28,7 @@ func (a *App) initModels() error {
  CREATE TABLE IF NOT EXISTS model_task(task TEXT PRIMARY KEY, provider TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS model_budget(currency TEXT PRIMARY KEY, amount REAL, hard INTEGER);
  CREATE TABLE IF NOT EXISTS model_usage(id TEXT PRIMARY KEY, project TEXT, stamp TEXT, provider TEXT, task TEXT, currency TEXT, status TEXT, cost REAL, input INTEGER, output INTEGER);
+ CREATE TABLE IF NOT EXISTS model_payments(id TEXT PRIMARY KEY REFERENCES model_usage(id),paid REAL NOT NULL CHECK(paid BETWEEN 0 AND 1e9),checked TEXT NOT NULL);
  UPDATE model_usage SET status='待核对' WHERE status='预留'`)
 	})
 	return m.err
@@ -223,6 +224,8 @@ type AIUsage struct {
 	Currency string   `json:"currency"`
 	Status   string   `json:"status"`
 	Cost     *float64 `json:"cost"`
+	Paid     *float64 `json:"paid"`
+	Checked  string   `json:"checked"`
 	Input    int      `json:"input"`
 	Output   int      `json:"output"`
 }
@@ -243,6 +246,29 @@ func (a *App) SetBudget(currency string, amount float64, hard bool) error {
 	_, e := a.db.Exec("INSERT OR REPLACE INTO model_budget VALUES(?,?,?)", currency, amount, hard)
 	return e
 }
+
+// 保留原始回执和估价，人工核对只能追加一次，与预算预留共用同一把锁。
+func (a *App) ReconcileUsage(id, currency string, amount float64) error {
+	if id == "" || len(id) > 128 || (currency != "CNY" && currency != "USD") || !(amount >= 0 && amount <= 1e9) {
+		return errors.New("请检查请求编号、币种和实付金额")
+	}
+	a.models.Lock()
+	defer a.models.Unlock()
+	if e := a.initModels(); e != nil {
+		return e
+	}
+	r, e := a.db.Exec(`INSERT INTO model_payments(id,paid,checked) SELECT id,?,? FROM model_usage
+ WHERE id=? AND currency=? AND status IN ('待核对','已回执') ON CONFLICT(id) DO NOTHING`, amount, nowText(), id, currency)
+	if e != nil {
+		return e
+	}
+	if n, e := r.RowsAffected(); e != nil {
+		return e
+	} else if n != 1 {
+		return errors.New("账目不匹配、仍在预留或已核对，请刷新后检查")
+	}
+	return nil
+}
 func (a *App) QueryUsage() (v AIAccount, e error) {
 	if e = a.initModels(); e != nil {
 		return
@@ -257,14 +283,14 @@ func (a *App) QueryUsage() (v AIAccount, e error) {
 		}
 		v.Budgets[cur] = b
 	}
-	rows, e := a.db.Query("SELECT * FROM model_usage WHERE stamp>=? ORDER BY rowid DESC", time.Now().Format("2006-01"))
+	rows, e := a.db.Query("SELECT u.*,paid,coalesce(checked,'') FROM model_usage u LEFT JOIN model_payments USING(id) WHERE stamp>=? ORDER BY u.rowid DESC", time.Now().Format("2006-01"))
 	if e != nil {
 		return
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var u AIUsage
-		if e = rows.Scan(&u.ID, &u.Project, &u.Stamp, &u.Provider, &u.Task, &u.Currency, &u.Status, &u.Cost, &u.Input, &u.Output); e != nil {
+		if e = rows.Scan(&u.ID, &u.Project, &u.Stamp, &u.Provider, &u.Task, &u.Currency, &u.Status, &u.Cost, &u.Input, &u.Output, &u.Paid, &u.Checked); e != nil {
 			return
 		}
 		v.Rows = append(v.Rows, u)
@@ -296,7 +322,8 @@ func (a *App) reserve(id, project, task string, p Provider, in, out int) error {
 	if e == nil {
 		var used float64
 		var unknown int
-		e = a.db.QueryRow(`SELECT coalesce(sum(cost),0),count(*)-count(cost) FROM model_usage WHERE stamp>=? AND currency=?`, now.Format("2006-01"), p.Currency).Scan(&used, &unknown)
+		e = a.db.QueryRow(`SELECT total(coalesce(paid,cost)),count(*)-count(coalesce(paid,cost))
+ FROM model_usage LEFT JOIN model_payments USING(id) WHERE stamp>=? AND currency=?`, now.Format("2006-01"), p.Currency).Scan(&used, &unknown)
 		if e != nil {
 			return e
 		}

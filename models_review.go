@@ -1,8 +1,12 @@
 package main
 
 import (
+	"crypto/sha256"
+	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -85,13 +89,178 @@ func candidateBlocks(r AIRun, c Chapter, selected []int) ([]Block, error) {
 	next[len(next)-1].Text += b[j].Text[to:]
 	return append(b[:i:i], append(next, b[j+1:]...)...), nil
 }
+
+type UndoPart struct {
+	Number  int     `json:"number"`
+	Remove  []Block `json:"remove"`
+	Restore []Block `json:"restore"`
+}
+
+type UndoImpact struct {
+	Version   int        `json:"version"`
+	Snapshot  string     `json:"snapshot"`
+	Changes   []UndoPart `json:"changes"`
+	Conflict  string     `json:"conflict"`
+	Entries   int        `json:"entries"`
+	Summaries int        `json:"summaries"`
+	blocks    []Block
+	dependent bool
+}
+
+// 等长替换可以逐段撤销。合段、拆段与续写须能完整定位采纳的连续区间。
+func inverseEdit(before, applied, current []Block) UndoImpact {
+	var out UndoImpact
+	pos := make(map[string]int, len(current))
+	for i, b := range current {
+		pos[b.ID] = i
+	}
+	cursor := 0
+	replace := func(start int, remove, restore []Block) bool {
+		i, ok := pos[remove[0].ID]
+		if !ok || i < cursor || len(current)-i < len(remove) || !slices.Equal(current[i:i+len(remove)], remove) {
+			out.Conflict = fmt.Sprintf("采纳稿第 %d 段起的内容或位置已变化，无法安全撤销。", start+1)
+			return false
+		}
+		out.Changes = append(out.Changes, UndoPart{i + 1, remove, restore})
+		out.blocks = append(out.blocks, current[cursor:i]...)
+		out.blocks = append(out.blocks, restore...)
+		cursor = i + len(remove)
+		return true
+	}
+	if len(before) == len(applied) {
+		for i, b := range applied {
+			if b != before[i] && !replace(i, applied[i:i+1], before[i:i+1]) {
+				return out
+			}
+		}
+	} else {
+		start, m, n := 0, len(before), len(applied)
+		for start < min(m, n) && before[start] == applied[start] {
+			start++
+		}
+		for min(m, n) > start && before[m-1] == applied[n-1] {
+			m--
+			n--
+		}
+		// 合段后可能只少了若干原段，使用左侧未变段落作锚点。
+		if start == n && start > 0 {
+			start--
+		}
+		if start == n {
+			out.Conflict = "缺少恢复原段所需的定位信息。"
+			return out
+		}
+		if !replace(start, applied[start:n], before[start:m]) {
+			return out
+		}
+		if m > n && (n == len(applied) && cursor != len(current) || n < len(applied) && (cursor == len(current) || current[cursor].ID != applied[n].ID)) {
+			out.Conflict = "合段边界已变化，无法确定原段的恢复位置。"
+			return out
+		}
+	}
+	out.blocks = append(out.blocks, current[cursor:]...)
+	if _, _, err := encodeBlocks(out.blocks); err != nil {
+		out.Conflict = "撤销后段落标识重复或正文超出限制。"
+	}
+	return out
+}
+
+func undoPlan(tx *sql.Tx, c Chapter, r AIRun, before string) (UndoImpact, error) {
+	var original, applied []Block
+	if r.Applied <= 0 || r.Applied > c.Version || r.Undone || r.Status != "completed" {
+		return UndoImpact{}, errors.New("当前记录无法撤销")
+	}
+	var raw string
+	if err := tx.QueryRow("SELECT blocks_json FROM revisions WHERE chapter_id=? AND version=? AND source=?", c.ID, r.Applied, "AI 采纳 · "+r.Request.Task).Scan(&raw); err != nil {
+		return UndoImpact{}, errors.New("未找到采纳修订，请查看版本历史")
+	}
+	if json.Unmarshal([]byte(raw), &applied) != nil || json.Unmarshal([]byte(before), &original) != nil {
+		return UndoImpact{}, errors.New("缺少完整的采纳记录")
+	}
+	for _, blocks := range [][]Block{original, applied} {
+		if _, _, err := encodeBlocks(blocks); err != nil {
+			return UndoImpact{}, err
+		}
+	}
+	out := inverseEdit(original, applied, c.Blocks)
+	out.Version = c.Version
+	if len(out.Changes) == 0 || out.Conflict != "" {
+		return out, nil
+	}
+	// 与 story_changed 的失效范围一致，数量相同也要检测内容及锁定状态的改变。
+	rows, err := tx.Query(`SELECT 0,chapter,id,json_array(chapter,id,revision,body) FROM story_entries
+	WHERE stale=0 AND revision IN(SELECT id FROM revisions WHERE chapter_id=?)
+	UNION ALL
+	SELECT 1,chapter,observer,json_array(chapter,observer,revision,body,locked,updated)
+	FROM summaries WHERE stale=0 AND (chapter=? OR (chapter,observer) IN(
+	SELECT d.chapter,d.observer FROM story_dependencies d JOIN story_finals f ON f.revision=d.revision WHERE f.chapter=?))
+	ORDER BY 1,2,3`, c.ID, c.ID, c.ID)
+	if err != nil {
+		return UndoImpact{}, err
+	}
+	defer rows.Close()
+	hash := sha256.New()
+	fmt.Fprintf(hash, "%q %q %d\n", r.Request.ProjectID, r.ID, c.Version)
+	for rows.Next() {
+		var kind int
+		var chapter, key, record string
+		if err = rows.Scan(&kind, &chapter, &key, &record); err != nil {
+			return UndoImpact{}, err
+		}
+		fmt.Fprintf(hash, "%d%s\n", kind, record)
+		if kind == 0 {
+			out.Entries++
+		} else {
+			out.Summaries++
+		}
+	}
+	out.dependent = out.Entries+out.Summaries > 0
+	out.Snapshot = fmt.Sprintf("%x", hash.Sum(nil))
+	if r.Request.Observer != "作者" {
+		out.Entries, out.Summaries = 0, 0
+	}
+	return out, rows.Err()
+}
+
+func (a *App) PreviewUndoChange(project, id string) (UndoImpact, error) {
+	db, err := a.runDB(project)
+	if err != nil {
+		return UndoImpact{}, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return UndoImpact{}, err
+	}
+	defer tx.Rollback()
+	var raw, before string
+	var r AIRun
+	if err = tx.QueryRow("SELECT data,coalesce(before_json,'') FROM ai_runs WHERE id=?", id).Scan(&raw, &before); err != nil {
+		return UndoImpact{}, err
+	}
+	if json.Unmarshal([]byte(raw), &r) != nil || r.Request.ProjectID != project {
+		return UndoImpact{}, errors.New("采纳记录无效")
+	}
+	c, err := chapterRow(tx, r.Request.ChapterID)
+	if err != nil {
+		return UndoImpact{}, err
+	}
+	return undoPlan(tx, c, r, before)
+}
+
+func (a *App) UndoChangeAt(project, id string, base int, snapshot, op string) (Chapter, error) {
+	if base <= 0 {
+		return Chapter{}, errors.New("请重新预览撤销影响")
+	}
+	return a.reviewChange(project, id, base, nil, op, true, snapshot)
+}
+
 func (a *App) ApplyChange(project, id string, base int, selected []int, op string) (Chapter, error) {
-	return a.reviewChange(project, id, base, selected, op, false)
+	return a.reviewChange(project, id, base, selected, op, false, "")
 }
 func (a *App) UndoChange(project, id, op string) (Chapter, error) {
-	return a.reviewChange(project, id, 0, nil, op, true)
+	return a.reviewChange(project, id, 0, nil, op, true, "")
 }
-func (a *App) reviewChange(project, id string, base int, selected []int, op string, undo bool) (c Chapter, e error) {
+func (a *App) reviewChange(project, id string, base int, selected []int, op string, undo bool, snapshot string) (c Chapter, e error) {
 	db, e := a.runDB(project)
 	if e != nil {
 		return
@@ -122,13 +291,24 @@ func (a *App) reviewChange(project, id string, base int, selected []int, op stri
 	source := "AI 采纳 · " + r.Request.Task
 	var blocks []Block
 	if undo {
-		if r.Applied == 0 || r.Undone || c.Version != r.Applied {
-			return c, errors.New("REV_CONFLICT 已有后续编辑，请到版本历史对比恢复")
+		legacy := base == 0
+		if legacy {
+			base = r.Applied
 		}
-		if e = json.Unmarshal([]byte(before), &blocks); e != nil {
-			return
+		if base != c.Version {
+			return c, errors.New("REV_CONFLICT 已有后续编辑，请重新预览撤销影响")
 		}
-		base = c.Version
+		plan, err := undoPlan(tx, c, r, before)
+		if err != nil {
+			return c, err
+		}
+		if plan.Conflict != "" {
+			return c, errors.New("REV_CONFLICT " + plan.Conflict)
+		}
+		if legacy && plan.dependent || !legacy && plan.Snapshot != snapshot {
+			return c, errors.New("REV_CONFLICT 关联记录或摘要已变化，请重新确认撤销影响")
+		}
+		blocks = plan.blocks
 		source = "撤销 AI 采纳"
 		undone = op
 		r.Undone = true

@@ -86,7 +86,7 @@ function Catalog() {
         <Search size={16} />
         <input type="search" className="input grow" aria-label="本地检索词" placeholder="书名、作者或版本" value={q} onChange={e => query(e.target.value)} />
         <label className="check"><input type="checkbox" checked={stars} onChange={e => setStars(e.target.checked)} />仅收藏</label>
-        <button className="btn" disabled={busy || prefs.offline || !q.trim()} onClick={() => {setStars(false); search(q, true)}}>联网查询 Open Library 和 Apple Books</button>
+        <button className="btn" disabled={busy || prefs.offline || !q.trim()} onClick={() => {setStars(false); search(q, true)}}>联网查询中文维基文库、Open Library 和 Apple Books</button>
       </div>
       {prefs.offline ? <div className="row gap sm muted"><WifiOff size={14} />纯离线模式，仅查询本地书单</div> :
         <div className="row gap wrap sm muted">站外入口

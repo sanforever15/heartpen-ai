@@ -55,7 +55,7 @@ func (a *App) VerifyBackup() (Project, error) {
 	if e != nil || path == "" {
 		return Project{}, e
 	}
-	raw, e := readLimited(path, maxArchive)
+	raw, e := readLimited(path, maxArchiveFile)
 	if e != nil {
 		return Project{}, e
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"os"
+	"strings"
 	"testing"
 )
 
@@ -30,6 +31,13 @@ func TestBGE(t *testing.T) {
 	must(t, e)
 	if len(got) == 0 || got[0].ID != notes[0].ID {
 		t.Fatal("未将原文命中排在首位")
+	}
+	needle := "琉璃塔的第七层藏着一张朱砂写成的藏宝图"
+	long := []LibraryNote{{ID: "近似", Body: "琉璃塔的第五层刻着经文"}, {ID: "原文", Body: strings.Repeat("岸边雨声未歇。", 180) + needle}}
+	got, e = vectorRank(context.Background(), "build/bin/向量模型", long, needle)
+	must(t, e)
+	if len(got) != 2 || got[0].ID != "原文" {
+		t.Fatal("长卡尾部未命中")
 	}
 	if _, e = vectorRank(context.Background(), t.TempDir(), notes, "重逢"); e == nil {
 		t.Fatal("模型缺失必须报告失败")

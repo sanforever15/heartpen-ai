@@ -1,6 +1,9 @@
 package main
 
 import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
@@ -14,6 +17,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"unicode/utf8"
 )
@@ -28,6 +32,7 @@ type Archive struct {
 var archiveTables = []string{"sections", "drafts", "revisions", "story_entries", "story_merges", "story_finals", "summaries", "story_jobs"}
 
 const maxArchive = 128 << 20
+const maxArchiveFile = 513 << 20
 
 func (a *App) archive(id string) ([]byte, error) {
 	p, e := a.metadata(id)
@@ -45,28 +50,11 @@ func (a *App) archive(id string) ([]byte, error) {
 	defer tx.Rollback()
 	data := Archive{1, p, map[string][][]any{}}
 	for _, name := range archiveTables {
-		rows, e := tx.Query("SELECT * FROM " + name)
-		if e != nil {
-			return nil, e
-		}
-		cols, e := rows.Columns()
-		if e != nil {
-			rows.Close()
-			return nil, e
-		}
-		for rows.Next() {
-			values := make([]any, len(cols))
-			args := make([]any, len(cols))
-			for i := range args {
-				args[i] = &values[i]
-			}
-			if e = rows.Scan(args...); e != nil {
-				rows.Close()
-				return nil, e
-			}
+		e = walkArchiveRows(tx, "SELECT * FROM "+name, func(values []any) error {
 			data.Rows[name] = append(data.Rows[name], values)
-		}
-		if e = rows.Err(); e != nil {
+			return nil
+		})
+		if e != nil {
 			return nil, e
 		}
 	}
@@ -75,17 +63,26 @@ func (a *App) archive(id string) ([]byte, error) {
 		return nil, e
 	}
 	if len(raw)+65 > maxArchive {
-		return nil, errors.New("作品归档超过 128 MB，请分章导出")
+		return nil, errors.New("作品归档超过 128 MiB，请使用扩展备份")
 	}
 	return append([]byte(fmt.Sprintf("%x\n", sha256.Sum256(raw))), raw...), nil
 }
-func verify(data []byte) (ar Archive, e error) {
-	if len(data) <= 65 || len(data) > maxArchive {
-		return ar, errors.New("备份大小异常")
+func verifyChecksum(data []byte) error {
+	if len(data) <= 65 || len(data) > maxArchiveFile {
+		return errors.New("备份大小异常")
 	}
 	sum := sha256.Sum256(data[65:])
 	if string(data[:64]) != hex.EncodeToString(sum[:]) || data[64] != '\n' {
-		return ar, errors.New("备份校验失败")
+		return errors.New("备份校验失败")
+	}
+	return nil
+}
+func verify(data []byte) (ar Archive, e error) {
+	if len(data) > maxArchive {
+		return ar, errors.New("普通备份过大")
+	}
+	if e = verifyChecksum(data); e != nil {
+		return ar, e
 	}
 	if e = json.Unmarshal(data[65:], &ar); e != nil || ar.Format != 1 || !validProject(ar.Book) {
 		return ar, errors.New("备份格式不兼容")
@@ -93,23 +90,55 @@ func verify(data []byte) (ar Archive, e error) {
 	return ar, nil
 }
 func (a *App) restore(data []byte) (Project, error) {
-	ar, e := verify(data)
-	if e != nil {
-		return Project{}, e
+	var ar Archive
+	var scan *bufio.Scanner
+	var limit *io.LimitedReader
+	if len(data) > 67 && data[65] == 0x1f && data[66] == 0x8b {
+		if e := verifyChecksum(data); e != nil {
+			return Project{}, e
+		}
+		z, e := gzip.NewReader(bytes.NewReader(data[65:]))
+		if e != nil {
+			return Project{}, e
+		}
+		defer z.Close()
+		limit = &io.LimitedReader{R: z, N: expandedLimit + 1}
+		scan = bufio.NewScanner(limit)
+		scan.Buffer(nil, recordLimit)
+		if !scan.Scan() || json.Unmarshal(scan.Bytes(), &ar.Book) != nil || !validProject(ar.Book) {
+			return Project{}, errors.New("扩展备份格式无效")
+		}
+	} else {
+		var e error
+		ar, e = verify(data)
+		if e != nil {
+			return Project{}, e
+		}
 	}
-	ar.Book.Title += "（恢复）"
+	if len(ar.Book.Title+"（恢复）") <= 512 {
+		ar.Book.Title += "（恢复）"
+	}
 	return a.create(ar.Book, func(tx *sql.Tx) error {
 		for _, name := range archiveTables {
 			for _, row := range ar.Rows[name] {
-				if len(row) == 0 || len(row) > 32 {
-					return errors.New("备份字段错误")
-				}
-				if _, e := tx.Exec("INSERT INTO "+name+" VALUES(?"+strings.Repeat(",?", len(row)-1)+")", row...); e != nil {
+				if e := insertArchiveRow(tx, name, row); e != nil {
 					return e
 				}
 			}
 		}
-		if len(ar.Rows["sections"]) != len(ar.Rows["drafts"]) {
+		if scan != nil {
+			if e := restoreExtended(tx, scan); e != nil {
+				return e
+			}
+			if limit.N == 0 {
+				return errors.New("备份展开过大")
+			}
+		}
+		var valid bool
+		if e := tx.QueryRow("SELECT (SELECT count(*) FROM sections)=(SELECT count(*) FROM drafts)").Scan(&valid); e != nil {
+			return e
+		}
+		if !valid {
 			return errors.New("章节不完整")
 		}
 		for _, table := range []string{"drafts", "revisions"} {
@@ -137,6 +166,221 @@ func (a *App) restore(data []byte) (Project, error) {
 		return e
 	})
 }
+func walkArchiveRows(tx *sql.Tx, query string, visit func([]any) error) error {
+	rows, e := tx.Query(query)
+	if e != nil {
+		return e
+	}
+	cols, e := rows.Columns()
+	if e != nil {
+		rows.Close()
+		return e
+	}
+	for rows.Next() {
+		values := make([]any, len(cols))
+		args := make([]any, len(cols))
+		for i := range args {
+			args[i] = &values[i]
+		}
+		if e = rows.Scan(args...); e != nil {
+			rows.Close()
+			return e
+		}
+		if e = visit(values); e != nil {
+			rows.Close()
+			return e
+		}
+	}
+	return rows.Err()
+}
+func insertArchiveRow(tx *sql.Tx, name string, row []any) error {
+	if len(row) == 0 || len(row) > 32 {
+		return errors.New("备份字段错误")
+	}
+	if _, e := tx.Exec("INSERT INTO "+name+" VALUES(?"+strings.Repeat(",?", len(row)-1)+")", row...); e != nil {
+		return e
+	}
+	return nil
+}
+
+const expandedLimit = 512 << 20
+const recordLimit = 96 << 20
+
+// 压缩备份逐行读写，不把全部章节及其修订同时留在内存中。
+type backupRow struct {
+	Table  string
+	Fields []any
+}
+
+var extendedTables = []string{"catalog_entries", "sources", "grants", "notes", "note_sources", "ai_runs"}
+
+func (a *App) extendedArchive(id string) ([]byte, string, error) {
+	db, e := a.project(id)
+	if e != nil {
+		return nil, "", e
+	}
+	tx, e := db.Begin()
+	if e != nil {
+		return nil, "", e
+	}
+	defer tx.Rollback()
+	var p Project
+	if e = tx.QueryRow("SELECT * FROM project_meta WHERE id=?", id).Scan(&p.ID, &p.Title, &p.Mode, &p.Genre, &p.Summary, &p.Target, &p.Status, &p.LastID, &p.Edited); e != nil {
+		return nil, "", e
+	}
+	// 临时白名单和缺失的空表仅在此快照中使用，事务结束后回滚。
+	if _, e = tx.Exec(librarySchema+runSchema+`;
+ CREATE TEMP TABLE transferable AS SELECT source_id FROM grants g WHERE `+localRights+` AND json_extract(g.rights,'$.export')=1;
+ CREATE TEMP TABLE transferable_notes AS SELECT note_id FROM note_sources GROUP BY note_id HAVING count(*)=sum(source_id IN (SELECT source_id FROM transferable))`, libraryToday()); e != nil {
+		return nil, "", e
+	}
+	queries := map[string]string{
+		"sources":      "SELECT * FROM sources WHERE id IN transferable",
+		"grants":       `SELECT source_id,json_object('holder',json_extract(rights,'$.holder'),'basis',json_extract(rights,'$.basis'),'expires',json_extract(rights,'$.expires')) FROM grants WHERE source_id IN transferable`,
+		"notes":        "SELECT * FROM notes WHERE id IN transferable_notes",
+		"note_sources": "SELECT * FROM note_sources WHERE note_id IN transferable_notes",
+		"ai_runs": `SELECT thread,chapter,json_extract(data,'$.request.task'),json_extract(data,'$.request.text'),json_extract(data,'$.request.observer'),stamp,text FROM
+		(SELECT rowid,thread,chapter,data,json_extract(data,'$.stamp') stamp,json_extract(data,'$.text') text FROM ai_runs)
+		WHERE json_extract(data,'$.status') IN ('completed','archived') AND coalesce(json_array_length(data,'$.request.refs'),0)=0 ORDER BY rowid`,
+	}
+	var buf bytes.Buffer
+	buf.Write(make([]byte, 65))
+	z := gzip.NewWriter(&buf)
+	size := 0
+	put := func(item any) error {
+		line, err := json.Marshal(item)
+		if err != nil {
+			return err
+		}
+		size += len(line) + 1
+		if size > expandedLimit || len(line) >= recordLimit {
+			return errors.New("压缩备份展开超过 512 MiB 或单条记录超过 96 MiB")
+		}
+		_, err = z.Write(append(line, '\n'))
+		return err
+	}
+	if e = put(p); e != nil {
+		return nil, "", e
+	}
+	var excluded []string
+	for _, name := range slices.Concat(archiveTables, extendedTables) {
+		query := queries[name]
+		if query == "" {
+			query = "SELECT * FROM " + name
+		}
+		included := 0
+		e = walkArchiveRows(tx, query, func(fields []any) error {
+			included++
+			return put(backupRow{name, fields})
+		})
+		if e != nil {
+			return nil, "", e
+		}
+		if label := map[string]string{"sources": "来源", "notes": "素材卡", "ai_runs": "对话轮次"}[name]; label != "" {
+			var count int
+			if e = tx.QueryRow("SELECT count(*) FROM " + name).Scan(&count); e != nil {
+				return nil, "", e
+			}
+			excluded = append(excluded, fmt.Sprintf("%s %d", label, count-included))
+		}
+	}
+	if e = z.Close(); e != nil {
+		return nil, "", e
+	}
+	if buf.Len() > maxArchiveFile {
+		return nil, "", errors.New("压缩备份文件过大")
+	}
+	data := buf.Bytes()
+	copy(data, fmt.Sprintf("%x\n", sha256.Sum256(data[65:])))
+	return data, "已排除 " + strings.Join(excluded, "、"), nil
+}
+
+func restoreExtended(tx *sql.Tx, scan *bufio.Scanner) error {
+	if _, e := tx.Exec(librarySchema + runSchema); e != nil {
+		return e
+	}
+	var book string
+	if e := tx.QueryRow("SELECT id FROM project_meta").Scan(&book); e != nil {
+		return e
+	}
+	threads := map[string]string{}
+	for scan.Scan() {
+		var r backupRow
+		if json.Unmarshal(scan.Bytes(), &r) != nil || (!slices.Contains(archiveTables, r.Table) && !slices.Contains(extendedTables, r.Table)) {
+			return errors.New("压缩备份记录无效")
+		}
+		switch r.Table {
+		case "grants":
+			if len(r.Fields) != 2 {
+				return errors.New("资料授权字段错误")
+			}
+			raw, _ := r.Fields[1].(string)
+			var g SourceGrant
+			if json.Unmarshal([]byte(raw), &g) != nil {
+				return errors.New("资料声明错误")
+			}
+			// 旧包不能替新作品授予本地、训练、导出或外发权限。
+			rights, _ := json.Marshal(SourceGrant{Holder: g.Holder, Basis: g.Basis, Expires: g.Expires})
+			r.Fields = []any{r.Fields[0], newID(), string(rights), ""}
+		case "ai_runs":
+			if len(r.Fields) != 7 {
+				return errors.New("会话字段错误")
+			}
+			var f [7]string
+			for i, v := range r.Fields {
+				s, ok := v.(string)
+				if !ok {
+					return errors.New("会话内容无效")
+				}
+				f[i] = s
+			}
+			if threads[f[0]] == "" {
+				threads[f[0]] = newID()
+			}
+			request := AIRequest{ProjectID: book, Thread: threads[f[0]], ChapterID: f[1], Task: f[2], Text: f[3], Observer: f[4]}
+			run := AIRun{ID: newID(), Request: request, Stamp: f[5], Text: f[6], Status: "archived"}
+			data, _ := json.Marshal(run)
+			r.Fields = []any{run.ID, request.Thread, request.ChapterID, string(data), nil, nil, nil}
+		}
+		if e := insertArchiveRow(tx, r.Table, r.Fields); e != nil {
+			return e
+		}
+	}
+	return scan.Err()
+}
+
+func (a *App) CreateExtendedBackup(id string) (string, error) {
+	path, e := runtime.SaveFileDialog(a.ctx, runtime.SaveDialogOptions{Title: "另存为新文件", DefaultFilename: "心笔扩展备份.heartpen", Filters: []runtime.FileFilter{{DisplayName: "心笔备份", Pattern: "*.heartpen"}}})
+	if e != nil || path == "" {
+		return "", e
+	}
+	return a.writeExtendedBackup(id, path, libraryToday())
+}
+func (a *App) writeExtendedBackup(id, path, day string) (string, error) {
+	a.models.Lock()
+	defer a.models.Unlock()
+	if e := a.initModels(); e != nil {
+		return "", e
+	}
+	if len(a.models.active) != 0 {
+		return "", errors.New("请先完成或取消模型请求，再创建扩展备份")
+	}
+	data, report, e := a.extendedArchive(id)
+	if e != nil {
+		return "", e
+	}
+	if _, e = verifyRestore(data); e != nil {
+		return "", e
+	}
+	if day != libraryToday() {
+		return "", errors.New("日期已变化，请重新备份以复核素材授权期限")
+	}
+	if _, e = writeNewFile(path, ".heartpen", data); e != nil {
+		return "", e
+	}
+	return report, nil
+}
+
 func readLimited(path string, limit int64) ([]byte, error) {
 	f, e := os.Open(path)
 	if e != nil {
@@ -191,7 +435,7 @@ func (a *App) RestoreBackup() (Project, error) {
 	if e != nil || path == "" {
 		return Project{}, e
 	}
-	data, e := readLimited(path, maxArchive)
+	data, e := readLimited(path, maxArchiveFile)
 	if e != nil {
 		return Project{}, e
 	}

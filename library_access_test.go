@@ -19,9 +19,12 @@ type catalogTransport func(*http.Request) (*http.Response, error)
 func (f catalogTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
 func TestCatalogSources(t *testing.T) {
-	for _, fail := range []string{"", "openlibrary.org", "itunes.apple.com", "both"} {
+	for _, fail := range []string{"", "openlibrary.org", "itunes.apple.com", "zh.wikisource.org", "both"} {
 		client := &http.Client{Transport: catalogTransport(func(r *http.Request) (*http.Response, error) {
 			key, body := "q", `{"docs":[{"title":"书名","author_name":["甲"],"first_publish_year":1900,"key":"/works/1"}]}`
+			if r.URL.Host == "zh.wikisource.org" {
+				key, body = "srsearch", `{"query":{"search":[{"title":"紅樓夢","pageid":7683}]}}`
+			}
 			if r.URL.Host == "itunes.apple.com" {
 				key, body = "term", `{"results":[{"trackName":"书名","artistName":"乙","releaseDate":"2020-01-02","trackId":98765}]}`
 			}
@@ -50,6 +53,12 @@ func TestCatalogSources(t *testing.T) {
 			e := result.Entries[n]
 			if e.Origin != "Apple Books" || e.Author != "乙" || !strings.Contains(e.Edition, "98765") {
 				t.Fatal(e)
+			}
+			n++
+		}
+		if fail != "zh.wikisource.org" && fail != "both" {
+			if len(result.Entries) <= n || result.Entries[n].Title != "紅樓夢" || result.Entries[n].Origin != "中文维基文库" {
+				t.Fatal(result)
 			}
 			n++
 		}

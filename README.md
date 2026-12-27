@@ -66,7 +66,7 @@ Remove-Item Env:HEARTPEN_TEST_READER
 
 ## Windows 发布验收
 
-推送到 `dev` 后，[GitHub Actions](https://github.com/sanforever15/heartpen-ai/actions) 在独立的 Windows Server 2025 运行器上从源码构建并执行验收。流程使用未签名包和回滚占位文件，不上传安装包，不调用付费模型。验收会启动安装后的主程序，确认其在临时目录创建数据库、初始化 WebView2 并正常退出。真实旧版升级、消费版 Windows 与中文输入法仍需另测。
+推送到 `dev` 后，在 [GitHub Actions](https://github.com/sanforever15/heartpen-ai/actions) 找到与提交号一致的“Windows 桌面验收”。仅当该任务成功时，才算通过独立 Windows Server 2025 验收。流程使用未签名包和回滚占位文件，不上传安装包，不调用付费模型。验收会启动安装后的主程序，确认其在临时目录创建数据库、初始化 WebView2 并正常退出。真实旧版升级、消费版 Windows 与中文输入法仍需另测。
 
 - 执行 `.\构建.ps1 -Acceptance` 同时生成测试版压缩包和 `build/心笔AI-内部验收.zip`。后者仅供内部测试。将它解压到装有 WebView2 的 Windows x64 测试机，退出心笔AI，运行 `.\桌面验收.ps1 -PreviousPackage 'D:\旧版\心笔AI-Windows.zip'`。省略旧包时仅用占位文件验证回滚。测试在临时目录检查安装和程序替换，再通过同次编译的测试程序验证读写与只读窗口。
 - 签名构建使用 `.\构建.ps1 -Thumbprint $指纹 -TimestampServer $时间戳地址 -Acceptance`。需在当前用户或本机个人证书库提供带私钥的有效代码签名证书。主程序及三个脚本通过 SHA-256 签名、证书身份与时间戳验证后生成 `build/心笔AI-Windows-已签名.zip`。验收时传入独立核实的 `-Thumbprint $指纹`。默认生成的未签名包限内部测试。

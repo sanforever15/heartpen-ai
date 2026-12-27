@@ -96,7 +96,7 @@ function Chat({ compact = false }) {
       const result = await api.PreviewContext({
         projectId: book, chapterId: chapter.id, version: current.version, selection,
         text: draft.text || '', providerId: model, observer, refs:memory?[]:refs, task, thread,
-        limit: Number(draft.limit || 2048),
+        limit: Number(draft.limit || 2048), history: !!draft.history && !memory && !refs.length,
       })
       setPreview({ ...result, op: crypto.randomUUID() })
     } catch (e) { fail(e) }
@@ -136,6 +136,7 @@ function Chat({ compact = false }) {
       {!preview && warning}
       {!usable.length && <div className="callout warn sm">暂无可用模型<button className="btn sm" onClick={() => go('P01')}>配置连接</button></div>}
       {memory && <p className="callout warn sm">预览将包含本章全文、可见设定与前章摘要。不会附加选区或素材卡。</p>}
+      {!memory && !refs.length && <label className="check sm"><input type="checkbox" checked={!!draft.history} onChange={e=>update({history:e.target.checked})}/>携带本会话最近 6 轮（同版本、视角和模型，排除素材）</label>}
       {!memory && sel && observer === '作者' && <div className="excerpt">选区 · {sel.text.slice(0, 70)}</div>}
       {!memory && !!refs.length && <div className="tag-cloud">{refs.map(id => <button key={id} className="chip" onClick={() => {
         const next = refs.filter(x => x !== id)
@@ -164,6 +165,8 @@ function Chat({ compact = false }) {
       footer={<><button className="btn" disabled={busy} onClick={() => setPreview(null)}>返回修改</button><button className="btn primary" disabled={busy} onClick={send}>确认发送</button></>}>
       {warning}
       <h4>接收方</h4><p style={pre}>{preview.destination}</p>
+      <p className="sm mt">本轮携带 {preview.turns} 轮历史对话。历史内容仅作参考。</p>
+      {preview.clipped && <p className="callout warn">已按上下文窗口精简章末、设定或对话，请核对下方实际内容。</p>}
       <p className="sm mt">预计输入 {preview.input} tokens，输出上限 {preview.request.limit} tokens</p>
       {codex && <p className="callout warn mt">Codex CLI 将通过心笔AI向 OpenAI 发送一次预览内容，不开放工具调用。费用以回执为准，硬预算下禁止发送。</p>}
       <div className="callout warn mt-sm">预计预留 {money(preview.cost, preview.currency)}。发送后可能计费。</div>
@@ -229,7 +232,7 @@ function Candidates({ plot }: { plot: boolean }) {
     <select className="select" aria-label="候选记录" value={r.id} onChange={e => { setDraft({ ...draft, review: e.target.value }); choose([]); confirm(false) }}>
       {list.map(x => <option key={x.id} value={x.id}>{x.stamp} · {x.request.task} · {x.destination}</option>)}
     </select>
-    {stale && !r.applied && <label className="callout warn mt"><input type="checkbox" checked={ok} onChange={e => confirm(e.target.checked)} />正文已变化。我已对比当前稿与生成基线，确认继续。原选区被修改时请重新生成。</label>}
+    {stale && !r.applied && <label className="callout warn mt"><input type="checkbox" checked={ok} onChange={e => confirm(e.target.checked)} />正文已变化。我已核对差异，同意在原段中重新定位唯一未变的选区。选区已改动时请重新生成。</label>}
     {!plot && <div className="grid g2 mt">
       <section className="card"><h4>生成基线 · v{q.version}</h4><p style={pre}>{s?.text || '章末续写'}</p></section>
       <section className="card"><h4>当前稿 · v{chapter.version}</h4><div style={{ ...pre, maxHeight: 240, overflow: 'auto' }}>{current.map(b => b.text).join('\n')}</div></section>

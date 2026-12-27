@@ -113,6 +113,7 @@ export function DesktopProviders() {
         <p className="sm muted" style={{ overflowWrap: 'anywhere' }}>{edit.cli || '尚未选择'}</p>
       </>}
       <label className="label">接口根地址<input className="input" value={edit.url} readOnly={['claude', 'openai', 'codex'].includes(edit.channel)} onChange={e => setEdit({ ...edit, url: e.target.value })} placeholder="https://api.example.com/v1" /></label>
+      <label className="label">上下文窗口（含输出，词元）<input className="input" type="number" min="1024" max="2000000" placeholder={edit.model==='heartpen-qwen'?'8192':'请参照模型规格填写'} value={edit.window||''} onChange={e=>setEdit({...edit,window:Number(e.target.value)})}/></label>
       <div className="grid g2">
         <label className="label">连接名称<input className="input" value={edit.name} onChange={e => setEdit({ ...edit, name: e.target.value })} placeholder="默认使用模型名" /></label>
         <label className="label">模型 ID<input className="input" value={edit.model} onChange={e => setEdit({ ...edit, model: e.target.value })} /></label>

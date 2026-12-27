@@ -29,9 +29,13 @@ type Provider struct {
 	HasKey   bool     `json:"hasKey"`
 	Tested   bool     `json:"tested"`
 	CLI      string   `json:"cli,omitempty"`
+	Window   int      `json:"window"`
 }
 
 func (p Provider) valid() error {
+	if p.Window != 0 && (p.Window < 1024 || p.Window > 2000000) {
+		return errors.New("上下文窗口应为 1024 至 2000000 个词元")
+	}
 	u, err := url.Parse(p.URL)
 	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(p.URL, "?#") || len(p.URL) > 1024 || strings.TrimSpace(p.Model) == "" || len(p.Model) > 200 || len(p.Name) > 128 || (p.Currency != "CNY" && p.Currency != "USD") {
 		return errors.New("INVALID_INPUT 请检查地址、模型和币种")

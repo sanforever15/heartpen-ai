@@ -25,6 +25,19 @@ func candidateBlocks(r AIRun, c Chapter, selected []int) ([]Block, error) {
 	if q.Selection != nil {
 		var e error
 		i, j, from, to, e = q.Selection.locate(b)
+		// 只重定位同一段中唯一且未改变的原文。跨段和有歧义的修改仍须重新选取。
+		s := q.Selection
+		if e != nil && c.Version != q.Version && s.First == s.Last && s.Text != "" {
+			for n, part := range b {
+				if part.ID != s.First {
+					continue
+				}
+				pos := strings.Index(part.Text, s.Text)
+				if pos >= 0 && pos == strings.LastIndex(part.Text, s.Text) {
+					i, j, from, to, e = n, n, pos, pos+len(s.Text), nil
+				}
+			}
+		}
 		if e != nil {
 			return nil, e
 		}

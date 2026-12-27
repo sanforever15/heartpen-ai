@@ -3,6 +3,7 @@ import { FileUp, Search, Star, WifiOff } from 'lucide-react'
 import { useApp } from '../store'
 import { Badge, Confirm, Drawer, Empty, Modal, PageHead } from '../ui'
 import { api } from '../desktop'
+import { money, useModels } from './desktopAIProviders'
 
 const refs = new Map<string, string[]>()
 export function noteRefs(book: string) { return refs.get(book) || [] }
@@ -10,7 +11,7 @@ export function setNoteRefs(book: string, ids: string[]) { refs.set(book, ids) }
 
 let selection = {book: '', entry: '', source: ''}
 const blank = {title: '', author: '', edition: '', origin: '本地书单', star: true}
-const grant = {holder: '', basis: '', local: false, destination: '', expires: '', training: false, export: false}
+const grant = {holder: '', basis: '', local: false, destination: '', sendChapter: false, expires: '', training: false, export: false}
 type Source = { id: string, name: string, grant: typeof grant, available: boolean, revoked: string, chapters: string[], revision: string, notes: number }
 type Entry = typeof blank & {id: string, sources: Source[]}
 type Note = {id: string, title: string, evidence: string, body: string}
@@ -29,6 +30,7 @@ function Catalog() {
   const [draft, setDraft] = useState<typeof blank>()
   const [edit, setEdit] = useState<Source | null>()
   const [revoke, setRevoke] = useState<Source>()
+  const [training, setTraining] = useState<{source:Source,count:number,sample:string}>()
   const [warning, warn] = useState('')
   const [busy, setBusy] = useState(false)
   const [stars, setStars] = useState(false)
@@ -43,7 +45,8 @@ function Catalog() {
     finally { if (n === request.current) setBusy(false) }
   }
   useEffect(() => {
-    const timer = setTimeout(() => search(q), 180)
+    const n = ++request.current
+    const timer = setTimeout(() => { if (n === request.current) search(q) }, 180)
     return () => clearTimeout(timer)
   }, [q, prefs.offline])
   const open = async (id: string) => {
@@ -58,6 +61,22 @@ function Catalog() {
     } catch (e) { showToast(String(e)) }
   }
   const visible = list.filter(e => !stars || e.star)
+  const prepareTraining = async (source:Source) => {
+    try {
+      const info = await api.PreviewTraining(book,source.id,source.revision)
+      setTraining({source,...info})
+    } catch (e) { showToast(String(e)) }
+  }
+  const exportTraining = async () => {
+    setBusy(true)
+    try {
+      if (await api.ExportTraining(book,training.source.id,training.source.revision)) {
+        setTraining(undefined)
+        showToast('已将训练数据保存到本地')
+      }
+    } catch (e) { showToast(String(e)) }
+    finally { setBusy(false) }
+  }
   const close = () => setDetail(undefined)
   return <>
     <PageHead title="小说搜索" desc="本地书单优先。仅点击联网查询或站外搜索时发送检索词。"
@@ -67,7 +86,7 @@ function Catalog() {
         <Search size={16} />
         <input type="search" className="input grow" aria-label="本地检索词" placeholder="书名、作者或版本" value={q} onChange={e => query(e.target.value)} />
         <label className="check"><input type="checkbox" checked={stars} onChange={e => setStars(e.target.checked)} />仅收藏</label>
-        <button className="btn" disabled={busy || prefs.offline || !q.trim()} onClick={() => {setStars(false); search(q, true)}}>联网查询 Open Library</button>
+        <button className="btn" disabled={busy || prefs.offline || !q.trim()} onClick={() => {setStars(false); search(q, true)}}>联网查询 Open Library 和 Apple Books</button>
       </div>
       {prefs.offline ? <div className="row gap sm muted"><WifiOff size={14} />纯离线模式，仅查询本地书单</div> :
         <div className="row gap wrap sm muted">站外入口
@@ -92,7 +111,7 @@ function Catalog() {
       {(['title','author','edition'] as const).map((field,i) => <label className="label" key={field}>{['书名','作者','版本或出版信息'][i]}
         <input className="input" maxLength={150} value={draft[field]} onChange={e => setDraft({...draft,[field]:e.target.value})}/></label>)}
     </Modal>}
-    {detail && edit === undefined && !revoke && <Drawer title={detail.title} sub={[detail.author,detail.edition,detail.origin].filter(Boolean).join(' · ')} onClose={close}
+    {detail && edit === undefined && !revoke && !training && <Drawer title={detail.title} sub={[detail.author,detail.edition,detail.origin].filter(Boolean).join(' · ')} onClose={close}
       footer={<button className="btn primary" onClick={() => setEdit(null)}><FileUp size={14}/>关联自有文本</button>}>
       {!detail.sources.length && <p className="callout info sm">目前仅有书目。关联已授权的文本后才可拆书。</p>}
       {detail.sources.map(s => <div key={s.id} className="card mt-sm">
@@ -100,15 +119,24 @@ function Catalog() {
         <p className="sm muted mt-sm">{s.grant.holder} · {s.grant.basis}</p>
         {s.revoked ? <p className="sm mt-sm">已于 {s.revoked.slice(0,10)} 撤销</p> : <>
           <p className="sm mt-sm">{s.available ? `可分析 ${s.chapters.length} 章` : '本地许可不可用'} · {s.grant.expires || '长期'} · 素材卡 {s.notes} 张</p>
-          <p className="sm muted mt-sm" style={{overflowWrap:'anywhere'}}>{s.grant.destination || '禁止外发'}</p>
+          <p className="sm muted mt-sm" style={{overflowWrap:'anywhere'}}>{s.grant.destination ? (s.grant.sendChapter ? '素材卡与单章正文 · ' : '仅素材卡与证据 · ')+s.grant.destination : '禁止外发'}</p>
           <div className="row gap wrap mt">
             <button className="btn sm primary" disabled={!s.available} onClick={() => {selection = {book,entry:detail.id,source:s.id}; go('L04')}}>拆书分析</button>
+            {s.grant.training && <button className="btn sm" disabled={!s.available} onClick={() => prepareTraining(s)}>训练数据</button>}
             <button className="btn sm" onClick={() => setEdit(s)}>更新许可</button>
             <button className="btn sm" onClick={() => setRevoke(s)}>撤销</button>
           </div>
         </>}
       </div>)}
     </Drawer>}
+    {training && <Modal title="本地训练数据" onClose={() => setTraining(undefined)}
+      footer={<><button className="btn" onClick={() => setTraining(undefined)}>关闭</button>
+        <button className="btn primary" disabled={busy || !training.source.grant.export} onClick={exportTraining}>另存为 JSONL</button></>}>
+      <h4>{training.source.name} · {training.count} 条样本</h4>
+      <p className="sm mt">每个非空章节生成一条记录，text 字段仅含正文，段落以换行分隔。首条样本节选如下。</p>
+      <p className="card mt sm" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{training.sample}</p>
+      <p className="callout warn sm mt">{training.source.grant.export ? '导出的文件需自行保管，撤销授权后仍会保留。' : '当前许可仅允许本地处理，导出需另行授权。'}不会上传资料或启动模型训练。</p>
+    </Modal>}
     {edit !== undefined && detail && <GrantEditor source={edit} entry={detail.id} close={() => setEdit(undefined)} saved={() => {setEdit(undefined);open(detail.id)}} />}
     {revoke && <Confirm title="撤销授权并清理资料" body={<>将删除「{revoke.name}」的本地正文和 {revoke.notes} 张相关素材卡，旧预览随即失效。原文件不受影响。已发出的内容无法撤回。</>} confirmText="撤销并删除" onClose={() => setRevoke(undefined)}
       onConfirm={async () => {try { await api.RevokeGrant(book,revoke.id,revoke.revision); await open(detail.id); showToast('授权已撤销') } catch(e) {showToast(String(e))}}} />}
@@ -146,15 +174,16 @@ function GrantEditor({entry,source,close,saved}:{entry:string,source:Source|null
     </div>
     <label className="label">许可依据<input className="input" placeholder="自有原稿、书面授权或开放许可等" maxLength={300} value={g.basis} onChange={e=>set({...g,basis:e.target.value})}/></label>
     <label className="label">允许发送素材卡及证据的模型
-      <select className="select" value={g.destination} onChange={e=>set({...g,destination:e.target.value})}>
+      <select className="select" value={g.destination} onChange={e=>set({...g,destination:e.target.value,sendChapter:false})}>
         <option value="">禁止外发</option>
         {[...new Set([...providers,g.destination])].filter(Boolean).map(p=><option key={p}>{p}</option>)}
       </select>
     </label>
     <div className="col gap mt">
       <label className="check"><input type="checkbox" checked={g.local} onChange={e=>set({...g,local:e.target.checked})}/>允许本地分章、分析和检索</label>
-      <label className="check"><input type="checkbox" checked={g.export} onChange={e=>set({...g,export:e.target.checked})}/>有导出授权，仅记录许可</label>
-      <label className="check"><input type="checkbox" checked={g.training} onChange={e=>set({...g,training:e.target.checked})}/>有训练授权，仅记录许可</label>
+      <label className="check"><input type="checkbox" disabled={!g.destination} checked={g.sendChapter} onChange={e=>set({...g,sendChapter:e.target.checked})}/>允许向上述模型发送单章正文拆书，每次预览确认</label>
+      <label className="check"><input type="checkbox" checked={g.training} onChange={e=>set({...g,training:e.target.checked})}/>允许在本机整理训练数据，不启动训练</label>
+      <label className="check"><input type="checkbox" checked={g.export} onChange={e=>set({...g,export:e.target.checked})}/>允许导出，另有训练许可时可另存训练数据</label>
       <p className="sm muted">导入文件仅保存在本作品的本地资料库中，不随作品备份或导出。撤销后将清理关联资料和素材卡。</p>
     </div>
   </Modal>
@@ -162,6 +191,8 @@ function GrantEditor({entry,source,close,saved}:{entry:string,source:Source|null
 
 function Analysis() {
   const { book, showToast, go } = useApp()
+  const { usable } = useModels()
+  const [preview,setPreview] = useState<{token:string,prompt:string,destination:string,input:number,limit:number,cost:number,currency:string}>()
   const [entries, setEntries] = useState<Entry[]>([])
   const [entry, setEntry] = useState('')
   const [sources, setSources] = useState<Source[]>([])
@@ -177,12 +208,14 @@ function Analysis() {
   const [saving, setSaving] = useState(false)
   const candidate = result?.results?.[chapter] || result
   const source = sources.find(s => s.id === id)
+  const provider = usable.find(p => p.url+' · '+p.model === source?.grant.destination)
   const running = useRef('')
   const mounted = useRef(true)
   const stop = () => {
     if (running.current) api.CancelAnalysis(book,running.current).catch(() => {})
     running.current = ''
     setJob('')
+    setPreview(undefined)
     setResult(undefined)
     setSaved([])
   }
@@ -207,11 +240,19 @@ function Analysis() {
     }).catch((e:any) => showToast(String(e)))
     return () => { stale = true }
   },[entry])
-  const start = async () => {
+  const prepare = async () => {
+    setJob('pending')
+    try {
+      const v = await api.PreviewModelAnalysis(book,id,source.revision,chapter,kind,provider.id)
+      if (mounted.current) setPreview(v)
+    } catch(e) { showToast(String(e)) }
+    finally { setJob('') }
+  }
+  const start = async (token?:string) => {
     stop()
     setJob('pending')
     try {
-      const run = await api.StartAnalysis(book,id,whole ? -1 : chapter,kind,python && kind === '节奏')
+      const run = token ? await api.StartModelAnalysis(book,token) : await api.StartAnalysis(book,id,whole ? -1 : chapter,kind,python && kind === '节奏')
       if (!mounted.current) { await api.CancelAnalysis(book,run); return }
       running.current = run
       setJob(run)
@@ -241,7 +282,7 @@ function Analysis() {
     finally { setSaving(false) }
   }
   return <>
-    <PageHead title="拆书分析" desc="按章在本地统计节奏或定位关键词。请核对原文证据，再保存为素材卡。"
+    <PageHead title="拆书分析" desc="默认在本地分析。模型拆书需单独授权，每次只发送一章。请核对证据后再保存素材卡。"
       actions={<><button className="btn" onClick={() => go('L01')}>管理书目与授权</button>
         <button className="btn" onClick={() => go('L05')}>我的素材卡</button></>} />
     {!!entries.length && <div className="row gap card">
@@ -265,21 +306,35 @@ function Analysis() {
           <div className="row gap wrap">
             {['节奏','冲突','人物入场','视角','伏笔'].map(k => <button key={k} className={'chip '+(kind===k?'on':'')} disabled={!!job} onClick={() => {stop();setKind(k)}}>{k}</button>)}
             <span className="grow"/>
-            {job ? <button className="btn" disabled={job==='pending'} onClick={stop}>取消分析</button> : <button className="btn primary" onClick={start}>执行分析</button>}
+            {job ? <button className="btn" disabled={job==='pending'} onClick={stop}>取消分析</button> : <>
+              {!whole && source.grant.sendChapter && <button className="btn" disabled={!provider} onClick={prepare}>预览模型拆书</button>}
+              <button className="btn primary" onClick={() => start()}>本地分析</button>
+            </>}
           </div>
+          {!whole && (!source.grant.sendChapter || !provider) && <p className="sm mt muted">{source.grant.sendChapter ? '已授权的模型不可用，请检查通道与离线设置。' : '如需云端拆书，请在书目授权中指定模型并允许发送单章正文。'}</p>}
           <label className="check mt"><input type="checkbox" checked={whole} disabled={!!job} onChange={e=>{stop();setWhole(e.target.checked)}}/>分析整书（共 {source.chapters.length} 章），逐章核实后保存</label>
           {kind === '节奏' && <label className="check mt"><input type="checkbox" checked={python} disabled={!!job} onChange={e=>{stop();setPython(e.target.checked)}}/>使用系统 Python 分句，缺失时回退至标点统计</label>}
-          {!!job && <p role="status" className="sm muted mt">正在分析 {source.chapters[whole ? result?.done || 0 : chapter]}…{whole && result && (' 已完成 '+result.done+' / '+result.total+' 章')}</p>}
+          {!!job && <p role="status" className="sm muted mt">{job==='pending'?'正在准备':'正在分析'} {source.chapters[whole ? result?.done || 0 : chapter]}…{whole && result && (' 已完成 '+result.done+' / '+result.total+' 章')}</p>}
           {result?.results && <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {result.results.filter((r:any)=>r.status==='failed').length} 章。点击左侧章节查看证据。切换任务会清除未保存的结果。</p>}
           {candidate?.warning && <p role="status" className="callout warn mt">{candidate.warning}</p>}
           {candidate?.status === 'completed' && <>
-            <p className="mt">{candidate.body}</p>
+            <p className="mt" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{candidate.body}</p>
             <p className="callout info sm mt" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{candidate.evidence}</p>
             <label className="label">素材卡标题<input className="input" value={title} maxLength={150} onChange={e=>setTitle(e.target.value)}/></label>
             <button className="btn primary mt" disabled={saving || !title.trim() || saved.includes(chapter)} onClick={save}>{saved.includes(chapter) ? '本章已保存' : '核实并保存素材卡'}</button>
           </>}
         </div>
       </div>}
+    {preview && <Modal width={720} title="确认单章模型拆书" onClose={() => setPreview(undefined)}
+      footer={<><button className="btn" onClick={() => setPreview(undefined)}>取消</button>
+        <button className="btn primary" disabled={!provider} onClick={() => start(preview.token)}>同意发送本章并分析</button></>}>
+      <h4>{source.chapters[chapter]} · {kind}</h4>
+      <p className="mt sm" style={{overflowWrap:'anywhere'}}>接收方　{provider?.name} · {preview.destination}</p>
+      <p className="mt sm">预计输入 {preview.input} 词元，输出上限 {preview.limit} 词元。</p>
+      <p className="callout warn mt sm">预计预留 {money(preview.cost,preview.currency)}。发送后可能计费，撤销授权无法收回已发内容。</p>
+      <h4 className="mt">完整发送内容</h4>
+      <div className="card sm mt" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{preview.prompt}</div>
+    </Modal>}
   </>
 }
 

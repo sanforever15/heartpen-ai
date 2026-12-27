@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode/utf8"
 )
@@ -35,6 +36,7 @@ type SourceGrant struct {
 	Basis       string `json:"basis"`
 	Local       bool   `json:"local"`
 	Destination string `json:"destination"`
+	SendChapter bool   `json:"sendChapter"`
 	Expires     string `json:"expires"`
 	Export      bool   `json:"export"`
 	Training    bool   `json:"training"`
@@ -105,13 +107,37 @@ func (a *App) SearchCatalog(book, q string, online bool) (CatalogResult, error) 
 		result.Warning = "纯离线模式，仅显示本地书单"
 		return result, nil
 	}
-	entries, err := openLibrary(a.ctx, q)
-	if err != nil {
-		result.Warning = "Open Library 暂不可用，已保留本地结果"
-	} else {
-		result.Entries = append(result.Entries, entries...)
-	}
+	client := http.Client{Transport: &http.Transport{Proxy: catalogProxy, DisableKeepAlives: true}, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	result.searchOnline(a.ctx, &client, q)
 	return result, nil
+}
+
+func (result *CatalogResult) searchOnline(ctx context.Context, client *http.Client, q string) {
+	sites := []struct {
+		name, endpoint string
+		entries        []CatalogEntry
+		err            error
+	}{
+		{name: "Open Library", endpoint: "https://openlibrary.org/search.json?fields=title,author_name,first_publish_year,key&limit=15&q="},
+		{name: "Apple Books", endpoint: "https://itunes.apple.com/search?media=ebook&entity=ebook&country=us&limit=15&term="},
+	}
+	var wg sync.WaitGroup
+	for i := range sites {
+		site := &sites[i]
+		wg.Go(func() {
+			site.entries, site.err = queryCatalog(ctx, client, site.name, site.endpoint+url.QueryEscape(q))
+		})
+	}
+	wg.Wait()
+	var warnings []string
+	for _, site := range sites {
+		if site.err != nil {
+			warnings = append(warnings, site.name+" 暂不可用")
+			continue
+		}
+		result.Entries = append(result.Entries, site.entries...)
+	}
+	result.Warning = strings.Join(warnings, "；")
 }
 
 // 只对公开目录查询采用 Windows 已启用的本机 HTTP 代理。
@@ -143,13 +169,12 @@ func catalogProxy(req *http.Request) (*url.URL, error) {
 	return nil, nil
 }
 
-func openLibrary(ctx context.Context, q string) ([]CatalogEntry, error) {
-	req, err := http.NewRequestWithContext(ctx, "GET", "https://openlibrary.org/search.json?fields=title,author_name,first_publish_year,key&limit=15&q="+url.QueryEscape(q), nil)
+func queryCatalog(ctx context.Context, client *http.Client, site, endpoint string) ([]CatalogEntry, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return nil, err
 	}
 	req.Header.Set("User-Agent", "HeartPen/1.0")
-	client := http.Client{Transport: &http.Transport{Proxy: catalogProxy, DisableKeepAlives: true}, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	resp, err := client.Do(req)
 	if err != nil {
 		return nil, err
@@ -165,15 +190,32 @@ func openLibrary(ctx context.Context, q string) ([]CatalogEntry, error) {
 			Key    string
 			Year   json.Number `json:"first_publish_year"`
 		}
+		Results []struct {
+			TrackName, ArtistName, ReleaseDate string
+			TrackID                            json.Number
+		}
 	}
 	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&reply); err != nil {
 		return nil, err
 	}
 	var entries []CatalogEntry
-	for _, doc := range reply.Docs {
-		if doc.Title != "" && len(doc.Title) < 500 && len(doc.Key) < 80 {
-			entries = append(entries, CatalogEntry{Title: doc.Title, Author: strings.Join(doc.Author, "、"), Origin: "Open Library", Edition: strings.TrimSpace(string(doc.Year) + " " + doc.Key)})
+	add := func(title, author, edition string) {
+		if strings.TrimSpace(title) != "" && len(title)+len(author)+len(edition) <= 2000 && len(entries) < 15 {
+			entries = append(entries, CatalogEntry{Title: title, Author: author, Origin: site, Edition: strings.TrimSpace(edition)})
 		}
+	}
+	switch {
+	case site == "Open Library" && reply.Docs != nil:
+		for _, doc := range reply.Docs {
+			add(doc.Title, strings.Join(doc.Author, "、"), string(doc.Year)+" "+doc.Key)
+		}
+	case site == "Apple Books" && reply.Results != nil:
+		for _, doc := range reply.Results {
+			date, _, _ := strings.Cut(doc.ReleaseDate, "T")
+			add(doc.TrackName, doc.ArtistName, date+" "+string(doc.TrackID))
+		}
+	default:
+		return nil, errors.New("书目格式异常")
 	}
 	return entries, nil
 }
@@ -203,7 +245,7 @@ func (a *App) SaveBookmark(book string, e CatalogEntry) (string, error) {
 	if e.Title == "" || len(e.Title)+len(e.Edition)+len(e.Author) > 2000 {
 		return "", errors.New("请填写有效的书名、作者和版本")
 	}
-	if e.Origin != "Open Library" {
+	if e.Origin != "Open Library" && e.Origin != "Apple Books" {
 		e.Origin = "本地书单"
 	}
 	id := newID()
@@ -249,6 +291,9 @@ func (a *App) GetCatalogEntry(book, id string) (CatalogEntry, error) {
 }
 
 func (g SourceGrant) valid() bool {
+	if g.SendChapter && strings.TrimSpace(g.Destination) == "" {
+		return false
+	}
 	if strings.TrimSpace(g.Holder) == "" || strings.TrimSpace(g.Basis) == "" || len(g.Holder)+len(g.Basis)+len(g.Destination) > 4096 {
 		return false
 	}

@@ -154,6 +154,9 @@ func (a *App) writeFile(name, ext string, data []byte) (bool, error) {
 	if e != nil || path == "" {
 		return false, e
 	}
+	return writeNewFile(path, ext, data)
+}
+func writeNewFile(path, ext string, data []byte) (bool, error) {
 	if !strings.HasSuffix(strings.ToLower(path), ext) {
 		path += ext
 	}

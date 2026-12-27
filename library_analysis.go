@@ -109,6 +109,7 @@ type libraryJobs struct {
 	sync.Mutex
 	wg         sync.WaitGroup
 	run        AnalysisRun
+	preview    ModelAnalysisPreview
 	cancel     context.CancelFunc
 	stopVector context.CancelFunc
 	stopped    bool
@@ -121,6 +122,9 @@ func (a *App) clearAnalysis(source string) {
 	if j.stopVector != nil {
 		j.stopVector()
 		j.stopVector = nil
+	}
+	if source == "" || j.preview.run.source == source {
+		j.preview = ModelAnalysisPreview{}
 	}
 	if source != "" && j.run.source != source {
 		return

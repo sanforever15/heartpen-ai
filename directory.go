@@ -137,6 +137,9 @@ func (a *App) rangeText(book, first, last string, md bool) (string, error) {
 	var out strings.Builder
 	for _, id := range ids {
 		c, e := chapterRow(tx, id)
+		if e == sql.ErrNoRows {
+			return "", errors.New("导出范围内有章节缺少正文，请核对原库或备份")
+		}
 		if e != nil {
 			return "", e
 		}

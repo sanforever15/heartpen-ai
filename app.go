@@ -260,6 +260,9 @@ func (a *App) metadata(id string) (p Project, e error) {
 		return p, e
 	}
 	e = db.QueryRow("SELECT *, (SELECT coalesce(sum(words),0) FROM drafts) FROM project_meta WHERE id=?", id).Scan(&p.ID, &p.Title, &p.Mode, &p.Genre, &p.Summary, &p.Target, &p.Status, &p.LastID, &p.Edited, &p.Words)
+	if e == nil {
+		e = checkChapters(db)
+	}
 	return
 }
 func (a *App) ListProjects() ([]Project, error) {
@@ -278,7 +281,10 @@ func (a *App) ListProjects() ([]Project, error) {
 		}
 		p, e := a.metadata(id)
 		if e != nil {
-			p = Project{ID: id, Title: "无法读取作品 " + id, Summary: e.Error(), Status: "异常"}
+			if p.Title == "" {
+				p.Title = "无法读取作品 " + id
+			}
+			p.ID, p.Summary, p.Status = id, e.Error(), "异常"
 		}
 		list = append(list, p)
 	}

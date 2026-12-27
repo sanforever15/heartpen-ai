@@ -125,6 +125,60 @@ func TestStoryDraftEvidence(t *testing.T) {
 	}
 }
 
+func TestMergeDisclosure(t *testing.T) {
+	a, p, c := storyFixture(t, 4)
+	src, e := a.SaveCharacter(p, StoryEntry{Name: "渡客", From: c[0], Read: c[0]})
+	must(t, e)
+	dst, e := a.SaveCharacter(p, StoryEntry{Name: "萧陌", From: c[0], Read: c[0]})
+	must(t, e)
+	m, e := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+	must(t, e)
+	must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "渡客", "行者", m.Token))
+	changed, e := a.GetCharacter(p, c[1], "作者", dst.ID)
+	must(t, e)
+	changed.Read = c[3]
+	_, e = a.SaveCharacter(p, changed)
+	must(t, e)
+	for i := range c {
+		got, e := a.prompt(AIRequest{ProjectID: p, ChapterID: c[i], Version: 0, Observer: "读者", Task: "构思", Text: "下一场怎么写", Limit: 1024}, Provider{})
+		must(t, e)
+		if strings.Contains(got, "萧陌") != (i == 0 || i == 3) {
+			t.Errorf("第%d章请求=%s", i+1, got)
+		}
+	}
+	u, e := a.PreviewUndoMerge(p, dst.ID)
+	must(t, e)
+	must(t, a.UndoMerge(p, dst.ID, u.Token))
+	after, e := a.GetCharacter(p, c[2], "作者", dst.ID)
+	must(t, e)
+	if after.Alias != "" || after.Detail != "" || after.Read != c[3] {
+		t.Fatal("撤销合并后应保留新的披露时间，并移除合并别名", after)
+	}
+}
+
+func TestMergeHiddenAlias(t *testing.T) {
+	a, p, c := storyFixture(t, 3)
+	observer, e := a.SaveCharacter(p, StoryEntry{Name: "船夫", From: c[0]})
+	must(t, e)
+	src, e := a.SaveCharacter(p, StoryEntry{Name: "夜行者", From: c[0], Read: c[2], Known: map[string]string{observer.ID: c[2]}})
+	must(t, e)
+	dst, e := a.SaveCharacter(p, StoryEntry{Name: "渡客", From: c[0], Read: c[0], Known: map[string]string{observer.ID: c[0]}})
+	must(t, e)
+	m, e := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+	must(t, e)
+	must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "夜行者", "密令", m.Token))
+	for _, who := range []string{"作者", "读者", observer.ID} {
+		for i, id := range c {
+			prompt, e := a.prompt(AIRequest{ProjectID: p, ChapterID: id, Observer: who, Task: "构思", Text: "下一场", Limit: 1024}, Provider{})
+			must(t, e)
+			want := i == 2 || who == "作者" && i == 1
+			if strings.Contains(prompt, "密令") != want || who != "作者" && i < 2 && strings.Contains(prompt, "夜行者") {
+				t.Errorf("%s 第 %d 章错误披露 %s", who, i+1, prompt)
+			}
+		}
+	}
+}
+
 func TestMergeRequiresConfirmation(t *testing.T) {
 	a, p, c := storyFixture(t, 1)
 	from, err := a.SaveCharacter(p, StoryEntry{Name: "砚", From: c[0]})

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 	"unicode"
 )
@@ -117,12 +118,42 @@ func (a *App) SaveSection(id string, s Section) (Section, error) {
 	}
 	return s, tx.Commit()
 }
+
+// 先核对完整目录，避免内连接静默丢掉没有草稿的首章或尾章。
+func checkChapters(db rowReader) error {
+	var missing string
+	var valid bool
+	err := db.QueryRow(`SELECT coalesce((SELECT title FROM sections s LEFT JOIN drafts d ON d.chapter_id=s.id
+ WHERE d.chapter_id IS NULL ORDER BY s.sort_key LIMIT 1),''),
+ count(*)>0 AND count(*)=count(DISTINCT sort_key) AND min(sort_key)=1 AND max(sort_key)=count(*)
+ AND count(*)=(SELECT count(*) FROM drafts) AND EXISTS(SELECT 1 FROM sections WHERE id=(SELECT last_id FROM project_meta))
+ FROM sections`).Scan(&missing, &valid)
+	if err != nil {
+		return err
+	}
+	if missing != "" {
+		return fmt.Errorf("《%s》缺少正文，请保留原库并从备份恢复", missing)
+	}
+	if !valid {
+		return errors.New("作品目录、草稿或上次打开位置不完整，请核对备份")
+	}
+	return nil
+}
+
 func (a *App) ListSections(id string) ([]Section, error) {
 	db, e := a.project(id)
 	if e != nil {
 		return nil, e
 	}
-	rows, e := db.Query("SELECT id,title,volume,outline,words FROM sections JOIN drafts ON id=chapter_id ORDER BY sort_key")
+	tx, e := db.Begin()
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback()
+	if e = checkChapters(tx); e != nil {
+		return nil, e
+	}
+	rows, e := tx.Query("SELECT id,title,volume,outline,words FROM sections JOIN drafts ON id=chapter_id ORDER BY sort_key")
 	if e != nil {
 		return nil, e
 	}

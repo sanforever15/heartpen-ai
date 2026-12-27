@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -97,7 +98,55 @@ func (r *Reader) PickFolder() (bool, error) {
 func (a *App) ExportReadable(id string) (bool, error) {
 	reader := &App{ctx: a.ctx, root: a.root, books: make(map[string]*sql.DB), readOnly: true}
 	defer reader.close()
-	return reader.ExportProject(id, "", false)
+	text, err := reader.rescueText(id)
+	if err != nil {
+		return false, err
+	}
+	return a.writeFile("心笔抢救副本", ".txt", []byte(text))
+}
+
+func (a *App) rescueText(id string) (string, error) {
+	db, err := a.project(id)
+	if err != nil {
+		return "", err
+	}
+	rows, err := db.Query(`SELECT title,blocks_json FROM sections LEFT JOIN drafts ON id=chapter_id ORDER BY sort_key`)
+	if err != nil {
+		return "", err
+	}
+	defer rows.Close()
+	var text strings.Builder
+	text.WriteString("【抢救副本】正文可能不完整，请对照备份核实。\n\n")
+	readable := false
+	for rows.Next() {
+		var title string
+		var raw []byte
+		if err = rows.Scan(&title, &raw); err != nil {
+			return "", err
+		}
+		text.WriteString(title + "\n")
+		var blocks []Block
+		if raw == nil {
+			text.WriteString("【缺少正文】\n\n")
+			continue
+		}
+		if json.Unmarshal(raw, &blocks) != nil || len(blocks) == 0 {
+			text.WriteString("【正文无法解析】\n\n")
+			continue
+		}
+		for _, b := range blocks {
+			text.WriteString(b.Text + "\n")
+		}
+		text.WriteByte('\n')
+		readable = true
+	}
+	if err = rows.Err(); err != nil {
+		return "", err
+	}
+	if !readable {
+		return "", errors.New("没有可读取的正文，请保留原库并核对备份")
+	}
+	return text.String(), nil
 }
 
 func (r *Reader) ListProjects() ([]Project, error)         { return r.app.ListProjects() }

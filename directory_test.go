@@ -7,6 +7,51 @@ import (
 	"time"
 )
 
+func TestMissingChapterDraft(t *testing.T) {
+	for i := range 3 {
+		a, p, c := storyFixture(t, 3)
+		_, e := a.SaveDraft(p, c[(i+1)%3], 0, []Block{{"keep", "保留正文"}}, newID())
+		must(t, e)
+		db, e := a.project(p)
+		must(t, e)
+		_, e = db.Exec("DELETE FROM drafts WHERE chapter_id=?", c[i])
+		must(t, e)
+		reader, e := openApp(a.root)
+		must(t, e)
+		t.Cleanup(reader.close)
+		text, e := reader.rescueText(p)
+		must(t, e)
+		if !strings.Contains(text, "保留正文") || strings.Count(text, "【缺少正文】") != 1 || !strings.Contains(text, "不完整") {
+			t.Fatal(text)
+		}
+		for _, app := range []*App{a, reader} {
+			books, e := app.ListProjects()
+			must(t, e)
+			if books[0].Status != "异常" {
+				t.Errorf("第%d章缺稿未标记", i+1)
+			}
+			if _, e = app.ListSections(p); e == nil {
+				t.Error("目录静默跳过缺稿")
+			}
+			if _, e = app.ExportProject(p, "", false); e == nil || !strings.Contains(e.Error(), "缺少正文") {
+				t.Fatal("全书导出必须明确指出缺稿", e)
+			}
+			if _, e = app.rangeText(p, c[0], c[2], false); e == nil {
+				t.Error("缺稿仍可导出全书")
+			}
+			intact := c[(i+1)%3]
+			_, e = app.rangeText(p, intact, intact, false)
+			must(t, e)
+		}
+		if _, e := a.archive(p); e == nil {
+			t.Fatal("缺稿仍能生成普通备份")
+		}
+		if _, _, e := a.extendedArchive(p); e == nil {
+			t.Fatal("缺稿仍能生成扩展备份")
+		}
+	}
+}
+
 func TestStorageFailure(t *testing.T) {
 	a, e := openApp(t.TempDir())
 	must(t, e)

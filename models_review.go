@@ -62,32 +62,84 @@ func candidateBlocks(r AIRun, c Chapter, selected []int) ([]Block, error) {
 		}
 		return append(b[:idx:idx], append(next, b[idx:]...)...), nil
 	}
-	if len(lines) == j-i+1 {
-		for n := range keep {
-			text := lines[n]
-			if n == 0 {
-				text = b[i].Text[:from] + text
-			}
-			if n == j-i {
-				text += b[j].Text[to:]
-			}
-			b[i+n].Text = text
-		}
-		return b, nil
-	}
-	if len(keep) != len(lines) {
+	if len(lines) != j-i+1 && len(keep) != len(lines) {
 		return nil, errors.New("候选与原文段数不同，请整组选取")
 	}
-	for n, line := range lines {
-		id := newID()
-		if n <= j-i {
-			id = b[i+n].ID
+	lines[0] = b[i].Text[:from] + lines[0]
+	lines[len(lines)-1] += b[j].Text[to:]
+	if len(keep) == len(lines) {
+		next = matchEditedBlocks(b[i:j+1], lines)
+	} else {
+		// 未采纳的段落不能参与相邻改稿的标识匹配。
+		for n := 0; n < len(lines); {
+			if !keep[n] {
+				next = append(next, b[i+n])
+				n++
+				continue
+			}
+			start := n
+			for keep[n] {
+				n++
+			}
+			next = append(next, matchEditedBlocks(b[i+start:i+n], lines[start:n])...)
 		}
-		next = append(next, Block{ID: id, Text: line})
 	}
-	next[0].Text = b[i].Text[:from] + next[0].Text
-	next[len(next)-1].Text += b[j].Text[to:]
 	return append(b[:i:i], append(next, b[j+1:]...)...), nil
+}
+
+// 与编辑器 editBlocks 一致，先保留首尾与唯一原段，只有一对一的空隙能沿用旧标识。
+func matchEditedBlocks(old []Block, lines []string) []Block {
+	out := make([]Block, len(lines))
+	left, last, end := 0, len(old), len(lines)
+	for left < min(last, end) && old[left].Text == lines[left] {
+		out[left] = old[left]
+		left++
+	}
+	for last > left && end > left && old[last-1].Text == lines[end-1] {
+		last--
+		end--
+		out[end] = old[last]
+	}
+	positions := map[string]int{}
+	for i := left; i < last; i++ {
+		text := old[i].Text
+		if _, ok := positions[text]; ok {
+			positions[text] = -1
+		} else {
+			positions[text] = i
+		}
+	}
+	counts := map[string]int{}
+	for _, text := range lines[left:end] {
+		counts[text]++
+	}
+	prev, anchor := left-1, left-1
+	for i := left; i <= end; i++ {
+		j := last
+		if i < end {
+			text := lines[i]
+			pos, ok := positions[text]
+			if !ok || pos < 0 || counts[text] != 1 {
+				out[i].Text = text
+				continue
+			}
+			j = pos
+			out[i] = old[j]
+		}
+		if i == prev+2 && j == anchor+2 {
+			b := old[anchor+1]
+			if positions[b.Text] < 0 || counts[b.Text] != 1 {
+				out[i-1].ID = b.ID
+			}
+		}
+		prev, anchor = i, j
+	}
+	for i := left; i < end; i++ {
+		if out[i].ID == "" {
+			out[i].ID = newID()
+		}
+	}
+	return out
 }
 
 type UndoPart struct {
@@ -145,6 +197,14 @@ func inverseEdit(before, applied, current []Block) UndoImpact {
 		// 合段后可能只少了若干原段，使用左侧未变段落作锚点。
 		if start == n && start > 0 {
 			start--
+		}
+		if start == 0 && n == 0 && len(applied) > 0 {
+			if pos[applied[0].ID] != 0 {
+				out.Conflict = "合段起点已变化，无法定位原段。"
+				return out
+			}
+			m++
+			n++
 		}
 		if start == n {
 			out.Conflict = "缺少恢复原段所需的定位信息。"

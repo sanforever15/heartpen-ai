@@ -161,7 +161,26 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 		}
 	}
 	e.Stale = false
-	raw, err := json.Marshal(e)
+	record := *e
+	if e.Kind == "人物" {
+		// 在合并生效章修改人物时，合并字段单独保存，撤销后仍保留新的披露设置。
+		result, err := tx.Exec(`UPDATE story_merges SET body=json_set(body,'$.alias',?,'$.detail',?) WHERE dst=? AND chapter=?`, e.Alias, e.Detail, e.ID, e.From)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return err
+		}
+		if n > 0 {
+			err = tx.QueryRow(`SELECT json_extract(body,'$.alias'),json_extract(body,'$.detail') FROM story_entries e JOIN sections s ON s.id=e.chapter
+ WHERE e.id=? AND s.sort_key<=(SELECT sort_key FROM sections WHERE id=?) ORDER BY s.sort_key DESC LIMIT 1`, e.ID, e.From).Scan(&record.Alias, &record.Detail)
+			if err != nil {
+				return err
+			}
+		}
+	}
+	raw, err := json.Marshal(record)
 	if err != nil {
 		return err
 	}

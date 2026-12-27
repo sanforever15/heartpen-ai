@@ -53,6 +53,9 @@ func (a *App) archive(id string) ([]byte, error) {
 		return nil, e
 	}
 	defer tx.Rollback()
+	if e = checkChapters(tx); e != nil {
+		return nil, e
+	}
 	data := Archive{2, p, map[string][][]any{}}
 	for _, name := range archiveTables {
 		e = walkArchiveRows(tx, "SELECT * FROM "+name, func(values []any) error {
@@ -146,12 +149,8 @@ func (a *App) restore(data []byte) (Project, error) {
 				return e
 			}
 		}
-		var valid bool
-		if e := tx.QueryRow("SELECT (SELECT count(*) FROM sections)=(SELECT count(*) FROM drafts)").Scan(&valid); e != nil {
+		if e := checkChapters(tx); e != nil {
 			return e
-		}
-		if !valid {
-			return errors.New("章节不完整")
 		}
 		for _, table := range []string{"drafts", "revisions"} {
 			rows, e := tx.Query("SELECT blocks_json FROM " + table)
@@ -236,6 +235,9 @@ func (a *App) extendedArchive(id string) ([]byte, string, error) {
 		return nil, "", e
 	}
 	defer tx.Rollback()
+	if e = checkChapters(tx); e != nil {
+		return nil, "", e
+	}
 	var p Project
 	if e = tx.QueryRow("SELECT * FROM project_meta WHERE id=?", id).Scan(&p.ID, &p.Title, &p.Mode, &p.Genre, &p.Summary, &p.Target, &p.Status, &p.LastID, &p.Edited); e != nil {
 		return nil, "", e

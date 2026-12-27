@@ -150,33 +150,7 @@ func storySnapshot(db storyReader, chapter, observer string) ([]StoryEntry, erro
 	if observer != "作者" && observer != "读者" && latest[observer].Kind != "人物" {
 		return nil, errors.New("观察者在本章尚未登场")
 	}
-	merged, err := db.Query("SELECT src,dst,chapter,body FROM story_merges")
-	if err != nil {
-		return nil, err
-	}
-	defer merged.Close()
-	redirects := map[string]string{}
-	for merged.Next() {
-		var src, dst, from, raw string
-		if err = merged.Scan(&src, &dst, &from, &raw); err != nil {
-			return nil, err
-		}
-		if order[from] > pos {
-			continue
-		}
-		redirects[src] = dst
-		delete(latest, src)
-		if order[latest[dst].From] <= order[from] {
-			var e StoryEntry
-			if err = json.Unmarshal([]byte(raw), &e); err != nil {
-				return nil, err
-			}
-			latest[dst] = e
-		}
-	}
-	if err = merged.Err(); err != nil {
-		return nil, err
-	}
+	// 两份档案均可见时才展示合并别名并重定向关联。
 	visible := map[string]bool{}
 	for id, e := range latest {
 		if e.To != "" && pos > order[e.To] {
@@ -195,6 +169,35 @@ func storySnapshot(db storyReader, chapter, observer string) ([]StoryEntry, erro
 			}
 		}
 		visible[id] = true
+	}
+	merged, err := db.Query("SELECT src,dst,chapter,body FROM story_merges")
+	if err != nil {
+		return nil, err
+	}
+	defer merged.Close()
+	redirects := map[string]string{}
+	for merged.Next() {
+		var src, dst, from, raw string
+		if err = merged.Scan(&src, &dst, &from, &raw); err != nil {
+			return nil, err
+		}
+		if order[from] > pos || !visible[dst] || !visible[src] {
+			continue
+		}
+		redirects[src] = dst
+		delete(visible, src)
+		if target := latest[dst]; order[target.From] <= order[from] {
+			// 合并只覆盖别名和描述，披露时间、知情人、证据状态始终取实时档案。
+			var mergedFields StoryEntry
+			if err = json.Unmarshal([]byte(raw), &mergedFields); err != nil {
+				return nil, err
+			}
+			target.From, target.Alias, target.Detail = from, mergedFields.Alias, mergedFields.Detail
+			latest[dst] = target
+		}
+	}
+	if err = merged.Err(); err != nil {
+		return nil, err
 	}
 	resolve := func(id string) string {
 		if dst := redirects[id]; dst != "" {

@@ -6,6 +6,48 @@ import (
 	"testing"
 )
 
+func TestAIChangeRestore(t *testing.T) {
+	a, p, c := storyFixture(t, 1)
+	old, e := a.CreateRevision(p, c[0], 0, []Block{{"a", "甲"}, {"b", "乙"}, {"c", "丙"}}, newID())
+	must(t, e)
+	db, e := a.project(p)
+	must(t, e)
+	r := AIRun{ID: newID(), Status: "completed", Text: "序\n甲\n乙改\n丙", Request: AIRequest{ProjectID: p, ChapterID: old.ID, Observer: "作者", Task: "改写", Version: old.Version, Selection: &AISelection{First: "a", Last: "c", To: 1, Text: "甲\n乙\n丙"}}}
+	raw, e := json.Marshal(r)
+	must(t, e)
+	_, e = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, old.ID, string(raw))
+	must(t, e)
+	now, e := a.ApplyChange(p, r.ID, old.Version, []int{0, 1, 2, 3}, newID())
+	must(t, e)
+	got, e := a.RestoreRevision(p, c[0], now.Version, old.RevisionID, []int{1}, newID())
+	must(t, e)
+	if got.Blocks[0].Text != "序" || !slices.Equal(got.Blocks[1:], old.Blocks) {
+		t.Fatal(got.Blocks)
+	}
+}
+
+func TestAIChangeIdentity(t *testing.T) {
+	orig := []Block{{"a", "甲"}, {"b", "乙"}, {"c", "丙"}}
+	for text, want := range map[string][]string{"乙\n甲\n丙": {"b", "a", "c"}, "新一\n新二\n丙": {"", "", "c"}, "乙\n丙": {"b", "c"}, "序\n甲\n甲\n乙改\n丙": {"", "", "", "", "c"}} {
+		r := AIRun{Status: "completed", Text: text, Request: AIRequest{Task: "润色", Selection: &AISelection{First: "a", Last: "c", To: 1, Text: "甲\n乙\n丙"}}}
+		var indices []int
+		for i := range want {
+			indices = append(indices, i)
+		}
+		got, e := candidateBlocks(r, Chapter{Blocks: slices.Clone(orig)}, indices)
+		must(t, e)
+		for i, id := range want {
+			if id != "" && got[i].ID != id || id == "" && slices.Contains([]string{"a", "b", "c"}, got[i].ID) {
+				t.Errorf("%s 段落错位 %v", text, got)
+			}
+		}
+		back := inverseEdit(orig, got, got)
+		if back.Conflict != "" || !slices.Equal(back.blocks, orig) {
+			t.Errorf("无法撤销 %s %v", text, back)
+		}
+	}
+}
+
 func TestRejectCandidate(t *testing.T) {
 	a, p, ids := storyFixture(t, 1)
 	db, e := a.runDB(p)

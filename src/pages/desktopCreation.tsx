@@ -47,7 +47,8 @@ function Shelf(){
           {p.target>0&&<div className="progress"><i style={{width:Math.min(p.words*100/p.target,100)+'%'}}/></div>}
           <p className="muted sm">{p.words.toLocaleString()} {p.target>0&&' / '+p.target.toLocaleString()} 字</p>
           {p.status==='异常'?<div className="row gap-sm wrap">
-            <button className="btn sm" onClick={()=>run(async()=>{if(await api.ExportReadable(p.id))showToast('可读正文已导出')})}>尝试只读导出</button>
+            <p className="sm">抢救副本可能不完整，缺少正文的章节会单独标记。</p>
+            <button className="btn sm" onClick={()=>run(async()=>{if(await api.ExportReadable(p.id))showToast('已导出抢救副本，请核对缺章标记')})}>只读导出抢救副本</button>
             <button className="btn sm" onClick={()=>{setReport('');back(true)}}>从备份恢复</button>
             <button className="btn sm" onClick={()=>run(refresh)}>重试</button>
           </div>:<div className="row gap-sm wrap">

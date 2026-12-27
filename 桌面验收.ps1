@@ -6,6 +6,7 @@ $source = Join-Path $work '安装包'
 $test = Join-Path $PSScriptRoot '窗口测试.exe'
 $package = if ($Thumbprint) { '心笔AI-Windows-已签名.zip' } else { '心笔AI-Windows.zip' }
 $oldPath,$oldData,$oldReader = $env:Path,$env:LOCALAPPDATA,$env:HEARTPEN_TEST_READER
+$oldAppData = $env:APPDATA
 try {
     Expand-Archive -LiteralPath (Join-Path $PSScriptRoot $package) -DestinationPath $source
     $env:LOCALAPPDATA = $work
@@ -23,6 +24,32 @@ try {
     } else { Write-Warning '验收未签名的内部测试包。' }
     & $install
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $current) { throw '首次安装校验失败' }
+    $env:APPDATA = $work
+    # 隐藏窗口没有 MainWindowHandle。只关闭本次启动的进程所拥有的窗口。
+    if (!('HeartPenWindow' -as [type])) {
+        Add-Type -Name HeartPenWindow -Namespace '' -MemberDefinition @'
+[DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindow(string cls, string title);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+[DllImport("user32.dll")] public static extern bool PostMessage(IntPtr hwnd, uint msg, IntPtr w, IntPtr l);
+'@
+    }
+    $app = Start-Process -FilePath $exe -WorkingDirectory $work -WindowStyle Hidden -PassThru
+    try {
+        $deadline = (Get-Date).AddSeconds(30)
+        do {
+            Start-Sleep -Milliseconds 200
+            $window = [HeartPenWindow]::FindWindow('wailsWindow','心笔AI')
+            [uint32]$owner = 0
+            [void][HeartPenWindow]::GetWindowThreadProcessId($window,[ref]$owner)
+            if ($app.HasExited -or (Get-Date) -gt $deadline) { throw '已安装程序未能打开主窗口' }
+        } until ($owner -eq $app.Id -and (Test-Path -LiteralPath "$work\心笔AI\应用.db") -and (Test-Path -LiteralPath "$work\心笔AI.exe\EBWebView\Default"))
+        if (![HeartPenWindow]::PostMessage($window,16,0,0) -or !$app.WaitForExit(15000) -or $app.ExitCode -ne 0) { throw '已安装程序未能正常退出' }
+        Write-Output '已安装的主程序已启动，在临时目录建库并正常退出。'
+    } finally {
+        if (!$app.HasExited) { $app.Kill(); $app.WaitForExit() }
+        $app.Dispose()
+        Start-Sleep -Seconds 1
+    }
     if ($PreviousPackage) {
         $old = Join-Path $work '旧包'
         Expand-Archive -LiteralPath $PreviousPackage -DestinationPath $old
@@ -44,6 +71,7 @@ try {
     }
     Write-Output "安装、升级、回滚和两个窗口已通过。程序 SHA256 为 $current。"
 } finally {
+    $env:APPDATA = $oldAppData
     $env:Path,$env:LOCALAPPDATA,$env:HEARTPEN_TEST_READER = $oldPath,$oldData,$oldReader
     if (Test-Path -LiteralPath $work) { Remove-Item -LiteralPath $work -Recurse -Force }
 }

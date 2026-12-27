@@ -1,0 +1,46 @@
+name: Windows 桌面验收
+
+on:
+  push:
+    branches: [dev]
+
+permissions:
+  contents: read
+
+jobs:
+  windows:
+    name: 独立构建与安装验证
+    runs-on: windows-2025
+    timeout-minutes: 20
+    env:
+      PYTHONUTF8: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: false
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 安装锁定依赖
+        run: |
+          npm install --global pnpm@11.25.0
+          if ($LASTEXITCODE) { throw '安装 pnpm 失败' }
+          pnpm install --frozen-lockfile
+      - name: 保存与分句测试
+        run: |
+          node 保存测试.mjs
+          if ($LASTEXITCODE) { throw '保存测试失败' }
+          python python/test_worker.py
+      - name: 后端测试
+        run: go test -count=1 ./...
+      - name: 构建内部验收包
+        run: .\构建.ps1 -Acceptance
+      - name: 安装并验证主程序和两个工作窗口
+        shell: powershell
+        run: |
+          Expand-Archive -LiteralPath build/心笔AI-内部验收.zip -DestinationPath build/验收
+          .\build\验收\桌面验收.ps1

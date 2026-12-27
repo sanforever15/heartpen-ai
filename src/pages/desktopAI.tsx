@@ -167,7 +167,15 @@ function Chat({ compact = false }) {
       <h4>接收方</h4><p style={pre}>{preview.destination}</p>
       <p className="sm mt">本轮携带 {preview.turns} 轮历史对话。历史内容仅作参考。</p>
       {preview.clipped && <p className="callout warn">已按上下文窗口精简章末、设定或对话，请核对下方实际内容。</p>}
-      <p className="sm mt">预计输入 {preview.input} tokens，输出上限 {preview.request.limit} tokens</p>
+      <p className="sm mt">保守预留输入 {preview.input} 词元，输出上限 {preview.request.limit} 词元</p>
+      {preview.destination==='http://127.0.0.1:18521/v1 · heartpen-qwen'&&<div className="row gap">
+        <button className="btn sm" disabled={busy} onClick={async()=>{
+          setBusy(true)
+          try { const count=await api.CountLocalInput(preview.id,preview.token);setPreview({...preview,count}) }
+          catch(e){fail(e)} finally{setBusy(false)}
+        }}>将本次预览交给本机千问分词</button>
+        {preview.count>0&&<span role="status">实测输入 {preview.count} 词元</span>}
+      </div>}
       {codex && <p className="callout warn mt">Codex CLI 将通过心笔AI向 OpenAI 发送一次预览内容，不开放工具调用。费用以回执为准，硬预算下禁止发送。</p>}
       <div className="callout warn mt-sm">预计预留 {money(preview.cost, preview.currency)}。发送后可能计费。</div>
       <h4 className="mt">完整发送内容</h4><div className="card mt-sm sm" style={pre}>{preview.prompt}</div>

@@ -7,7 +7,7 @@ import (
 	"time"
 )
 
-// 只使用临时库和合成的两句小说。运行一次最多发起一轮生成。
+// 只使用临时库和合成小说。云端最多发起一轮，本地额外验证追问及能力检测。
 func TestWritingProvider(t *testing.T) {
 	channel := os.Getenv("HEARTPEN_TEST_PROVIDER")
 	if channel == "" {
@@ -50,6 +50,12 @@ func TestWritingProvider(t *testing.T) {
 	if !strings.Contains(preview.Prompt, start.Text) {
 		t.Fatal("预览缺少章末")
 	}
+	var measured int
+	if channel == "local" && p.Model == "heartpen-qwen" {
+		measured, e = a.CountLocalInput(preview.ID, preview.Token)
+		must(t, e)
+		t.Logf("本地分词 %d，保守预留 %d", measured, preview.Input)
+	}
 	id, e := a.StartRun(preview.ID, preview.Token, newID())
 	must(t, e)
 	deadline := time.Now().Add(90 * time.Second)
@@ -70,6 +76,29 @@ func TestWritingProvider(t *testing.T) {
 	}
 	current, e := a.ReadChapter(book.ID, c.ID)
 	must(t, e)
+	if measured > 0 {
+		q := preview.Request
+		q.Task, q.Text, q.History = "构思", "上文的悬念是什么？请用一句话回答。", true
+		follow, e := a.PreviewContext(q)
+		must(t, e)
+		if follow.Turns != 1 || !strings.Contains(follow.Prompt, preview.Request.Text) {
+			t.Fatal("真实追问缺少上文")
+		}
+		fid, e := a.StartRun(follow.ID, follow.Token, newID())
+		must(t, e)
+		for {
+			next, e := a.GetRun(book.ID, fid)
+			must(t, e)
+			if next.Status == "completed" && strings.TrimSpace(next.Text) != "" {
+				t.Log("同会话追问已完成")
+				break
+			}
+			if next.Status != "running" || time.Now().After(deadline) {
+				t.Fatal("追问失败", next.Error)
+			}
+			time.Sleep(100 * time.Millisecond)
+		}
+	}
 	if current.Version != c.Version {
 		t.Fatal("候选稿自动写入")
 	}
@@ -85,12 +114,28 @@ func TestWritingProvider(t *testing.T) {
 	}
 	account, e := a.QueryUsage()
 	must(t, e)
-	if len(account.Rows) != 1 {
+	want := 1
+	if measured > 0 {
+		want++
+	}
+	if len(account.Rows) != want {
 		t.Fatal("用量记录不唯一")
 	}
-	row := account.Rows[0]
+	row := account.Rows[want-1]
+	if measured > 0 && row.Input != measured {
+		t.Errorf("实测分词 %d 与回执 %d 不同", measured, row.Input)
+	}
 	t.Logf("回执 %s，输入 %d，输出 %d", row.Status, row.Input, row.Output)
 	if channel == "local" && (row.Status != "已回执" || row.Input == 0 || row.Output == 0 || row.Cost == nil || *row.Cost != 0) {
 		t.Fatal("本地通道没有正确记录真实用量或零费用")
+	}
+	if measured > 0 {
+		must(t, a.TestProvider(p.ID))
+		p, e = a.provider(p.ID)
+		must(t, e)
+		if !p.Tested || !p.UsageVerified || p.TestTime == "" {
+			t.Fatal("未记录本地生成及计量能力")
+		}
+		t.Logf("本机连接测试 %d 毫秒", p.TestMillis)
 	}
 }

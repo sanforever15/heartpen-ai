@@ -59,7 +59,7 @@ function Shelf(){
     {edit&&<NewBook initial={edit.id?edit:undefined} onClose={()=>setEdit(null)}/>}
     {purge&&<Modal title="永久删除作品" onClose={()=>ask(null)} footer={<button className="btn danger" disabled={name!==purge.title} onClick={()=>run(async()=>{ask(null);await api.PurgeProject(purge.id,name,purge.token);await refresh()})}>确认永久删除</button>}>
       <p className="callout warn">涉及 {purge.chapters} 章、{purge.revisions} 个修订。确认仅在两分钟内有效。</p>
-      此操作会永久删除本机正文、版本和对话，无法撤销。请输入书名《{purge.title}》确认。<input aria-label="确认书名" className="input mt" value={name} onChange={e=>type(e.target.value)}/>
+      将删除作品库中的正文、版本和对话，无法撤销。独立备份、升级快照和已导出文件仍会保留。请输入书名《{purge.title}》确认。<input aria-label="确认书名" className="input mt" value={name} onChange={e=>type(e.target.value)}/>
     </Modal>}
     {importing&&<Import onClose={()=>choose(false)}/>}
     {backup&&<Modal title="备份与恢复" onClose={()=>back(false)} footer={<button className="btn primary" onClick={()=>run(async()=>{const p=await api.RestoreBackup();if(p.id){back(false);await openBook(p.id)}})}>从备份恢复为新作品</button>}>

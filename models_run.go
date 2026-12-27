@@ -127,8 +127,8 @@ func (a *App) compose(q AIRequest, p Provider, info *AIPreview) (string, error) 
 	if q.Task == "续写" && q.Selection == nil && len(c.Blocks) > 0 {
 		data["章末"] = c.Blocks[len(c.Blocks)-1].Text
 	}
-	contextFor := a.storyContext
-	if q.Task == "前情摘要" || q.Task == "一致性检查" {
+	memory := q.Task == "前情摘要" || q.Task == "一致性检查"
+	if memory {
 		if q.Selection != nil || len(q.Refs) > 0 {
 			return "", errors.New("SCOPE_DENIED 智能记忆任务不接受选区或素材卡")
 		}
@@ -137,9 +137,8 @@ func (a *App) compose(q AIRequest, p Provider, info *AIPreview) (string, error) 
 			fmt.Fprintf(&body, "第%d段 %s\n", i+1, b.Text)
 		}
 		data["本章全文"] = body.String()
-		contextFor = a.priorStoryContext
 	}
-	story, e := contextFor(q.ProjectID, q.ChapterID, q.Observer)
+	story, entries, e := a.contextSnapshot(q.ProjectID, q.ChapterID, q.Observer, !memory)
 	if e != nil {
 		return "", e
 	}
@@ -154,7 +153,7 @@ func (a *App) compose(q AIRequest, p Provider, info *AIPreview) (string, error) 
 		}
 		data["参考资料"] = refs
 	}
-	return a.fitContext(q, p, info, data, story)
+	return a.fitContext(q, p, info, data, story, entries)
 }
 func (a *App) PreviewContext(q AIRequest) (AIPreview, error) {
 	a.models.Lock()

@@ -17,19 +17,22 @@ import (
 )
 
 type Provider struct {
-	ID       string   `json:"id"`
-	Name     string   `json:"name"`
-	Channel  string   `json:"channel"`
-	URL      string   `json:"url"`
-	Model    string   `json:"model"`
-	Currency string   `json:"currency"`
-	Input    *float64 `json:"input"`
-	Output   *float64 `json:"output"`
-	Enabled  bool     `json:"enabled"`
-	HasKey   bool     `json:"hasKey"`
-	Tested   bool     `json:"tested"`
-	CLI      string   `json:"cli,omitempty"`
-	Window   int      `json:"window"`
+	ID            string   `json:"id"`
+	Name          string   `json:"name"`
+	Channel       string   `json:"channel"`
+	URL           string   `json:"url"`
+	Model         string   `json:"model"`
+	Currency      string   `json:"currency"`
+	Input         *float64 `json:"input"`
+	Output        *float64 `json:"output"`
+	Enabled       bool     `json:"enabled"`
+	HasKey        bool     `json:"hasKey"`
+	Tested        bool     `json:"tested"`
+	CLI           string   `json:"cli,omitempty"`
+	Window        int      `json:"window"`
+	UsageVerified bool     `json:"usageVerified"`
+	TestMillis    int64    `json:"testMillis"`
+	TestTime      string   `json:"testTime"`
 }
 
 func (p Provider) valid() error {

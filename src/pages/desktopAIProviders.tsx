@@ -79,6 +79,7 @@ export function DesktopProviders() {
         <Badge tone={usable.includes(p) && p.tested ? 'green' : 'gray'}>{!p.enabled ? '已禁用' : !usable.includes(p) ? '离线停用' : p.tested ? (p.channel === 'codex' ? '文本生成已验证' : '流式文本已验证') : '待验证'}</Badge>
       </div>
       <p className="sm mt">{p.url}</p>
+      {p.testTime&&<p className="sm muted">{p.testTime} · {p.testMillis} 毫秒 · {p.tested?(p.usageVerified?'文本与用量回执均已验证':'已返回文本，未验证用量回执'):'连接检测失败'}</p>}
       <p className="sm muted">{p.hasKey ? '密钥已保存在系统凭据库' : '未使用密钥'}</p>
       <div className="row sp mt"><div className="row gap">
         <button className="btn sm" disabled={busy || !usable.includes(p)} onClick={() => setTest(p)}>检测连接</button>

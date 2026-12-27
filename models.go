@@ -113,6 +113,7 @@ func (a *App) SaveProvider(p Provider, key string) (Provider, error) {
 	}
 	p.HasKey = false
 	p.Tested = false
+	p.UsageVerified, p.TestMillis, p.TestTime = false, 0, ""
 	var prev Provider
 	if p.ID == "" {
 		p.ID = newID()
@@ -367,7 +368,9 @@ func (a *App) TestProvider(id string) error {
 		latest, err := a.provider(id)
 		return err == nil && latest.Enabled && latest.Model == p.Model && latest.URL == p.URL && !a.offline()
 	}
+	start := time.Now()
 	in, out, err := streamModel(ctx, p, key, "请只回复 OK", 32, allowed, func(string) error { return nil })
+	elapsed := time.Since(start).Milliseconds()
 	if e = a.settle(run, p, in, out); e != nil {
 		return e
 	}
@@ -381,6 +384,8 @@ func (a *App) TestProvider(id string) error {
 		return errors.New("配置已变更，请重新测试")
 	}
 	latest.Tested = err == nil
+	latest.UsageVerified = err == nil && in > 0 && out > 0
+	latest.TestMillis, latest.TestTime = elapsed, nowText()
 	if e = a.storeProvider(latest); e != nil {
 		return e
 	}

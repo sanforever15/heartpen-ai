@@ -157,11 +157,15 @@ var storyQuote = regexp.MustCompile(`第\s*([0-9]+)\s*段[ ：:]*[「“]([^」�
 
 // 列表与采纳复用同一条查询，版本变动、取消与未完成的回复不能成为依据。
 func storyCandidates(db storyReader, p, c, task, id string) ([]StoryCandidate, error) {
-	prior, err := snapshotText(db, c, "作者", false)
+	entries, err := storySnapshot(db, c, "作者")
 	if err != nil {
 		return nil, err
 	}
-	_, facts, err := queryMemory(db, c, "作者", "")
+	prior, err := snapshotText(db, c, "作者", false, entries)
+	if err != nil {
+		return nil, err
+	}
+	_, facts, err := relatedFacts(entries, c, "")
 	if err != nil {
 		return nil, err
 	}
@@ -398,13 +402,13 @@ func (a *App) longMemory(p, c, who, query string) (string, string, error) {
 	if err != nil {
 		return "", "", err
 	}
-	return queryMemory(db, c, who, query)
-}
-func queryMemory(db storyReader, c, who, query string) (string, string, error) {
 	facts, err := storySnapshot(db, c, who)
 	if err != nil {
 		return "", "", err
 	}
+	return relatedFacts(facts, c, query)
+}
+func relatedFacts(facts []StoryEntry, c, query string) (string, string, error) {
 	facts = slices.DeleteFunc(facts, func(e StoryEntry) bool {
 		return e.Kind != "事实" || e.From == c || e.Stale || e.Status != "已确认"
 	})
@@ -427,22 +431,29 @@ func (a *App) priorStoryContext(p, c, who string) (string, error) {
 	return a.storyText(p, c, who, false)
 }
 func (a *App) storyText(p, c, who string, includeCurrent bool) (string, error) {
+	text, _, err := a.contextSnapshot(p, c, who, includeCurrent)
+	return text, err
+}
+
+// 设定与相关事实复用同一份可见快照，避免重复读图和混用修订。
+func (a *App) contextSnapshot(p, c, who string, includeCurrent bool) (string, []StoryEntry, error) {
 	db, err := a.project(p)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	tx, err := db.Begin()
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	defer tx.Rollback()
-	return snapshotText(tx, c, who, includeCurrent)
-}
-func snapshotText(tx storyReader, c, who string, includeCurrent bool) (string, error) {
 	entries, err := storySnapshot(tx, c, who)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
+	text, err := snapshotText(tx, c, who, includeCurrent, entries)
+	return text, entries, err
+}
+func snapshotText(tx storyReader, c, who string, includeCurrent bool, entries []StoryEntry) (string, error) {
 	var text strings.Builder
 	names := map[string]string{}
 	for _, e := range entries {

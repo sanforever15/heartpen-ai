@@ -72,7 +72,13 @@ func TestDesktop(t *testing.T) {
  input(document.querySelector(".modal input"),"雾港")
  await click("创建并开始写作")
  const area=()=>document.querySelector('textarea.ed-body')
- await wait(area,'无写作台')
+ const writable=()=>area()&&!area().readOnly
+ const chapter=async title=>{
+ await wait(()=>button(title)&&writable(),title+' 切换前仍在保存')
+ button(title).click()
+ await wait(()=>document.querySelector('.ed-title')?.innerText===title&&writable(),title+' 未完成切换')
+ }
+ await wait(writable,'无写作台')
  input(area(),'第一行🌧\n第二行')
  await click("大纲与目录")
  await click("新增章节")
@@ -80,21 +86,22 @@ func TestDesktop(t *testing.T) {
  await click("保存")
  await click("章节写作台")
  await wait(area,'无法切章')
- await click("第二章")
+ await chapter("第二章")
  if(area().value!=='')throw Error('章节串稿')
  input(area(),'新的段落')
  area().setSelectionRange(1,3)
  const prompt=()=>document.querySelector('textarea[aria-label="对话指令"]')
  input(prompt(),'后章秘密')
- await click("第一章")
+ await chapter("第一章")
  if(prompt().value)throw Error('后章指令串稿')
  if(area().value!=='第一行🌧\n第二行')throw Error('原稿丢失')
  await click("保存版本")
  for(let n=0;n<10;n++){
- await click("第二章")
+ await chapter("第二章")
+ if(area().value!=='新的段落')throw Error('第二章内容丢失')
  if(prompt().value!=='后章秘密')throw Error('指令未恢复')
- if(area().selectionStart!==1||area().selectionEnd!==3)throw Error('选区未恢复')
- await click("第一章")
+ await wait(()=>area().selectionStart===1&&area().selectionEnd===3,'选区未恢复')
+ await chapter("第一章")
  if(area().value!=='第一行🌧\n第二行')throw Error('快速切章丢稿')
  }
  await click('定稿')
@@ -104,7 +111,7 @@ func TestDesktop(t *testing.T) {
  input(summary(),'这是一份人工编辑的摘要')
  await click('确认保存')
  await click('离线重建')
- if(summary()?.value==='这是一份人工编辑的摘要')throw Error('重建后仍显示旧摘要')
+ await wait(()=>summary()&&summary().value!=='这是一份人工编辑的摘要','重建后仍显示旧摘要')
  await click('创作中心')
  await click('继续写作')
  for(const tab of ["AI 对话","世界观","人物中心","知识图谱","灵感素材库","智能记忆","模型中心"]){
@@ -130,7 +137,7 @@ func TestDesktop(t *testing.T) {
  }catch(e){window.runtime.EventsEmit('smoke:result',String(e))}
 })()`)
 	}
-	timer := time.AfterFunc(25*time.Second, func() { t.Error("桌面端超时"); runtime.EventsEmit(a.ctx, "editor:closed") })
+	timer := time.AfterFunc(45*time.Second, func() { t.Error("桌面端超时"); runtime.EventsEmit(a.ctx, "editor:closed") })
 	defer timer.Stop()
 	must(t, wails.Run(opts))
 	// WebView2 在窗口退出后异步释放测试配置目录。

@@ -39,8 +39,23 @@ jobs:
         run: go test -count=1 ./...
       - name: 构建内部验收包
         run: .\构建.ps1 -Acceptance
-      - name: 安装并验证主程序和两个工作窗口
-        shell: powershell
+      - name: 检查 WebView2 运行环境
         run: |
-          Expand-Archive -LiteralPath build/心笔AI-内部验收.zip -DestinationPath build/验收
-          .\build\验收\桌面验收.ps1
+          $client = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'
+          if (!(Test-Path -LiteralPath $client)) {
+            $setup = Join-Path $env:RUNNER_TEMP 'WebView2.exe'
+            Invoke-WebRequest 'https://go.microsoft.com/fwlink/p/?LinkId=2124703' -OutFile $setup
+            $sig = Get-AuthenticodeSignature -LiteralPath $setup
+            if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notmatch '^CN=Microsoft Corporation,') { throw 'WebView2 安装程序签名无效' }
+            $p = Start-Process -FilePath $setup -WindowStyle Hidden -ArgumentList '/silent /install' -Wait -PassThru
+            if ($p.ExitCode) { throw "WebView2 安装失败 $($p.ExitCode)" }
+          }
+      - name: 解压内部验收包
+        run: Expand-Archive -LiteralPath build/心笔AI-内部验收.zip -DestinationPath build/验收
+      - name: 安装并验证主程序和两个工作窗口
+        run: |
+          try { .\build\验收\桌面验收.ps1 }
+          catch {
+            Write-Output "::error::验收第 $($_.InvocationInfo.ScriptLineNumber) 行失败 $($_.Exception.Message)"
+            throw
+          }

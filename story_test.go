@@ -424,7 +424,15 @@ func TestStoryModelCandidate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	prior, err := a.priorStoryContext(p, c[0], "作者")
+	must(t, err)
+	_, scope, err := a.longMemory(p, c[0], "作者", "")
+	must(t, err)
+	run.Scope = contextScope(prior, scope)
 	insert(run)
+	obsolete := run
+	obsolete.ID, obsolete.Scope = newID(), "旧上下文"
+	insert(obsolete)
 	review := run
 	review.ID = newID()
 	review.Request.Task = "一致性检查"

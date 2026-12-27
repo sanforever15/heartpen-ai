@@ -164,6 +164,12 @@ func (a *App) project(id string) (*sql.DB, error) {
 		db, e = readOnlyDB(path)
 	} else {
 		db, e = database(path, false)
+		if e == nil {
+			if e = ensureStorySchema(db, path); e != nil {
+				db.Close()
+				return nil, e
+			}
+		}
 	}
 	if e == nil {
 		a.books[id] = db

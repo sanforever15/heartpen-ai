@@ -5,10 +5,49 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"os"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 )
+
+// 依赖索引在还原摘要时由触发器重建。只对缺少该索引的可写旧库做一次升级。
+func ensureStorySchema(db *sql.DB, path string) error {
+	var ready bool
+	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='story_dependencies')").Scan(&ready); err != nil || ready {
+		return err
+	}
+	tmp := path + "." + newID()
+	defer os.Remove(tmp)
+	if _, err := db.Exec("VACUUM INTO ?", tmp); err != nil {
+		return err
+	}
+	snapshot, err := readOnlyDB(tmp)
+	if err != nil {
+		return err
+	}
+	var ok bool
+	err = snapshot.QueryRow("SELECT (SELECT * FROM pragma_integrity_check)='ok' AND NOT EXISTS(SELECT 1 FROM pragma_foreign_key_check)").Scan(&ok)
+	snapshot.Close()
+	if err != nil || !ok {
+		return errors.New("记忆升级前快照校验失败，已保留原库")
+	}
+	if err = os.Rename(tmp, path+".记忆升级前"); err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	_, err = tx.Exec("DROP TRIGGER IF EXISTS story_changed; DROP TRIGGER IF EXISTS story_reordered;" + storySchema +
+		"INSERT INTO story_dependencies SELECT * FROM summary_sources_now;")
+	if err != nil {
+		return err
+	}
+	return tx.Commit()
+}
 
 type StoryFinal struct {
 	Chapter   string       `json:"chapter"`
@@ -69,7 +108,7 @@ func (a *App) FinalizeChapter(p string, req StoryFinal) (Chapter, error) {
 	if _, err = tx.Exec("INSERT OR REPLACE INTO story_finals VALUES(?,?,0)", ch.ID, ch.RevisionID); err != nil {
 		return ch, err
 	}
-	if _, err = tx.Exec("UPDATE summaries SET stale=1 WHERE chapter=?", ch.ID); err != nil {
+	if _, err = tx.Exec("UPDATE summaries SET stale=1 WHERE chapter IN(SELECT id FROM sections WHERE sort_key>=(SELECT sort_key FROM sections WHERE id=?))", ch.ID); err != nil {
 		return ch, err
 	}
 	if _, err = tx.Exec("INSERT INTO story_jobs VALUES(?,'待重建')", ch.RevisionID); err != nil {
@@ -89,15 +128,21 @@ func (a *App) FinalizeChapter(p string, req StoryFinal) (Chapter, error) {
 }
 
 type StorySummary struct {
-	RunID    string `json:"runId"`
-	Chapter  string `json:"chapter"`
-	Observer string `json:"observer"`
-	Revision string `json:"revision"`
-	Current  string `json:"current"`
-	Text     string `json:"text"`
-	Locked   bool   `json:"locked"`
-	Stale    bool   `json:"stale"`
-	Updated  string `json:"updated"`
+	Pending  []StoryPending `json:"pending,omitempty"`
+	RunID    string         `json:"runId"`
+	Chapter  string         `json:"chapter"`
+	Observer string         `json:"observer"`
+	Revision string         `json:"revision"`
+	Current  string         `json:"current"`
+	Text     string         `json:"text"`
+	Locked   bool           `json:"locked"`
+	Stale    bool           `json:"stale"`
+	Updated  string         `json:"updated"`
+}
+
+type StoryPending struct {
+	Chapter string `json:"chapter"`
+	State   string `json:"state"`
 }
 
 type StoryCandidate struct {
@@ -112,6 +157,15 @@ var storyQuote = regexp.MustCompile(`第\s*([0-9]+)\s*段[ ：:]*[「“]([^」�
 
 // 列表与采纳复用同一条查询，版本变动、取消与未完成的回复不能成为依据。
 func storyCandidates(db storyReader, p, c, task, id string) ([]StoryCandidate, error) {
+	prior, err := snapshotText(db, c, "作者", false)
+	if err != nil {
+		return nil, err
+	}
+	_, facts, err := queryMemory(db, c, "作者", "")
+	if err != nil {
+		return nil, err
+	}
+	current := contextScope(prior, facts)
 	rows, err := db.Query(`SELECT r.id,json_extract(r.data,'$.text'),coalesce(json_extract(r.data,'$.stamp'),''),coalesce(json_extract(r.data,'$.destination'),'')
  FROM ai_runs r JOIN drafts d ON d.chapter_id=r.chapter
  LEFT JOIN story_finals f ON f.chapter=r.chapter AND f.stale=0
@@ -119,7 +173,8 @@ func storyCandidates(db storyReader, p, c, task, id string) ([]StoryCandidate, e
  AND json_extract(r.data,'$.id')=r.id AND json_extract(r.data,'$.request.version')=d.version
  AND json_extract(r.data,'$.request.observer')='作者' AND json_extract(r.data,'$.status')='completed'
  AND json_extract(r.data,'$.request.task')=? AND (?='一致性检查' OR f.revision IS NOT NULL)
- AND trim(json_extract(r.data,'$.text'))<>'' AND (?='' OR r.id=?) ORDER BY r.rowid DESC LIMIT 20`, c, p, task, task, id, id)
+ AND coalesce(json_extract(r.data,'$.scope'),'')=?
+ AND trim(json_extract(r.data,'$.text'))<>'' AND (?='' OR r.id=?) ORDER BY r.rowid DESC LIMIT 20`, c, p, task, task, current, id, id)
 	if err != nil {
 		return nil, err
 	}
@@ -175,13 +230,30 @@ func (a *App) GetSummary(p, c, who string) (StorySummary, error) {
 	}
 	err = db.QueryRow(`SELECT coalesce(s.revision,''),coalesce(s.body,''),coalesce(s.locked,0),coalesce(s.stale,0),coalesce(s.updated,''),
  CASE WHEN f.stale=0 THEN f.revision ELSE '' END FROM story_finals f LEFT JOIN summaries s ON f.chapter=s.chapter AND s.observer=? WHERE f.chapter=?`, who, c).Scan(&s.Revision, &s.Text, &s.Locked, &s.Stale, &s.Updated, &s.Current)
-	if err == sql.ErrNoRows {
+	if err != nil && err != sql.ErrNoRows {
+		return s, err
+	}
+	if who != "作者" {
+		if s.Stale {
+			s.Text = ""
+		}
 		return s, nil
 	}
-	if s.Stale && who != "作者" {
-		s.Text = ""
+	rows, err := db.Query(`SELECT m.chapter,CASE WHEN f.stale THEN '待定稿' WHEN m.locked THEN '待核对' ELSE '待重建' END
+ FROM summaries m JOIN story_finals f ON f.chapter=m.chapter JOIN sections s ON s.id=m.chapter
+ WHERE m.stale AND m.observer='作者' ORDER BY s.sort_key`)
+	if err != nil {
+		return s, err
 	}
-	return s, err
+	defer rows.Close()
+	for rows.Next() {
+		var job StoryPending
+		if err = rows.Scan(&job.Chapter, &job.State); err != nil {
+			return s, err
+		}
+		s.Pending = append(s.Pending, job)
+	}
+	return s, rows.Err()
 }
 func (a *App) SaveSummary(p string, s StorySummary) error {
 	db, err := a.project(p)
@@ -216,6 +288,11 @@ func (a *App) SaveSummary(p string, s StorySummary) error {
 	if n, _ := result.RowsAffected(); n != 1 {
 		return errors.New("本章尚未定稿或定稿已变更")
 	}
+	if s.Observer == "作者" {
+		if _, err = tx.Exec("UPDATE story_jobs SET state='已完成' WHERE revision=?", s.Revision); err != nil {
+			return err
+		}
+	}
 	return tx.Commit()
 }
 func rebuildStory(tx *sql.Tx, c, revision string, blocks []Block) error {
@@ -248,12 +325,16 @@ func rebuildStory(tx *sql.Tx, c, revision string, blocks []Block) error {
 			text = strings.Join(excerpts, "……\n")
 		}
 	}
-	_, err := tx.Exec(`INSERT INTO summaries(chapter,observer,revision,body,locked) VALUES(?,'作者',?,?,0)
- ON CONFLICT(chapter,observer) DO UPDATE SET revision=excluded.revision,body=excluded.body,stale=0,updated=CURRENT_TIMESTAMP WHERE locked=0`, c, revision, text)
+	result, err := tx.Exec(`INSERT OR REPLACE INTO summaries(chapter,observer,revision,body,locked)
+ SELECT ?,'作者',?,?,0 WHERE NOT EXISTS(SELECT 1 FROM summaries WHERE chapter=? AND observer='作者' AND locked=1)`, c, revision, text, c)
 	if err != nil {
 		return err
 	}
-	_, err = tx.Exec("UPDATE story_jobs SET state='已完成' WHERE revision=?", revision)
+	state := "已完成"
+	if n, _ := result.RowsAffected(); n == 0 {
+		state = "待核对"
+	}
+	_, err = tx.Exec("UPDATE story_jobs SET state=? WHERE revision=?", state, revision)
 	return err
 }
 func (a *App) RebuildSummary(p, c string) error {
@@ -289,6 +370,10 @@ func (a *App) FindFacts(p, c, who, q string) ([]StoryEntry, error) {
 	if err != nil {
 		return nil, err
 	}
+	return rankFacts(visible, q), nil
+}
+
+func rankFacts(visible []StoryEntry, q string) []StoryEntry {
 	byID := map[string]StoryEntry{}
 	var notes []LibraryNote
 	for _, fact := range visible {
@@ -305,7 +390,34 @@ func (a *App) FindFacts(p, c, who, q string) ([]StoryEntry, error) {
 			break
 		}
 	}
-	return results, nil
+	return results
+}
+
+func (a *App) longMemory(p, c, who, query string) (string, string, error) {
+	db, err := a.project(p)
+	if err != nil {
+		return "", "", err
+	}
+	return queryMemory(db, c, who, query)
+}
+func queryMemory(db storyReader, c, who, query string) (string, string, error) {
+	facts, err := storySnapshot(db, c, who)
+	if err != nil {
+		return "", "", err
+	}
+	facts = slices.DeleteFunc(facts, func(e StoryEntry) bool {
+		return e.Kind != "事实" || e.From == c || e.Stale || e.Status != "已确认"
+	})
+	scope, err := json.Marshal(facts)
+	query = strings.TrimSpace(query)
+	if err != nil || query == "" {
+		return "", string(scope), err
+	}
+	var text strings.Builder
+	for _, fact := range rankFacts(facts, query) {
+		fmt.Fprintf(&text, "已确认事实（章节 %s）：%s %s\n", fact.From, fact.Name, fact.Detail)
+	}
+	return text.String(), string(scope), nil
 }
 
 func (a *App) storyContext(p, c, who string) (string, error) {
@@ -324,6 +436,9 @@ func (a *App) storyText(p, c, who string, includeCurrent bool) (string, error) {
 		return "", err
 	}
 	defer tx.Rollback()
+	return snapshotText(tx, c, who, includeCurrent)
+}
+func snapshotText(tx storyReader, c, who string, includeCurrent bool) (string, error) {
 	entries, err := storySnapshot(tx, c, who)
 	if err != nil {
 		return "", err
@@ -336,7 +451,7 @@ func (a *App) storyText(p, c, who string, includeCurrent bool) (string, error) {
 		}
 	}
 	for _, e := range entries {
-		if names[e.ID] == "" {
+		if names[e.ID] == "" || e.Kind == "事实" && e.From != c {
 			continue
 		}
 		if e.Left != "" && (names[e.Left] == "" || names[e.Right] == "") {
@@ -351,19 +466,27 @@ func (a *App) storyText(p, c, who string, includeCurrent bool) (string, error) {
 		}
 		fmt.Fprintf(&text, "%s：%s %s %s %s %s %s\n", e.Kind, names[e.Left], e.Name, names[e.Right], e.Alias, info, e.Phase)
 	}
-	rows, err := tx.Query(`SELECT m.body FROM summaries m JOIN sections s ON s.id=m.chapter JOIN story_finals f ON f.chapter=m.chapter AND f.revision=m.revision
- WHERE m.stale=0 AND f.stale=0 AND m.observer=? AND s.sort_key<=(SELECT sort_key FROM sections WHERE id=?) AND (? OR s.id<>?) ORDER BY m.locked DESC,s.sort_key DESC LIMIT 5`, who, c, includeCurrent, c)
+	rows, err := tx.Query(`SELECT m.body,m.locked FROM summaries m JOIN sections s ON s.id=m.chapter JOIN story_finals f ON f.chapter=m.chapter AND f.revision=m.revision
+ WHERE m.stale=0 AND f.stale=0 AND m.observer=? AND s.sort_key<=(SELECT sort_key FROM sections WHERE id=?) AND (? OR s.id<>?) ORDER BY m.locked DESC,s.sort_key DESC`, who, c, includeCurrent, c)
 	if err != nil {
 		return "", err
 	}
 	defer rows.Close()
+	recent := 0
 	for rows.Next() {
 		var body string
-		if err = rows.Scan(&body); err != nil {
+		var locked bool
+		if err = rows.Scan(&body, &locked); err != nil {
 			return "", err
 		}
-		if body != "" {
+		if locked {
+			fmt.Fprintf(&text, "锁定摘要：%s\n", strings.ReplaceAll(body, "\n", "\n锁定摘要："))
+		} else if body != "" {
 			fmt.Fprintf(&text, "前情：%s\n", body)
+			recent++
+			if recent == 5 {
+				break
+			}
 		}
 	}
 	return text.String(), rows.Err()
@@ -401,15 +524,20 @@ func (a *App) GetEvidence(p, c, who, id string) (StoryEvidence, error) {
 		evidence.Text = entry.Name
 		return evidence, nil
 	}
+	return storyEvidence(tx, entry)
+}
+
+func storyEvidence(tx *sql.Tx, entry StoryEntry) (StoryEvidence, error) {
+	var evidence StoryEvidence
 	if entry.Revision == "" {
 		return evidence, errors.New("此记录尚未关联原文")
 	}
 	var raw string
-	if err = tx.QueryRow("SELECT chapter_id,blocks_json FROM revisions WHERE id=?", entry.Revision).Scan(&evidence.Chapter, &raw); err != nil {
+	if err := tx.QueryRow("SELECT chapter_id,blocks_json FROM revisions WHERE id=?", entry.Revision).Scan(&evidence.Chapter, &raw); err != nil {
 		return evidence, err
 	}
 	var blocks []Block
-	if err = json.Unmarshal([]byte(raw), &blocks); err != nil {
+	if err := json.Unmarshal([]byte(raw), &blocks); err != nil {
 		return evidence, err
 	}
 	evidence.Block, evidence.Revision, evidence.Stale = entry.Block, entry.Revision, entry.Stale
@@ -423,16 +551,26 @@ func (a *App) GetEvidence(p, c, who, id string) (StoryEvidence, error) {
 }
 
 type StoryIssue struct {
-	Entry   string   `json:"entry"`
-	Related []string `json:"related"`
-	Block   string   `json:"block"`
-	Text    string   `json:"text"`
-	Reason  string   `json:"reason"`
+	Evidence []StoryEvidence `json:"evidence"`
+	Entry    string          `json:"entry"`
+	Related  []string        `json:"related"`
+	Block    string          `json:"block"`
+	Text     string          `json:"text"`
+	Reason   string          `json:"reason"`
 }
 
 func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 	issues := []StoryIssue{}
-	list, err := a.storyList(p, c, who)
+	db, err := a.project(p)
+	if err != nil {
+		return nil, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	list, err := storySnapshot(tx, c, who)
 	if err != nil {
 		return nil, err
 	}
@@ -444,25 +582,38 @@ func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 	if who != "作者" {
 		return issues, nil
 	}
-	ch, err := a.readChapter(p, c)
+	ch, err := chapterRow(tx, c)
 	if err != nil {
 		return nil, err
 	}
-	db, err := a.project(p)
-	if err != nil {
-		return nil, err
-	}
-	order, err := storyOrder(db)
+	order, err := storyOrder(tx)
 	if err != nil {
 		return nil, err
 	}
 	names := map[string]string{}
+	var lastDay int
+	var prior StoryEntry
 	for _, e := range list {
 		if !e.Stale && e.Status == "已确认" {
 			names[e.ID] = e.Name
+			if e.Kind == "伏笔" && e.Due != "" && order[e.Due] < order[c] && (e.Phase == "" || e.Phase == "埋设" || e.Phase == "推进") {
+				issues = append(issues, StoryIssue{Entry: e.ID, Reason: fmt.Sprintf("伏笔“%s”已逾期，原计划第 %d 章回收", e.Name, order[e.Due])})
+			}
+			if e.Kind == "事实" && e.From != c && order[e.From] >= order[prior.From] {
+				if day := storyDay(e.Name); day > 0 {
+					prior, lastDay = e, day
+				}
+			}
 		}
 	}
-	rows, err := db.Query(`SELECT body FROM story_entries WHERE json_extract(body,'$.name')='习得' AND stale=0`)
+	if lastDay > 0 {
+		for _, b := range ch.Blocks {
+			if day := storyDay(b.Text); day > 0 && day < lastDay {
+				issues = append(issues, StoryIssue{Entry: prior.ID, Block: b.ID, Text: b.Text, Reason: fmt.Sprintf("时间倒退至第 %d 天，第 %d 章已到第 %d 天，请核实是否为倒叙", day, order[prior.From], lastDay)})
+			}
+		}
+	}
+	rows, err := tx.Query(`SELECT body FROM story_entries WHERE json_extract(body,'$.name')='习得' AND stale=0`)
 	if err != nil {
 		return nil, err
 	}
@@ -484,7 +635,9 @@ func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 		return nil, err
 	}
 	var routes []StoryEntry
+	entries := map[string]StoryEntry{}
 	for _, e := range list {
+		entries[e.ID] = e
 		if e.Status != "已确认" || e.Stale || names[e.Left] == "" || names[e.Right] == "" {
 			continue
 		}
@@ -515,6 +668,18 @@ func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 					issue.Block, issue.Text = b.ID, b.Text
 					issues = append(issues, issue)
 				}
+			}
+		}
+	}
+	for i, issue := range issues {
+		for _, id := range append([]string{issue.Entry}, issue.Related...) {
+			e := entries[id]
+			if e.Revision != "" {
+				proof, err := storyEvidence(tx, e)
+				if err != nil {
+					return nil, err
+				}
+				issues[i].Evidence = append(issues[i].Evidence, proof)
 			}
 		}
 	}

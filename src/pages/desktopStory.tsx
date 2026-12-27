@@ -109,15 +109,16 @@ function Story() {
   if(!data)return <>{head}<p role="status">读取作品中…</p></>
   const selected=person||people[0]?.id
   const links=(id:string)=>edges.filter(e=>e.left===id||e.right===id)
-  const categoryOptions=page==='W01'?worlds:page==='M03'?phases:page==='H01'?['已确认','草案','归档']:[]
+  const overdue=(e:any)=>e.status==='已确认'&&!e.stale&&e.due&&number(e.due)<number(c)&&['埋设','推进'].includes(e.phase||'埋设')
+  const categoryOptions=page==='W01'?worlds:page==='M03'&&author?[...phases,'已逾期']:page==='M03'?phases:page==='H01'?['已确认','草案','归档']:[]
   const kinds=({W01:worlds,W03:['事件'],W04:['地点','路线'],W05:['技能','境界','规则'],H01:['人物'],H02:['人物'],H03:['人物'],M03:['伏笔']})[page]||[]
-  let list=[...nodes,...edges].filter(e=>kinds.includes(e.kind)&&(!category||[e.status,e.kind,e.phase].includes(category))&&
+  let list=[...nodes,...edges].filter(e=>kinds.includes(e.kind)&&(category==='已逾期'?overdue(e):!category||[e.status,e.kind,e.phase].includes(category))&&
     [label(e),e.alias,e.detail,...links(e.id).map(label)].join(' ').includes(query))
   if(page==='W03') list.sort((a,b)=>order==='story'?a.order-b.order:number(a.read)-number(b.read))
   const card=(e:any)=><article className="card hover" key={e.id} style={{overflowWrap:'anywhere'}}>
     <div className="row sp"><h4>{label(e)}</h4><Badge tone={e.stale?'red':e.status==='已确认'?'green':'amber'}>{e.stale?'待重新绑定':e.status}</Badge></div>
     <div className="muted sm">{e.kind} {e.alias} · {position(e.from)} 起 {e.to&&'至 '+position(e.to)} {e.kind==='事件'&&' · 故事顺序 '+e.order} {e.read&&' · '+position(e.read)+' 披露'}</div>
-    {e.kind==='伏笔'&&<p className="mt-sm">{e.phase} · {e.due?position(e.due)+' 预期回收':'未定期限'} {e.due&&number(e.due)<number(c)&&['埋设','推进'].includes(e.phase)&&<Badge tone="amber">已逾期</Badge>}</p>}
+    {e.kind==='伏笔'&&<p className="mt-sm">{e.phase||'埋设'} {author&&(e.due?' · '+position(e.due)+' 预期回收':' · 未定期限')} {overdue(e)&&<Badge tone="amber">已逾期</Badge>}</p>}
     {e.kind==='路线'&&<p className="mt-sm">{e.minutes?'单程 '+e.minutes+' 分钟':'耗时未知'}</p>}
     <p className="mt-sm" style={{whiteSpace:'pre-wrap'}}>{e.detail}</p>
     {e.except&&<p className="muted sm">例外 · {e.except}</p>}
@@ -160,16 +161,18 @@ function Story() {
     </>}
     {page==='M02'&&(author?<Final chapter={data.current} busy={busy} act={act}/>:<Empty title="请切换到作者视角定稿"/>)}
     {page==='M04'&&<div className="grid">
-      <div className="callout info">{author?'离线核对本章的证据、技能习得、晴雨克制和同一句内的多段行程。省略地名、天气或用时的描写可能需要手动判断。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
+      <div className="callout info">{author?'离线核对来源、伏笔期限、技能习得、晴雨克制和同句行程。时间检查对照前章已确认事实与本章段首的“第几天”，倒叙由你判断。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
       {author&&data.issues.length===0&&<p className="muted">离线核对未发现上述问题。</p>}
       {data.issues.map((issue,i)=>{
         const refs=[issue.entry,...(issue.related||[])].map(id=>[...nodes,...edges].find(x=>x.id===id)).filter(Boolean)
         return <div key={i} className="card"><h4>{issue.reason}</h4>
-          {issue.text&&<p><mark className="ev">{issue.text}</mark></p>}
-          <div className="tag-cloud mt"><button className="btn sm" onClick={()=>issue.block?jump(c,issue.block):go('C03')}>核对本章</button>
+          {issue.text&&<p className="mt-sm">本章原文 · <mark className="ev">{issue.text}</mark></p>}
+          {issue.evidence?.map((ev,j)=><div className="mt-sm" key={j}>
+            <button className="btn sm" onClick={()=>setProof(ev)}>{position(ev.chapter)} · {ev.stale?'历史原文':'原文证据'}</button> {ev.text}
+          </div>)}
+          <div className="tag-cloud mt">{issue.block&&<button className="btn sm" onClick={()=>jump(c,issue.block)}>核对本章</button>}
             {refs.map(e=><div key={e.id} className="tag-cloud">
               <button className="btn sm" onClick={()=>setEdit(e)}>查看设定 · {label(e)}</button>
-              {e.block&&<button className="btn sm" onClick={()=>evidence(e)}>原始依据</button>}
             </div>)}
           </div></div>
       })}
@@ -407,12 +410,21 @@ function FactSearch({evidence,position}){
 }
 
 function Summary({summary,people,busy,act}:any){
-  const {book,chapter,observer}=useApp()
+  const {book,chapter,observer,sections,jump}=useApp()
   const [s,set]=useState(summary)
   const author=observer==='作者'
   const [target,setTarget]=useState(observer)
   const changed=s.text!==summary.text||s.locked!==summary.locked||!!s.runId
-  return <><article className="card">
+  return <>
+    {author&&s.pending?.length>0&&<details className="callout warn" style={{marginBottom:14}}>
+      <summary>有 {s.pending.length} 章作者摘要已停用 · 查看受影响章节</summary>
+      <p className="sm mt-sm">选择章节重新定稿或重建。锁定稿需核对后确认保存，受限视角的摘要需另行确认。</p>
+      <div className="tag-cloud mt-sm">{s.pending.map(job=><button key={job.chapter} className="btn sm"
+        disabled={busy||changed||job.chapter===chapter.id} onClick={()=>jump(job.chapter)}>
+        第 {sections.findIndex(x=>x.id===job.chapter)+1} 章 · {job.state}
+      </button>)}</div>
+    </details>}
+    <article className="card">
     <div className="row sp"><h4>本章前情</h4><Badge tone={s.stale?'amber':'green'}>{s.stale?'内容过期 · 已停用':s.current?'已定稿':'尚未定稿'}</Badge></div>
     {s.revision&&<p className="muted sm">来源修订 {s.revision.slice(0,8)} · {s.updated} UTC</p>}
     {author?<>

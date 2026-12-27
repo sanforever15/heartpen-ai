@@ -21,14 +21,35 @@ CREATE TABLE IF NOT EXISTS summaries(
  chapter TEXT NOT NULL REFERENCES sections(id),observer TEXT NOT NULL,revision TEXT NOT NULL REFERENCES revisions(id),
  body TEXT NOT NULL,locked INTEGER NOT NULL,stale INTEGER NOT NULL DEFAULT 0,updated TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,PRIMARY KEY(chapter,observer));
 CREATE TABLE IF NOT EXISTS story_jobs(revision TEXT PRIMARY KEY REFERENCES revisions(id),state TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS story_dependencies(
+ revision TEXT NOT NULL REFERENCES revisions(id),chapter TEXT NOT NULL,observer TEXT NOT NULL,
+ PRIMARY KEY(revision,chapter,observer),FOREIGN KEY(chapter,observer) REFERENCES summaries(chapter,observer) ON DELETE CASCADE) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS summary_sources ON story_dependencies(chapter,observer);
+CREATE VIEW IF NOT EXISTS summary_sources_now AS
+ SELECT f.revision,m.chapter,m.observer FROM story_finals f JOIN sections src ON src.id=f.chapter
+ JOIN sections dst ON src.sort_key<dst.sort_key JOIN summaries m ON m.chapter=dst.id WHERE f.stale=0;
+CREATE TRIGGER IF NOT EXISTS summary_saved AFTER INSERT ON summaries BEGIN
+ INSERT INTO story_dependencies SELECT * FROM summary_sources_now WHERE chapter=NEW.chapter AND observer=NEW.observer;
+END;
+CREATE TRIGGER IF NOT EXISTS summary_changed AFTER UPDATE OF stale ON summaries WHEN NEW.stale=1 AND OLD.stale=0 AND NEW.observer='作者' BEGIN
+ UPDATE story_jobs SET state=CASE WHEN NEW.locked THEN '待核对' ELSE '待重建' END WHERE revision=NEW.revision;
+END;
 CREATE TRIGGER IF NOT EXISTS story_changed AFTER UPDATE OF blocks_json ON drafts WHEN OLD.blocks_json<>NEW.blocks_json BEGIN
  UPDATE story_entries SET stale=1 WHERE revision IN(SELECT id FROM revisions WHERE chapter_id=NEW.chapter_id);
+ UPDATE summaries SET stale=1 WHERE (chapter,observer) IN(
+ SELECT d.chapter,d.observer FROM story_dependencies d JOIN story_finals f ON f.revision=d.revision WHERE f.chapter=NEW.chapter_id);
  UPDATE story_finals SET stale=1 WHERE chapter=NEW.chapter_id;
  UPDATE summaries SET stale=1 WHERE chapter=NEW.chapter_id;
  UPDATE story_jobs SET state='过期' WHERE revision IN(SELECT id FROM revisions WHERE chapter_id=NEW.chapter_id);
 END;
 CREATE TRIGGER IF NOT EXISTS story_reordered AFTER UPDATE OF sort_key ON sections WHEN OLD.sort_key<>NEW.sort_key BEGIN
  UPDATE summaries SET stale=1 WHERE chapter IN(SELECT id FROM sections WHERE sort_key>=min(OLD.sort_key,NEW.sort_key));
+ UPDATE story_entries SET stale=1 WHERE revision IS NOT NULL AND
+ (SELECT s.sort_key FROM revisions r JOIN sections s ON s.id=r.chapter_id WHERE r.id=story_entries.revision) >
+ (SELECT sort_key FROM sections WHERE id=story_entries.chapter);
+END;
+CREATE TRIGGER IF NOT EXISTS story_disclosure AFTER UPDATE OF body ON story_entries WHEN OLD.body<>NEW.body BEGIN
+ UPDATE summaries SET stale=1 WHERE chapter IN(SELECT id FROM sections WHERE sort_key>=(SELECT sort_key FROM sections WHERE id=NEW.chapter));
 END;
 `
 

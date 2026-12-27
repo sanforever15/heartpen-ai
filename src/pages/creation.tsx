@@ -152,7 +152,6 @@ export function WritingDesk() {
   const [chat, setChat] = useState(true)
   const [exporting, setExporting] = useState(false)
   const [query, setQuery] = useState('')
-  const timers = useRef<any[]>([])
   const bookInfo = books.find((b: any) => b.id === book)
   const isDemo = book === 'b1'
   const readonly = !!bookInfo?.locked
@@ -170,14 +169,11 @@ export function WritingDesk() {
     return () => window.removeEventListener('keydown', k)
   })
 
-  const read = () => Array.from(ref.current!.children).map((c: any) => c.textContent || '')
   const onInput = () => {
-    setSaveState('typing')
-    timers.current.forEach(clearTimeout)
-    timers.current = [
-      setTimeout(() => { setSaveState('saving'); setParas(read()) }, 600),
-      setTimeout(() => { setSaveState('saved'); setSavedAt('今天 ' + new Date().toTimeString().slice(0, 5)) }, 1100),
-    ]
+    // 切页会卸载编辑器，输入时就把最新正文交给当前会话。
+    const lines = Array.from(ref.current!.childNodes, node => node.textContent ?? '')
+    setParas(lines.length ? lines : [''])
+    setSavedAt('今天 ' + new Date().toTimeString().slice(0, 5))
   }
   const grab = () => {
     const s = window.getSelection(); const el = ref.current

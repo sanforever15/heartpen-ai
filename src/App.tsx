@@ -85,7 +85,7 @@ export default function App() {
               </>
             )}
             <span className={`savestate ${saveState}`}>
-              {saveState === 'saved' && <><Check size={13} /> 本地已保存 {savedAt}</>}
+              {saveState === 'saved' && <><Check size={13} /> 仅本次会话保留 {savedAt}</>}
               {saveState === 'typing' && <>输入中…</>}
               {saveState === 'saving' && <><Loader2 size={13} className="spin" /> 保存中</>}
               {saveState === 'failed' && <><AlertTriangle size={13} /> 尚未保存,请另存副本</>}

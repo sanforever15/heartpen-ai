@@ -96,6 +96,7 @@ function Desk(){
   const [last,to]=useState(chapter.id)
   const [md,markdown]=useState(false)
   const text=paras.join('\n')
+  const [preedit,setPreedit]=useState<string|null>(null)
   useEffect(()=>{
     const el=input.current
     if(focus)return
@@ -144,10 +145,19 @@ function Desk(){
       <div className="ed-scroll col">
         <div className="page-sheet col" style={{width:'100%',height:'100%'}}>
           <h2 className="ed-title">{chapter.title}</h2>
-          <textarea ref={input} key={chapter.id} aria-label="章节正文" readOnly={busy} spellCheck={false} className="ed-body grow" style={{resize:'none',border:0,background:'transparent',minHeight:150}} placeholder="从这里开始写作…" value={text}
-            onCompositionStart={()=>composing.current=true} onCompositionEnd={e=>{composing.current=false;edit(e.currentTarget.value)}}
+          <textarea ref={input} key={chapter.id} aria-label="章节正文" readOnly={busy} spellCheck={false} className="ed-body grow" style={{resize:'none',border:0,background:'transparent',minHeight:150}} placeholder="从这里开始写作…" value={preedit??text}
+            onCompositionStart={()=>{composing.current=true;setSel(null)}}
+            onCompositionEnd={e=>{
+              composing.current=false
+              setPreedit(null)
+              if(e.currentTarget.value!==text)edit(e.currentTarget.value)
+            }}
             onKeyDown={e=>{if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='s'){e.preventDefault();if(!composing.current)manual()}}}
-            onSelect={e=>select(e.currentTarget)} onChange={e=>{setSel(null);edit(e.target.value)}}/>
+            onSelect={e=>{if(!composing.current)select(e.currentTarget)}} onChange={e=>{
+              if(composing.current){setPreedit(e.target.value);return}
+              setSel(null)
+              if(e.target.value!==text)edit(e.target.value)
+            }}/>
         </div>
       </div>
       <footer className="ed-status">本章 {Array.from(text.replace(/\s/g,'')).length} 字　·　Ctrl + S 保存版本</footer>

@@ -12,6 +12,10 @@ try {
     $env:LOCALAPPDATA = $work
     $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
     $install = Join-Path $source '安装.ps1'
+    $notices = Get-Content -LiteralPath (Join-Path $source '第三方许可.txt') -Raw -Encoding UTF8
+    foreach ($notice in 'webviewloader/LICENSE','windows/winc/LICENSE','go-common-file-dialog/LICENSE','typescriptify/LICENSE.txt','LICENSE-3RD-PARTY.md','LICENSE-SQLITE','LICENSE-MMAP-GO') {
+        if (!$notices.Contains("/$notice】")) { throw "未找到随包许可 $notice" }
+    }
     $exe = Join-Path $work 'Programs\心笔AI\心笔AI.exe'
     $current = (Get-FileHash -LiteralPath (Join-Path $source '心笔AI.exe')).Hash
     if ($Thumbprint) {
@@ -64,6 +68,19 @@ try {
     $previous = (Get-FileHash -LiteralPath $before).Hash
     if ($previous -eq $current) { throw '两个版本完全相同，无法验证回滚。' }
     Copy-Item -LiteralPath $before -Destination $exe -Force
+    # 在临时副本内演练配套文件损坏，必须在替换现有程序之前失败。
+    $license = Join-Path $source '第三方许可.txt'
+    $original = [IO.File]::ReadAllBytes($license)
+    [IO.File]::AppendAllText($license,'损坏样本')
+    try {
+        & $install
+        throw '损坏的升级包未被拒绝'
+    } catch {
+        if ($_.Exception.Message -notlike '*第三方许可.txt*校验失败*') { throw }
+    } finally {
+        [IO.File]::WriteAllBytes($license,$original)
+    }
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $previous) { throw '失败的升级覆盖了原程序' }
     & $install
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $current) { throw '升级校验失败' }
     & $install -Rollback

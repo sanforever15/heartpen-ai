@@ -94,12 +94,12 @@ try {
     & $install -Rollback
     $env:APPDATA = $work
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $previous) { throw '回滚校验失败' }
-    foreach ($env:HEARTPEN_TEST_READER in '0','1') {
+    foreach ($env:HEARTPEN_TEST_READER in '0','1','2') {
         $result = & $test '-test.run=^TestDesktop$' '-test.v' '-test.timeout=60s'
         $result
         if ($LASTEXITCODE) { throw "窗口验收失败（只读 $env:HEARTPEN_TEST_READER） $($result -join ' ')" }
     }
-    Write-Output "安装、升级、回滚和两个窗口已通过。程序 SHA256 为 $current。"
+    Write-Output "安装、升级、回滚、读写窗口、只读窗口及异常恢复窗口已通过。程序 SHA256 为 $current。"
 } finally {
     $env:APPDATA = $oldAppData
     $env:Path,$env:LOCALAPPDATA,$env:HEARTPEN_TEST_READER = $oldPath,$oldData,$oldReader

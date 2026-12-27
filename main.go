@@ -23,10 +23,7 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	a, e := openApp(filepath.Join(root, "心笔AI"))
-	if e != nil {
-		log.Fatal(e)
-	}
+	a := openDesktop(filepath.Join(root, "心笔AI"))
 	defer a.close()
 	if e = wails.Run(a.window()); e != nil {
 		log.Print(e)

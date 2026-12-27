@@ -70,7 +70,7 @@ func (a *App) FinalizeChapter(p string, req StoryFinal) (Chapter, error) {
 	if _, err = tx.Exec("INSERT OR REPLACE INTO story_finals VALUES(?,?,0)", ch.ID, ch.RevisionID); err != nil {
 		return ch, err
 	}
-	if _, err = tx.Exec("UPDATE summaries SET stale=1 WHERE chapter IN(SELECT id FROM sections WHERE sort_key>=(SELECT sort_key FROM sections WHERE id=?))", ch.ID); err != nil {
+	if err = invalidateSummaries(tx, ch.ID); err != nil {
 		return ch, err
 	}
 	if _, err = tx.Exec("INSERT INTO story_jobs VALUES(?,'待重建')", ch.RevisionID); err != nil {

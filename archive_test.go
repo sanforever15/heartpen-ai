@@ -3,7 +3,9 @@ package main
 import (
 	"bytes"
 	"compress/gzip"
+	"crypto/sha256"
 	"encoding/json"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -11,6 +13,56 @@ import (
 	"testing"
 	"time"
 )
+
+func TestImportPreviewMatchesBook(t *testing.T) {
+	a, e := openApp(t.TempDir())
+	must(t, e)
+	defer a.close()
+	for _, split := range []bool{true, false} {
+		text := "\ufeff序言\r\n第一章 雨夜\r\n风🌧\n## 尾声\nChapter 3\n完"
+		before, e := a.PreviewSections(text, split)
+		must(t, e)
+		if split && (len(before) != 4 || before[1].Words != 2 || before[2].Words != 0) || !split && len(before) != 1 {
+			t.Fatal(before)
+		}
+		p, e := a.CommitImport(Project{Title: "旧稿", Mode: "长篇"}, text, split)
+		must(t, e)
+		after, e := a.ListSections(p.ID)
+		must(t, e)
+		if len(after) != len(before) {
+			t.Fatal(after)
+		}
+		for i, s := range before {
+			if s.Title != after[i].Title || s.Words != after[i].Words {
+				t.Fatal(s, after[i])
+			}
+		}
+	}
+	if _, e = a.PreviewSections("\x00", true); e == nil {
+		t.Fatal("错误编码通过预览")
+	}
+}
+
+func TestArchiveDisclosure(t *testing.T) {
+	a, p, c := storyFixture(t, 1)
+	ch := memoryFinal(t, a, p, c[0], "山雨")
+	must(t, a.SaveSummary(p, StorySummary{Chapter: c[0], Revision: ch.RevisionID, Observer: "读者", Text: "门外有人"}))
+	current, e := a.archive(p)
+	must(t, e)
+	extended, _, e := a.extendedArchive(p)
+	must(t, e)
+	old := bytes.Replace(current[65:], []byte(`"Format":2`), []byte(`"Format":1`), 1)
+	legacy := append([]byte(fmt.Sprintf("%x\n", sha256.Sum256(old))), old...)
+	for i, data := range [][]byte{current, extended, legacy} {
+		book, e := a.restore(data)
+		must(t, e)
+		s, e := a.GetSummary(book.ID, c[0], "读者")
+		must(t, e)
+		if i == 2 && (!s.Stale || s.Text != "") || i != 2 && (s.Stale || s.Text != "门外有人") {
+			t.Fatal(i, s)
+		}
+	}
+}
 
 func TestArchiveExportGuard(t *testing.T) {
 	a, e := openApp(t.TempDir())

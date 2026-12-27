@@ -46,7 +46,11 @@ function Shelf(){
           <p className="sm">{p.summary.slice(0,100)||'暂无梗概'}</p>
           {p.target>0&&<div className="progress"><i style={{width:Math.min(p.words*100/p.target,100)+'%'}}/></div>}
           <p className="muted sm">{p.words.toLocaleString()} {p.target>0&&' / '+p.target.toLocaleString()} 字</p>
-          {p.status!=='异常'&&<div className="row gap-sm wrap">
+          {p.status==='异常'?<div className="row gap-sm wrap">
+            <button className="btn sm" onClick={()=>run(async()=>{if(await api.ExportReadable(p.id))showToast('可读正文已导出')})}>尝试只读导出</button>
+            <button className="btn sm" onClick={()=>{setReport('');back(true)}}>从备份恢复</button>
+            <button className="btn sm" onClick={()=>run(refresh)}>重试</button>
+          </div>:<div className="row gap-sm wrap">
             {tab==='在写'?<>
               <button className="btn primary sm" onClick={()=>run(()=>openBook(p.id))}>继续写作</button>
               <button className="btn sm" onClick={()=>setEdit(p)}>编辑</button>
@@ -87,12 +91,25 @@ function Import({onClose}){
   const [text,set]=useState('')
   const [split,divide]=useState(true)
   const [enc,encoding]=useState('UTF-8')
-  return <Modal title="导入旧稿" onClose={onClose} footer={<button className="btn primary" disabled={!title.trim()||!text} onClick={()=>run(async()=>{const p=await api.CommitImport({title,mode:split?'长篇':'短篇'},text,split);await openBook(p.id)})}>创建新作品</button>}>
+  const [preview,show]=useState([])
+  const [error,fail]=useState('')
+  useEffect(()=>{
+    let live=true
+    show([]);fail('')
+    if(text)api.PreviewSections(text,split).then(rows=>{if(live)show(rows)}).catch(e=>{if(live)fail(String(e))})
+    return ()=>{live=false}
+  },[text,split])
+  return <Modal title="导入旧稿" onClose={onClose} footer={<button className="btn primary" disabled={!title.trim()||!preview.length} onClick={()=>run(async()=>{const p=await api.CommitImport({title,mode:split?'长篇':'短篇'},text,split);await openBook(p.id)})}>确认导入为新作品</button>}>
     <div className="row gap"><select className="select" aria-label="文件编码" value={enc} onChange={e=>{encoding(e.target.value);set('')}}><option>UTF-8</option><option>GBK</option><option>Big5</option></select>
-    <button className="btn" onClick={()=>run(async()=>set(await api.PreviewImport(enc)))}>选择 TXT / Markdown</button></div>
+    <button className="btn" onClick={()=>run(async()=>{const next=await api.PreviewImport(enc);if(next&&next!==text){show([]);set(next)}})}>选择 TXT / Markdown</button></div>
     <label className="label">书名<input className="input" value={title} onChange={e=>type(e.target.value)}/></label>
-    <label><input type="checkbox" checked={split} onChange={e=>divide(e.target.checked)}/>按“第X章”、Chapter 或 Markdown 标题分章</label>
-    {text&&<><p className="muted mt">{text.length} 字符，开头预览</p><pre style={{whiteSpace:'pre-wrap'}}>{text.slice(0,600)}</pre></>}
+    <label><input type="checkbox" checked={split} onChange={e=>{show([]);divide(e.target.checked)}}/>按“第X章”、Chapter 或 Markdown 标题分章</label>
+    {error&&<p role="alert" className="callout bad">{error}</p>}
+    {text&&!error&&<><p role="status" className="mt">{preview.length?`共 ${preview.length} 章 · 正文 ${preview.reduce((n,s)=>n+s.words,0).toLocaleString()} 字`:'正在核对分章…'}</p>
+      <ol aria-label="分章预览" style={{maxHeight:190,overflow:'auto',paddingLeft:36}}>
+        {preview.map((s,i)=><li key={i} style={{overflowWrap:'anywhere'}}>{s.title} · {s.words?s.words+' 字':'空章'}</li>)}
+      </ol>
+      <details><summary>查看原稿开头</summary><pre style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{text.slice(0,600)}</pre></details></>}
   </Modal>
 }
 

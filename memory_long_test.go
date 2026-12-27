@@ -19,6 +19,27 @@ func memoryFinal(t *testing.T, a *App, p, id, text string, facts ...StoryEntry) 
 	return ch
 }
 
+func TestDisclosureChange(t *testing.T) {
+	a, p, c := storyFixture(t, 4)
+	hero, e := a.SaveCharacter(p, StoryEntry{Name: "萧陌", From: c[0], Read: c[0]})
+	must(t, e)
+	ch := memoryFinal(t, a, p, c[2], "渡客过江。")
+	must(t, a.SaveSummary(p, StorySummary{Chapter: c[2], Revision: ch.RevisionID, Observer: "读者", Text: "渡客真名是萧陌。"}))
+	hero.From, hero.Read = c[1], c[3]
+	_, e = a.SaveCharacter(p, hero)
+	must(t, e)
+	got, e := a.prompt(AIRequest{ProjectID: p, ChapterID: c[2], Version: ch.Version, Observer: "读者", Task: "构思", Text: "下一场怎么写", Limit: 1024}, Provider{})
+	must(t, e)
+	if strings.Contains(got, "萧陌") {
+		t.Fatal(got)
+	}
+	s, e := a.GetSummary(p, c[2], "读者")
+	must(t, e)
+	if !s.Stale || s.Text != "" {
+		t.Fatal(s)
+	}
+}
+
 func TestMemoryDependents(t *testing.T) {
 	a, p, ids := storyFixture(t, 4)
 	memoryFinal(t, a, p, ids[0], "序章。")

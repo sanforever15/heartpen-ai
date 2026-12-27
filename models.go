@@ -24,15 +24,17 @@ func (a *App) initModels() error {
 	m.once.Do(func() {
 		m.active = make(map[string]context.CancelFunc)
 		m.previews = make(map[string]AIPreview)
-		_, m.err = a.db.Exec(`CREATE TABLE IF NOT EXISTS model_provider(id TEXT PRIMARY KEY, config TEXT NOT NULL);
+		_, m.err = a.db.Exec(`UPDATE model_usage SET status='待核对' WHERE status='预留'`)
+	})
+	return m.err
+}
+
+const modelSchema = `CREATE TABLE IF NOT EXISTS model_provider(id TEXT PRIMARY KEY, config TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS model_task(task TEXT PRIMARY KEY, provider TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS model_budget(currency TEXT PRIMARY KEY, amount REAL, hard INTEGER);
  CREATE TABLE IF NOT EXISTS model_usage(id TEXT PRIMARY KEY, project TEXT, stamp TEXT, provider TEXT, task TEXT, currency TEXT, status TEXT, cost REAL, input INTEGER, output INTEGER);
  CREATE TABLE IF NOT EXISTS model_payments(id TEXT PRIMARY KEY REFERENCES model_usage(id),paid REAL NOT NULL CHECK(paid BETWEEN 0 AND 1e9),checked TEXT NOT NULL);
- UPDATE model_usage SET status='待核对' WHERE status='预留'`)
-	})
-	return m.err
-}
+ CREATE TABLE IF NOT EXISTS model_ops(op TEXT PRIMARY KEY,preview TEXT,run TEXT);`
 
 func (a *App) stopModels() {
 	a.models.Lock()

@@ -70,12 +70,7 @@ func (a *App) libraryDB(book string) (*sql.DB, error) {
 	if book == "" || book != a.activeProject() {
 		return nil, errors.New("请先打开当前作品")
 	}
-	db, err := a.project(book)
-	if err != nil {
-		return nil, err
-	}
-	_, err = db.Exec(librarySchema)
-	return db, err
+	return a.project(book)
 }
 
 func (a *App) SearchCatalog(book, q string, online bool) (CatalogResult, error) {

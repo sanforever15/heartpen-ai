@@ -5,9 +5,31 @@ export function editBlocks(old:Block[], value:string) {
   let left=0, end=lines.length, last=old.length
   while(left<end && old[left]?.text===lines[left]) left++
   while(end>left && last>left && old[last-1].text===lines[end-1]) { end--; last-- }
-  return lines.map((text,i)=>({
-    id: i>=end ? old[last+i-end].id : i<last ? old[i].id : crypto.randomUUID(), text
-  }))
+  // 批量粘贴时先认出唯一的原段。只有相邻锚点间一对一的修改才沿用旧标识。
+  const positions=new Map<string,number>()
+  const seen=new Set<string>()
+  for(let i=left;i<last;i++){
+    const text=old[i].text
+    positions.set(text,positions.has(text)?-1:i)
+  }
+  for(let i=left;i<end;i++){
+    if(seen.has(lines[i]))positions.set(lines[i],-1)
+    seen.add(lines[i])
+  }
+  const matches=lines.slice(left,end).map(text=>positions.get(text)??-1)
+  const used=new Set(matches)
+  return lines.map((text,i)=>{
+    if(i<left)return old[i]
+    if(i>=end)return old[last+i-end]
+    const k=i-left
+    let j=matches[k]
+    if(j<0){
+      const before=k===0?left-1:matches[k-1]
+      const after=i+1===end?last:matches[k+1]
+      if((k===0||before>=0)&&after===before+2&&!used.has(before+1))j=before+1
+    }
+    return {id:j<0?crypto.randomUUID():old[j].id,text}
+  })
 }
 
 // 每章只保留一个在途请求。失败保留原操作号，确认后再送出最新输入。

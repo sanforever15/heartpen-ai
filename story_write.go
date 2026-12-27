@@ -72,6 +72,9 @@ func (a *App) saveStory(p string, e StoryEntry, kind string) (StoryEntry, error)
 	if err = writeStory(tx, &e); err != nil {
 		return e, err
 	}
+	if err = invalidateSummaries(tx, e.From); err != nil {
+		return e, err
+	}
 	return e, tx.Commit()
 }
 func writeStory(tx *sql.Tx, e *StoryEntry) error {
@@ -164,6 +167,16 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 	}
 	// 习得是单次事件，作者改正日期时，旧日期不应继续授予能力。
 	if e.Kind == "关系" && e.Name == "习得" {
+		var previous string
+		err = tx.QueryRow("SELECT chapter FROM story_entries WHERE id=? AND json_extract(body,'$.name')='习得'", e.ID).Scan(&previous)
+		if err != nil && err != sql.ErrNoRows {
+			return err
+		}
+		if previous != "" && order[previous] < order[e.From] {
+			if err = invalidateSummaries(tx, previous); err != nil {
+				return err
+			}
+		}
 		if _, err = tx.Exec("UPDATE story_entries SET chapter=? WHERE id=? AND json_extract(body,'$.name')='习得'", e.From, e.ID); err != nil {
 			return err
 		}
@@ -176,6 +189,12 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 		return validateStoryEdges(tx, order, e.From)
 	}
 	return nil
+}
+
+func invalidateSummaries(tx *sql.Tx, chapter string) error {
+	_, err := tx.Exec(`UPDATE summaries SET stale=1 WHERE stale=0 AND chapter IN
+ (SELECT id FROM sections WHERE sort_key>=(SELECT sort_key FROM sections WHERE id=?))`, chapter)
+	return err
 }
 func validateStoryEdges(tx *sql.Tx, order map[string]int, start string) error {
 	rows, err := tx.Query("SELECT DISTINCT chapter FROM story_entries WHERE json_extract(body,'$.kind') IN ('关系','路线')")
@@ -315,6 +334,9 @@ func (a *App) MergeCharacters(p, c, src, dst, alias, detail, token string) error
 	if err = validateStoryEdges(tx, order, c); err != nil {
 		return err
 	}
+	if err = invalidateSummaries(tx, c); err != nil {
+		return err
+	}
 	return tx.Commit()
 }
 
@@ -360,12 +382,12 @@ func (a *App) UndoMerge(p, dst, token string) error {
 	if err = a.confirmation.consume(tx, token, "撤销合并", p, dst); err != nil {
 		return err
 	}
-	result, err := tx.Exec("DELETE FROM story_merges WHERE dst=?", dst)
-	if err != nil {
+	var chapter string
+	if err = tx.QueryRow("DELETE FROM story_merges WHERE dst=? RETURNING chapter", dst).Scan(&chapter); err != nil {
 		return err
 	}
-	if n, _ := result.RowsAffected(); n == 0 {
-		return errors.New("此人物没有合并记录")
+	if err = invalidateSummaries(tx, chapter); err != nil {
+		return err
 	}
 	return tx.Commit()
 }

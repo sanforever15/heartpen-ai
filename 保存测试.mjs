@@ -1,6 +1,14 @@
 import assert from 'node:assert/strict'
 import { editBlocks, writer } from './src/desktop.ts'
 const seed = [{id:'a',text:'风'}, {id:'b',text:'雨'}]
+const old=[{id:'a',text:'甲'},{id:'b',text:'乙'},{id:'c',text:'丙'}]
+const bulk=editBlocks(old,'序\n甲\n乙改\n丙')
+assert.deepEqual(bulk.slice(1).map(b=>b.id),['a','b','c'])
+assert.deepEqual(editBlocks(old,'乙\n甲\n丙').map(b=>b.id),['b','a','c'])
+const ambiguous=editBlocks(old,'新一\n新二\n丙')
+assert.ok(!ambiguous.some(b=>['a','b'].includes(b.id)))
+const repeated=editBlocks(old,'序\n甲\n甲\n乙改\n丙')
+assert.equal(new Set(repeated.map(b=>b.id)).size,repeated.length)
 const next = editBlocks(seed,'风\n云\n雨')
 assert.equal(next[2].id,'b')
 assert.equal(editBlocks(next,'风\n云🌧\n雨')[1].id,next[1].id)

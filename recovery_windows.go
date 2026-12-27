@@ -1,9 +1,11 @@
 package main
 
 import (
+	"context"
 	"database/sql"
 	"errors"
 	"fmt"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"golang.org/x/sys/windows"
 	"net/url"
 	"os"
@@ -45,7 +47,58 @@ func readOnlyDB(path string) (*sql.DB, error) {
 	return db, nil
 }
 
+func openDesktop(root string) *App {
+	a, err := openApp(root)
+	if err == nil {
+		if a.readOnly {
+			return a
+		}
+		if _, err = a.GetPreferences(); err == nil {
+			return a
+		}
+		a.close()
+		err = fmt.Errorf("无法读取应用偏好，请保留应用库并检查备份。%w", err)
+	}
+	return &App{ctx: context.Background(), root: root, books: make(map[string]*sql.DB), readOnly: true, recovery: err.Error()}
+}
+
 type Reader struct{ app *App }
+
+func (r *Reader) RecoveryReason() string { return r.app.recovery }
+func (r *Reader) PickFolder() (bool, error) {
+	a := r.app
+	if a.recovery == "" {
+		return false, errors.New("仅启动恢复时可选择目录")
+	}
+	path, e := runtime.OpenDirectoryDialog(a.ctx, runtime.OpenDialogOptions{Title: "只读打开作品库所在目录"})
+	if e != nil || path == "" {
+		return false, e
+	}
+	files, e := os.ReadDir(path)
+	if e != nil {
+		return false, e
+	}
+	for _, f := range files {
+		id, ok := strings.CutSuffix(f.Name(), ".db")
+		if ok && validBook.MatchString(id) && !f.IsDir() {
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			for _, db := range a.books {
+				db.Close()
+			}
+			clear(a.books)
+			a.root = path
+			return true, nil
+		}
+	}
+	return false, errors.New("该目录没有心笔作品库，请选择含作品数据库的文件夹")
+}
+
+func (a *App) ExportReadable(id string) (bool, error) {
+	reader := &App{ctx: a.ctx, root: a.root, books: make(map[string]*sql.DB), readOnly: true}
+	defer reader.close()
+	return reader.ExportProject(id, "", false)
+}
 
 func (r *Reader) ListProjects() ([]Project, error)         { return r.app.ListProjects() }
 func (r *Reader) ListSections(p string) ([]Section, error) { return r.app.ListSections(p) }
@@ -54,20 +107,25 @@ func (r *Reader) ExportProject(p, c string, md bool) (bool, error) {
 	return r.app.ExportProject(p, c, md)
 }
 
-const formatVersion = 2
+const formatVersion = 3
 
 // 下标即目标格式。旧版可能已建好部分表，但仍标为格式 1。
 var applicationSteps = [formatVersion + 1]string{
 	1: `CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,data TEXT NOT NULL);
  INSERT OR IGNORE INTO preferences VALUES(1,'{"fontSize":17,"lineHeight":2,"offline":false}');`,
 	2: "CREATE TABLE IF NOT EXISTS editor_positions(project TEXT,chapter TEXT,version INTEGER,start INTEGER,finish INTEGER,PRIMARY KEY(project,chapter));",
+	3: modelSchema,
 }
 
 var storySteps = [formatVersion + 1]string{
 	1: schema,
 	2: "DROP TRIGGER IF EXISTS story_changed; DROP TRIGGER IF EXISTS story_reordered;" + storySchema +
 		"INSERT OR IGNORE INTO story_dependencies SELECT * FROM summary_sources_now;",
+	// 旧库无法判断哪些受限视角的摘要已因披露时间变动而过时。
+	3: librarySchema + runSchema + invalidateOldSummaries,
 }
+
+const invalidateOldSummaries = "UPDATE summaries SET stale=1 WHERE observer<>'作者';"
 
 func migrationSQL(steps [formatVersion + 1]string, from int) (string, error) {
 	var sql strings.Builder

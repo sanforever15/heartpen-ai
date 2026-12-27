@@ -3,7 +3,7 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:LOCALAPPDATA 'Programs\心笔AI'
 $exe = Join-Path $root '心笔AI.exe'
 $previous = Join-Path $root '上一版.exe'
-$known = Join-Path $root '格式2程序校验值.txt'
+$known = Join-Path $root '格式3程序校验值.txt'
 $source = Join-Path $PSScriptRoot '心笔AI.exe'
 $extras = '第三方许可.txt','准备向量模型.ps1','启动本地写作.ps1'
 if ($Rollback) {
@@ -12,7 +12,7 @@ if ($Rollback) {
     $data = Join-Path $env:APPDATA '心笔AI'
     if ((Test-Path -LiteralPath $data) -and (Get-ChildItem -LiteralPath $data -Filter '*.db' -File)) {
         if (!(Test-Path -LiteralPath $known) -or (Get-Content -LiteralPath $known) -notcontains (Get-FileHash -LiteralPath $source).Hash) {
-            throw '检测到已有数据库，无法确认上一版支持格式 2。已保留当前程序和作品，请使用兼容版本。'
+            throw '检测到已有数据库，无法确认上一版支持格式 3。已保留当前程序和作品，请使用兼容版本。'
         }
     }
 } elseif ((Get-FileHash -LiteralPath $source).Hash -ne (Get-Content -LiteralPath (Join-Path $PSScriptRoot '程序校验值.txt') -Raw).Trim()) {

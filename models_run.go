@@ -196,15 +196,10 @@ func (a *App) PreviewContext(q AIRequest) (AIPreview, error) {
 }
 
 const runSchema = `CREATE TABLE IF NOT EXISTS ai_runs(id TEXT PRIMARY KEY, thread TEXT, chapter TEXT, data TEXT, before_json TEXT, apply_op TEXT, undo_op TEXT);
- CREATE INDEX IF NOT EXISTS ai_thread ON ai_runs(thread)`
+ CREATE INDEX IF NOT EXISTS ai_thread ON ai_runs(thread);`
 
 func (a *App) runDB(project string) (*sql.DB, error) {
-	db, e := a.project(project)
-	if e != nil {
-		return nil, e
-	}
-	_, e = db.Exec(runSchema)
-	return db, e
+	return a.project(project)
 }
 func (a *App) StartRun(id, token, op string) (string, error) {
 	a.models.Lock()
@@ -216,12 +211,8 @@ func (a *App) StartRun(id, token, op string) (string, error) {
 		return "", errors.New("操作号或确认凭据无效")
 	}
 	// 重载后按操作号去重，计费不明时禁止自动重发。
-	_, e := a.db.Exec("CREATE TABLE IF NOT EXISTS model_ops(op TEXT PRIMARY KEY,preview TEXT,run TEXT)")
-	if e != nil {
-		return "", e
-	}
 	var old, run string
-	e = a.db.QueryRow("SELECT preview,run FROM model_ops WHERE op=?", op).Scan(&old, &run)
+	e := a.db.QueryRow("SELECT preview,run FROM model_ops WHERE op=?", op).Scan(&old, &run)
 	if e == nil {
 		if old != id+token {
 			return "", errors.New("操作号已使用")

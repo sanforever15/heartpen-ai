@@ -10,6 +10,7 @@ import (
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	com "golang.org/x/sys/windows"
 	"os"
+	"path/filepath"
 	osruntime "runtime"
 	"strings"
 	"testing"
@@ -25,6 +26,7 @@ func TestDesktop(t *testing.T) {
 	a, e := openApp(root)
 	must(t, e)
 	second := os.Getenv("HEARTPEN_TEST_READER") == "1"
+	recovery := os.Getenv("HEARTPEN_TEST_READER") == "2"
 	graph := !second && os.Getenv("HEARTPEN_TEST_GRAPH") == "1"
 	novel := !second && os.Getenv("HEARTPEN_TEST_NOVEL") != ""
 	if graph || novel {
@@ -62,14 +64,21 @@ func TestDesktop(t *testing.T) {
 		'left','n'||(x%1000+1),'right','n'||(1001+(x+x/1000)%1000),'layer','人际') FROM n`, b.LastID)
 		must(t, err)
 	}
-	if second {
-		defer a.close()
+	if second || recovery {
 		b, e := a.CreateProject(Project{Title: "双窗口", Mode: "短篇"})
 		must(t, e)
 		_, e = a.SaveDraft(b.ID, b.LastID, 0, []Block{{"p", "只读验证"}}, newID())
 		must(t, e)
-		a, e = openApp(root)
-		must(t, e)
+		if recovery {
+			a.close()
+			must(t, os.WriteFile(filepath.Join(root, "应用.db"), []byte("损坏样本"), 0600))
+		} else {
+			defer a.close()
+		}
+		a = openDesktop(root)
+		if !a.readOnly || (a.recovery != "") != recovery {
+			t.Fatal("只读入口错误")
+		}
 	}
 	if novel {
 		a.close()
@@ -117,10 +126,12 @@ func TestDesktop(t *testing.T) {
  const input=(el,text)=>{Object.getOwnPropertyDescriptor(Object.getPrototypeOf(el),'value').set.call(el,text);el.dispatchEvent(new Event('input',{bubbles:true}))}
  try{
  if(window.go.main.Reader){
+ if(await window.go.main.Reader.RecoveryReason())await wait(()=>button("选择作品目录"),"未显示恢复入口")
  await click("双窗口")
  await click("双窗口")
  if(!button('第一章'))throw Error('只读目录被清空')
  await wait(()=>document.querySelector('article')?.innerText.includes('只读验证'),'只读窗口未显示最新正文')
+ if(await window.go.main.Reader.RecoveryReason())await wait(()=>button("导出全书"),"未显示全书导出")
  if(window.go.main.App || document.querySelector('textarea') || window.go.main.Reader.SaveDraft)throw Error('只读窗口暴露编辑能力')
  window.runtime.EventsEmit('smoke:result','通过')
  return
@@ -188,6 +199,17 @@ func TestDesktop(t *testing.T) {
  window.runtime.EventsEmit('smoke:result','通过',message)
  return
  }
+ await click('导入旧稿')
+ const chooseFile=window.go.main.App.PreviewImport
+ window.go.main.App.PreviewImport=async()=>'第一章 雨夜\n风🌧\n第二章 晴'
+ await click('选择 TXT / Markdown')
+ await wait(()=>document.querySelectorAll('[aria-label="分章预览"] li').length===2,'未展示分章结果')
+ if(!document.querySelector('[aria-label="分章预览"]').innerText.includes('空章'))throw Error('未提示空章')
+ document.querySelector('.modal input[type=checkbox]').click()
+ await wait(()=>document.querySelectorAll('[aria-label="分章预览"] li').length===1,'取消分章后没有重新预览')
+ window.go.main.App.PreviewImport=chooseFile
+ document.querySelector('.modal [aria-label="关闭"]').click()
+ await wait(()=>!document.querySelector('.modal'),'预览未关闭')
  await click("新建作品")
  input(document.querySelector(".modal input"),"雾港")
  await click("创建并开始写作")
@@ -243,7 +265,6 @@ func TestDesktop(t *testing.T) {
  await chapter("第一章")
  if(area().value!=='第一行🌧\n第二行')throw Error('快速切章丢稿')
  }
- input(area(),'新序\n第一行🌧\n第二行')
  input(area(),'新序\n第一行🌧\n第二行改')
  await click('历史')
  const oldLines=()=>document.querySelectorAll('main label input[type=checkbox]')
@@ -302,7 +323,7 @@ func TestDesktop(t *testing.T) {
 	default:
 		t.Fatal("未收到测试结果")
 	}
-	if second || graph || novel {
+	if second || recovery || graph || novel {
 		return
 	}
 	a, e = openApp(root)

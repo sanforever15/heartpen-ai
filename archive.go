@@ -28,6 +28,11 @@ type Archive struct {
 	Rows   map[string][][]any
 }
 
+type extendedHeader struct {
+	Project
+	Format int
+}
+
 // 固定清单排除密钥、素材、索引与模型会话。恢复时仅重建应用定义的表。
 var archiveTables = []string{"sections", "drafts", "revisions", "story_entries", "story_merges", "story_finals", "summaries", "story_jobs"}
 
@@ -48,7 +53,7 @@ func (a *App) archive(id string) ([]byte, error) {
 		return nil, e
 	}
 	defer tx.Rollback()
-	data := Archive{1, p, map[string][][]any{}}
+	data := Archive{2, p, map[string][][]any{}}
 	for _, name := range archiveTables {
 		e = walkArchiveRows(tx, "SELECT * FROM "+name, func(values []any) error {
 			data.Rows[name] = append(data.Rows[name], values)
@@ -84,7 +89,7 @@ func verify(data []byte) (ar Archive, e error) {
 	if e = verifyChecksum(data); e != nil {
 		return ar, e
 	}
-	if e = json.Unmarshal(data[65:], &ar); e != nil || ar.Format != 1 || !validProject(ar.Book) {
+	if e = json.Unmarshal(data[65:], &ar); e != nil || (ar.Format != 1 && ar.Format != 2) || !validProject(ar.Book) {
 		return ar, errors.New("备份格式不兼容")
 	}
 	return ar, nil
@@ -105,9 +110,11 @@ func (a *App) restore(data []byte) (Project, error) {
 		limit = &io.LimitedReader{R: z, N: expandedLimit + 1}
 		scan = bufio.NewScanner(limit)
 		scan.Buffer(nil, recordLimit)
-		if !scan.Scan() || json.Unmarshal(scan.Bytes(), &ar.Book) != nil || !validProject(ar.Book) {
+		var header extendedHeader
+		if !scan.Scan() || json.Unmarshal(scan.Bytes(), &header) != nil || !validProject(header.Project) || (header.Format != 0 && header.Format != 2) {
 			return Project{}, errors.New("扩展备份格式无效")
 		}
+		ar.Book, ar.Format = header.Project, header.Format
 	} else {
 		var e error
 		ar, e = verify(data)
@@ -132,6 +139,11 @@ func (a *App) restore(data []byte) (Project, error) {
 			}
 			if limit.N == 0 {
 				return errors.New("备份展开过大")
+			}
+		}
+		if ar.Format < 2 {
+			if _, e := tx.Exec(invalidateOldSummaries); e != nil {
+				return e
 			}
 		}
 		var valid bool
@@ -228,8 +240,8 @@ func (a *App) extendedArchive(id string) ([]byte, string, error) {
 	if e = tx.QueryRow("SELECT * FROM project_meta WHERE id=?", id).Scan(&p.ID, &p.Title, &p.Mode, &p.Genre, &p.Summary, &p.Target, &p.Status, &p.LastID, &p.Edited); e != nil {
 		return nil, "", e
 	}
-	// 临时白名单和缺失的空表仅在此快照中使用，事务结束后回滚。
-	if _, e = tx.Exec(librarySchema+runSchema+`;
+	// 临时白名单仅在此快照中使用，事务结束后回滚。
+	if _, e = tx.Exec(`
  CREATE TEMP TABLE transferable AS SELECT source_id FROM grants g WHERE `+localRights+` AND json_extract(g.rights,'$.export')=1;
  CREATE TEMP TABLE transferable_notes AS SELECT note_id FROM note_sources GROUP BY note_id HAVING count(*)=sum(source_id IN (SELECT source_id FROM transferable))`, libraryToday()); e != nil {
 		return nil, "", e
@@ -259,7 +271,7 @@ func (a *App) extendedArchive(id string) ([]byte, string, error) {
 		_, err = z.Write(append(line, '\n'))
 		return err
 	}
-	if e = put(p); e != nil {
+	if e = put(extendedHeader{p, 2}); e != nil {
 		return nil, "", e
 	}
 	var excluded []string
@@ -296,9 +308,6 @@ func (a *App) extendedArchive(id string) ([]byte, string, error) {
 }
 
 func restoreExtended(tx *sql.Tx, scan *bufio.Scanner) error {
-	if _, e := tx.Exec(librarySchema + runSchema); e != nil {
-		return e
-	}
 	var book string
 	if e := tx.QueryRow("SELECT id FROM project_meta").Scan(&book); e != nil {
 		return e
@@ -526,6 +535,18 @@ func (a *App) PreviewImport(enc string) (string, error) {
 		return "", errors.New("请检查文件编码")
 	}
 	return string(data), nil
+}
+func (a *App) PreviewSections(text string, split bool) ([]Section, error) {
+	sections, blocks, err := splitText(text, split)
+	if err != nil {
+		return nil, err
+	}
+	for i, b := range blocks {
+		if _, sections[i].Words, err = encodeBlocks(b); err != nil {
+			return nil, fmt.Errorf("第 %d 章：%w", i+1, err)
+		}
+	}
+	return sections, nil
 }
 func (a *App) CommitImport(p Project, text string, split bool) (Project, error) {
 	s, b, e := splitText(text, split)

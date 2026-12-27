@@ -202,9 +202,16 @@ func TestStoryCorrectLearningDate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	final := memoryFinal(t, a, p, c[1], "沈砚进山。")
+	must(t, a.SaveSummary(p, StorySummary{Chapter: c[1], Revision: final.RevisionID, Observer: "读者", Text: "沈砚已经习得听火诀。"}))
 	e.From = c[2]
 	if _, err = a.SaveRelation(p, e); err != nil {
 		t.Fatal(err)
+	}
+	s, err := a.GetSummary(p, c[1], "读者")
+	must(t, err)
+	if !s.Stale || s.Text != "" {
+		t.Fatal("提前习得的旧摘要仍生效", s)
 	}
 	ch, err := a.readChapter(p, c[1])
 	if err != nil {

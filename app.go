@@ -20,6 +20,7 @@ import (
 type App struct {
 	lock         *os.File
 	readOnly     bool
+	recovery     string
 	ctx          context.Context
 	root         string
 	db           *sql.DB
@@ -263,7 +264,10 @@ func (a *App) metadata(id string) (p Project, e error) {
 }
 func (a *App) ListProjects() ([]Project, error) {
 	list := []Project{}
-	files, e := os.ReadDir(a.root)
+	a.mu.Lock()
+	root := a.root
+	a.mu.Unlock()
+	files, e := os.ReadDir(root)
 	if e != nil {
 		return nil, e
 	}

@@ -29,7 +29,7 @@ jobs:
         run: |
           npm install --global pnpm@11.25.0
           if ($LASTEXITCODE) { throw '安装 pnpm 失败' }
-          pnpm install --frozen-lockfile
+          pnpm install --frozen-lockfile --ignore-scripts
       - name: 保存与分句测试
         run: |
           node 保存测试.mjs

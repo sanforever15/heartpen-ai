@@ -9,7 +9,7 @@
 在 Windows x64 上准备 WebView2、Go 1.27.2、Node.js 24 和 pnpm。在仓库根目录执行以下命令。构建脚本直接用 Go 编译 Wails 应用，无需额外安装 Wails 命令行。
 
 ```powershell
-pnpm install --frozen-lockfile
+pnpm install --frozen-lockfile --ignore-scripts
 .\构建.ps1
 & '.\build\bin\心笔AI.exe'
 ```
@@ -37,7 +37,7 @@ pnpm install --frozen-lockfile
 
 ## 前端开发
 
-后续前端统一使用 **React + TypeScript + Vite**。在项目根目录运行 `pnpm install --frozen-lockfile` 安装锁定依赖，`pnpm dev` 启动开发服务，`pnpm build` 生成前端构建产物。
+后续前端统一使用 **React + TypeScript + Vite**。在项目根目录运行 `pnpm install --frozen-lockfile --ignore-scripts` 安装锁定依赖，`pnpm dev` 启动开发服务，`pnpm build` 生成前端构建产物。
 
 新增页面沿用 `src/pages` 与 `src/App.tsx` 中的页面编号。共享状态由 `src/store.tsx` 管理，复用 `src/ui.tsx` 和 `src/styles.css`。
 

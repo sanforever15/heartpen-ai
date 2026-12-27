@@ -36,11 +36,14 @@ function Story() {
   const [category,setCategory] = useState('')
   const [person,setPerson] = useState('')
   const [compare,setCompare] = useState(sections[0].id)
-  const [previous,setPrevious] = useState<any[]>([])
+  const [until,setUntil] = useState(c)
+  const [growth,setGrowth] = useState<any>()
   const [order,setOrder] = useState('story')
   const [zoom,setZoom] = useState(1)
-  const [limit,setLimit] = useState(50)
-  const [filter,setFilter] = useState({center:'',layers:[] as string[],depth:1})
+  const limit=40
+  const [offset,setOffset] = useState(0)
+  const [filter,updateFilter] = useState({center:'',layers:[] as string[],depth:1})
+  const setFilter=(value:typeof filter)=>{setOffset(0);updateFilter(value)}
   const graph = page[0] === 'G'
   const memory = page[0] === 'M'
   const number = (id:string) => sections.findIndex(s=>s.id===id)+1
@@ -51,25 +54,28 @@ function Story() {
     async function read() {
       await flush()
       const [full, limited, summary, map, issues, current] = await Promise.all([
-        api.QueryGraph(book,c,observer,{}),
-        graph ? api.QueryGraph(book,c,observer,filter) : undefined,
+        graph ? (data?.tick===tick?data.full:api.GraphChoices(book,c,observer).then(nodes=>({nodes,edges:[]}))) : api.QueryGraph(book,c,observer,{}),
+        graph ? api.QueryGraphPage(book,c,observer,filter,query,offset,limit) : undefined,
         page==='M01' && api.GetSummary(book,c,observer),
         page==='W04' && api.GetMap(book,c,observer),
         page==='M04' && api.ReviewMemory(book,c,observer),
-        author && api.ReadChapter(book,c)
+        author && (graph&&data?.tick===tick ? data.current : api.ReadChapter(book,c))
       ])
+      if(live&&graph&&offset>0&&offset>=limited.total){setOffset(0);return}
       if(live) setData({full, limited, summary, map, issues, current, tick})
     }
     read().catch(e=>live&&setError(String(e)))
     return ()=>{live=false}
-  },[tick,filter])
+  },[tick,filter,offset,graph?query:''])
   useEffect(()=>{
     if(page!=='H03'||!data)return
     let live=true
-    setPrevious([])
-    api.CharacterTimeline(book,compare,observer,person||data.full.nodes.find(e=>e.kind==='人物')?.id||'').then(items=>live&&setPrevious(items)).catch(e=>live&&showToast(String(e)))
+    const id=person||data.full.nodes.find(e=>e.kind==='人物')?.id
+    if(!id)return
+    setGrowth(null)
+    api.CompareCharacter(book,compare,until,observer,id).then(items=>live&&setGrowth(items)).catch(e=>live&&setGrowth({error:String(e)}))
     return ()=>{live=false}
-  },[person,compare,data])
+  },[person,compare,until,data])
   async function act(fn:()=>Promise<any>, text='已保存') {
     if(busy)return
     setBusy(true)
@@ -82,9 +88,10 @@ function Story() {
     finally{setBusy(false)}
   }
   const nodes:any[]=data?.full.nodes||[]
-  const edges:any[]=data?.full.edges||[]
+  const edges:any[]=data?.limited?.edges||data?.full.edges||[]
   const people=nodes.filter(e=>e.kind==='人物')
-  const name=(id:string)=>nodes.find(e=>e.id===id)?.name||''
+  const names=new Map(nodes.map(n=>[n.id,n.name]))
+  const name=(id:string)=>names.get(id)||''
   const label=(e:any)=>e.left ? [name(e.left),e.both?'↔':'→',name(e.right),'·',e.name].join(' ') : e.name
   const open=(kind:string,extra={})=>setEdit({kind,name:'',status:'已确认',from:c,layer:'人际',phase:'埋设',x:50,y:50,...extra})
   const evidence=async (e:any)=>{
@@ -136,15 +143,18 @@ function Story() {
     </div>
   </article>
   const personPicker=<select className="select" aria-label="选择人物" style={{width:200}} value={selected||''} onChange={ev=>setPerson(ev.target.value)}>{choices(people)}</select>
-  const timeline=(items:any[])=>items.length?items.map(e=><div key={e.id} className="mt">{card(e)}</div>):<p className="muted mt">当前时点暂无记录</p>
-  const matches=(e:any)=>[label(e),e.alias,e.detail].join(' ').includes(query)
-  const related=new Set(data.limited?.edges.filter(matches).flatMap(r=>[r.left,r.right]))
-  const view=data.limited?.nodes.filter(e=>matches(e)||related.has(e.id))
-  const visible=new Set(view?.map(e=>e.id))
-  const relations=data.limited?.edges.filter(r=>visible.has(r.left)&&visible.has(r.right))
-  const graphEntries=[...(relations||[]),...(view||[])]
+  const moment=(m:any)=>m.id?<article className="card" style={{overflowWrap:'anywhere'}}>
+    <h4>{m.name} {m.alias}</h4>
+    <p className="muted sm">{position(m.from)} · {m.status}</p>
+    <p style={{whiteSpace:'pre-wrap'}}>{m.detail}</p>
+    {m.proof.block&&<button className="btn sm mt-sm" onClick={()=>setProof(m.proof)}>{m.proof.stale?'证据已失效 · 查看历史原文':'查看原文证据'}</button>}
+    {m.proof.stale&&<button className="btn sm" onClick={()=>jump(m.proof.chapter,m.proof.block)}>定位来源</button>}
+  </article>:<p className="muted">当前时点暂无可见记录</p>
+  const view=data.limited?.nodes||[]
+  const endpoints=new Set(edges.flatMap(e=>[e.left,e.right]))
+  const graphEntries=graph?[...edges,...view.filter(n=>!endpoints.has(n.id))]:[]
   const bg=data.map&&[...data.map].reverse().find((x:any)=>x.kind==='地图')
-  const search=<input className="input" style={{width:225}} placeholder="搜索名称、别名、势力或内容" aria-label="搜索" value={query} onChange={ev=>setQuery(ev.target.value)}/>
+  const search=<input className="input" style={{width:225}} placeholder="搜索名称、别名、势力或内容" aria-label="搜索" value={query} onChange={ev=>{setOffset(0);setQuery(ev.target.value)}}/>
   const mapUpload=async(file:File)=>{
     if(!file)return
     if(file.size>5*1024*1024||!['image/png','image/jpeg'].includes(file.type)){showToast('请选择不超过 5 MB 的 PNG 或 JPEG 图片');return}
@@ -185,11 +195,17 @@ function Story() {
         {layers.map(l=><label className="chip" key={l}><input type="checkbox" checked={filter.layers.includes(l)} onChange={ev=>setFilter({...filter,layers:ev.target.checked?[...filter.layers,l]:filter.layers.filter(x=>x!==l)})}/>{l}</label>)}
       </div>
       <p className="sm muted mt-sm">未勾选时显示全部图层 · 按名称选择中心人物或地点</p>
+      <div className="tag-cloud mt-sm">
+        <span role="status">共 {data.limited.total} 项关系及独立节点</span>
+        <button className="btn sm" disabled={!offset} onClick={()=>setOffset(offset-limit)}>上一页</button>
+        <span>{offset/limit+1} / {Math.max(1,Math.ceil(data.limited.total/limit))}</span>
+        <button className="btn sm" disabled={offset+limit>=data.limited.total} onClick={()=>setOffset(offset+limit)}>下一页</button>
+        <button className="btn sm" onClick={()=>{setQuery('');setFilter({center:'',depth:1,layers:[]})}}>清除筛选</button>
+      </div>
       {!nodes.length?<Empty title="暂无可见节点" desc="请先建立人物、地点或势力。" action={author&&<button className="btn" onClick={()=>go('H01')}>人物名册</button>}/>:
-        page==='G01'?<Canvas nodes={view} edges={relations} select={setEdit} zoom={zoom} setZoom={setZoom}/>:
-        <div className="grid ga mt">{graphEntries.slice(0,limit).map(card)}
-          {graphEntries.length>limit&&<button className="btn" onClick={()=>setLimit(limit+50)}>再显示 50 条（共 {graphEntries.length} 条）</button>}
-        </div>}
+        !view.length?<Empty title="没有匹配的记录"/>:
+        page==='G01'?<Canvas nodes={view} edges={edges} select={setEdit} zoom={zoom} setZoom={setZoom}/>:
+        <div className="grid ga mt">{graphEntries.map(card)}</div>}
     </>}
     {page==='W04'&&<>
       <div className="map" style={bg?{backgroundImage:'url('+bg.detail+')',backgroundSize:'100% 100%'}:{}} onClick={ev=>{
@@ -213,15 +229,28 @@ function Story() {
         {page!=='H03'&&page!=='H02'?search:personPicker}
         {categoryOptions.length>0&&<select className="select" aria-label="筛选" style={{width:120}} value={category} onChange={ev=>setCategory(ev.target.value)}><option value="">全部</option>{categoryOptions.map(k=><option key={k}>{k}</option>)}</select>}
         {page==='W03'&&<Tabs items={[['story','故事顺序'],['read','披露章节']]} value={order} onChange={setOrder}/>}
+        {page==='W05'&&author&&<button className="btn" onClick={()=>open('关系',{name:'克制',layer:'技能克制'})}>新建克制规则</button>}
         {page==='W05'&&<button className="btn" onClick={()=>go('G01')}>查看克制关系</button>}
       </div>
-      {page==='H03'&&people.length>0?<div className="grid g2 mt">
-        <div><select className="select" aria-label="对比章节" value={compare} onChange={ev=>setCompare(ev.target.value)}>{sectionOptions(sections.slice(0,number(c)))}</select>
-          {timeline(previous)}</div>
-        <div><h3>当前 · {position(c)}</h3>{timeline([...nodes,...edges].filter(e=>e.id===selected||e.left===selected||e.right===selected||e.people?.includes(selected)))}</div>
+      {page==='W05'&&<Power key={tick} rules={edges.filter(r=>r.kind==='关系'&&r.name!=='习得'&&(r.name==='克制'||r.layer==='技能克制'))} label={label} edit={setEdit}/>}
+      {page==='H03'&&people.length>0?<div className="grid mt">
+        <div className="grid g2">
+          <label>起始章<select className="select" value={compare} onChange={ev=>setCompare(ev.target.value)}>{sections.slice(0,number(until)).map(s=><option key={s.id} value={s.id}>{position(s.id)} · {author&&s.title}</option>)}</select></label>
+          <label>对比章<select className="select" value={until} onChange={ev=>setUntil(ev.target.value)}>{sections.slice(number(compare)-1,number(c)).map(s=><option key={s.id} value={s.id}>{position(s.id)} · {author&&s.title}</option>)}</select></label>
+        </div>
+        {!growth?<p role="status">读取经历中…</p>:growth.error?<p role="alert">{growth.error}</p>:<>
+          {!growth.changes.length&&<p className="muted">两个时点的档案与关系没有差异。</p>}
+          {growth.changes.map(({before,after,reason})=><section key={before.id||after.id}>
+            <h4>{reason}</h4>
+            <div className="grid g2">{moment(before)}{moment(after)}</div>
+          </section>)}
+          <h3>期间经历 · {growth.events.length} 件</h3>
+          {growth.events.map(e=><div key={e.id+e.from}>{moment(e)}</div>)}
+        </>}
       </div>:!list.length?<Empty title="没有匹配的记录" desc={author?'可新建记录，或调整搜索范围。':'请检查视角或章节。'}/>:<div className="grid ga mt">{list.filter(e=>page!=='H02'||e.id===selected).map(card)}</div>}
     </>}
-    {edit&&<EntryForm entry={edit} nodes={nodes} current={data.current} busy={busy} close={()=>setEdit(null)} evidence={evidence} act={act}/>}
+    {edit&&<EntryForm entry={edit} nodes={nodes} current={data.current} busy={busy} close={()=>setEdit(null)} evidence={evidence} act={act}
+      focus={graph?(center:string)=>{setQuery('');setFilter({...filter,center});setEdit(null)}:null}/>}
     {merge&&<Modal title="合并人物" onClose={()=>setMerge(null)} footer={<button className="btn primary" disabled={!merge.from||busy} onClick={()=>act(()=>api.MergeCharacters(book,c,merge.from.id,merge.into.id,merge.alias,merge.detail),'已合并，可从目标人物撤销')}>确认合并</button>}>
       <h4>保留 {merge.into.name}，从本章起转移关联</h4>
       <label className="label">合并来源<select className="select" value={merge.from?.id||''} onChange={async ev=>{
@@ -243,8 +272,37 @@ function Story() {
   </>
 }
 
-function EntryForm({entry,nodes,current,close,busy,evidence,act}:any) {
-  const {book,chapter,sections,observer}=useApp()
+function Power({rules,label,edit}:any){
+  const {book,chapter,observer}=useApp()
+  const [id,setId]=useState(rules[0]?.id)
+  const [scene,setScene]=useState('')
+  const [result,setResult]=useState('')
+  const [busy,setBusy]=useState(false)
+  const rule=rules.find(r=>r.id===id)
+  if(!rule)return <p className="muted mt">暂无可用克制规则</p>
+  async function check(){
+    setBusy(true)
+    try{
+      const r=await api.CheckPower(book,chapter.id,observer,id,scene)
+      setResult(r.state+' · '+r.reason)
+    }catch(e){setResult(String(e))}
+    finally{setBusy(false)}
+  }
+  return <section className="card mt">
+    <div className="tag-cloud">
+      <select className="select" style={{width:280}} aria-label="克制规则" disabled={busy} value={id} onChange={ev=>{setId(ev.target.value);setResult('')}}>
+        {rules.map(r=><option key={r.id} value={r.id}>{label(r)}</option>)}
+      </select>
+      <button className="btn" onClick={()=>edit(rule)}>查看规则</button>
+    </div>
+    <p className="sm muted mt-sm">条件 · {rule.detail||'待补充'}　例外 · {rule.except||'未设置'}</p>
+    <label className="label">场景描述<input className="input" placeholder="例如，大雨倾盆，夜间结界已开启" disabled={busy} value={scene} onChange={ev=>{setScene(ev.target.value);setResult('')}}/></label>
+    <div className="tag-cloud mt-sm"><button className="btn" disabled={busy} onClick={check}>核对克制条件</button><span role="status">{result}</span></div>
+  </section>
+}
+
+function EntryForm({entry,nodes,current,close,busy,evidence,act,focus}:any) {
+  const {book,chapter,sections,observer,showToast}=useApp()
   const [e,set]=useState(()=>entry.kind==='伏笔'&&entry.id&&entry.from!==chapter.id&&observer==='作者'
     ? {...entry,from:chapter.id,block:'',revision:''} : entry)
   const author=observer==='作者'
@@ -255,6 +313,16 @@ function EntryForm({entry,nodes,current,close,busy,evidence,act}:any) {
   const field=(k:string,label:string,numeric=false)=><label className="label">{label}<input className="input" value={e[k]??''} type={numeric?'number':'text'} onChange={ev=>patch(k,numeric?Number(ev.target.value):ev.target.value)}/></label>
   const method=methods[e.kind]||'SaveWorldEntry'
   const edge=e.kind==='关系'||e.kind==='路线'
+  const power=e.kind==='关系'&&e.name!=='习得'&&(e.name==='克制'||e.layer==='技能克制')
+  const [preview,setPreview]=useState<any>()
+  const [checking,setChecking]=useState(false)
+  const hits=preview?.entry===e?preview.hits:null
+  const analyze=async()=>{
+    setChecking(true)
+    try{setPreview({entry:e,hits:await api.PreviewWorldChange(book,e)})}
+    catch(error){showToast(String(error))}
+    finally{setChecking(false)}
+  }
   const endpoints=choices(nodes.filter(n=>e.kind!=='路线'||n.kind==='地点'))
   const name=(id:string)=>nodes.find(n=>n.id===id)?.name
   const chapters=sectionOptions(sections)
@@ -263,7 +331,16 @@ function EntryForm({entry,nodes,current,close,busy,evidence,act}:any) {
     else await api[method](book,e)
   })
   return <Drawer title={(author?(e.id?'编辑':'新建'):'查看')+e.kind} onClose={close} width={465}
-    footer={<><button className="btn" onClick={close}>关闭</button>{author&&<button className="btn primary" disabled={busy||!e.name?.trim()||edge&&(!e.left||!e.right)} onClick={save}>确认保存</button>}</>}>
+    footer={<><button className="btn" onClick={close}>关闭</button>
+      {author&&(edge||worlds.includes(e.kind))&&<button className="btn" disabled={busy||checking} onClick={analyze}>预览章节影响</button>}
+      {author&&<button className="btn primary" disabled={busy||checking||!e.name?.trim()||edge&&(!e.left||!e.right)} onClick={save}>确认保存</button>}</>}>
+    {hits&&<section role="status" ref={el=>el?.scrollIntoView({block:'nearest'})} className="callout info" style={{maxHeight:210,overflow:'auto'}}>
+      <h4>可能影响 {hits.length} 章</h4>
+      {hits.map(h=><p className="sm" key={h.chapter}>
+        第 {sections.findIndex(s=>s.id===h.chapter)+1} 章 · {h.reason}
+      </p>)}
+    </section>}
+    {focus&&e.id&&<div className="tag-cloud">{(edge?[e.left,e.right]:[e.id]).map(id=><button key={id} className="btn sm" onClick={()=>focus(id)}>展开邻居 · {name(id)}</button>)}</div>}
     <fieldset disabled={!author} style={{border:0,padding:0,minWidth:0}}>
       {!e.id&&worlds.includes(e.kind)&&select('kind','类型',options(worlds))}
       {field('name',e.kind==='关系'?'关系类型（如归属、隶属、习得、克制）':e.kind==='路线'?'交通方式':'名称')}
@@ -276,14 +353,15 @@ function EntryForm({entry,nodes,current,close,busy,evidence,act}:any) {
         </div>
         {e.kind==='关系'?select('layer','图层',options(layers)):field('minutes','单程耗时（分钟，0 表示未知）',true)}
         <label className="label"><input type="checkbox" checked={!!e.both} onChange={ev=>patch('both',ev.target.checked)}/> 双向 · {name(e.left)} {e.both?'↔':'→'} {name(e.right)}</label>
-        {field('except','例外条件（段落包含此词时不提示）')}
+        {field('except',power?'克制例外（用顿号分隔，任一命中即例外）':'例外条件（段落包含此词时不提示）')}
       </>}
       {e.kind==='地点'&&<div className="grid g2">{field('x','横向百分比',true)}{field('y','纵向百分比',true)}</div>}
       {e.kind==='事件'&&field('order','故事时间顺序',true)}
       {e.kind==='伏笔'&&<div className="grid g2">{select('phase','进度',options(phases))}{select('due','预期回收',<><option value="">未设期限</option>{chapters}</>)}</div>}
       {['事件','伏笔'].includes(e.kind)&&<div className="tag-cloud mt">{people.map(n=><label key={n.id} className="chip"><input type="checkbox" checked={e.people?.includes(n.id)||false} onChange={ev=>patch('people',ev.target.checked?[...(e.people||[]),n.id]:e.people.filter(id=>id!==n.id))}/>{n.name}</label>)}</div>}
-      {e.kind==='地图'?<img alt="底图校准预览" style={{width:'100%'}} src={e.detail}/>:<label className="label">{e.kind==='人物'?'身份、目标、外貌、性格与语气':e.kind==='技能'?'境界、条件、环境与代价':e.kind==='事件'?'时间、地点与经过':edge?'条件与依据':'详细设定'}
+      {e.kind==='地图'?<img alt="底图校准预览" style={{width:'100%'}} src={e.detail}/>:<label className="label">{e.kind==='人物'?'身份、目标、外貌、性格与语气':e.kind==='技能'?'境界、条件、环境与代价':e.kind==='事件'?'时间、地点与经过':power?'克制条件（须全部满足，如 雨中、夜间）':edge?'条件与依据':'详细设定'}
         <textarea className="textarea" rows={4} value={e.detail||''} onChange={ev=>patch('detail',ev.target.value)}/></label>}
+      {author&&e.kind==='人物'&&<p className="sm muted">在档案另起一行写“变化原因：”及缘由，成长对比会单独显示。可绑定触发事件所在段落。</p>}
       {select('status','状态',options(['已确认','草案','废止',...(e.kind==='人物'?['归档']:[])]))}
       <div className="grid g2">
         {select('from','自此章起生效',chapters)}
@@ -448,7 +526,30 @@ function Summary({summary,people,busy,act}:any){
 }
 
 function Canvas({nodes,edges,select,zoom,setZoom}:any){
-  if(nodes.length>200)return <Empty title="请缩小图谱范围" desc="画布一次展示最多 200 个节点。可选择中心节点、检索名称，或切换到列表查看全部记录。"/>
+  if(nodes.length>12||edges.length>16){
+    const byId=new Map<string,any>(nodes.map(n=>[n.id,n]))
+    const groups=new Map<string,any[]>()
+    const linked=new Set<string>()
+    const node=(n:any)=><button className="btn" key={n.id} onClick={()=>select(n)}>{n.name} · {n.kind}</button>
+    for(const e of edges){
+      linked.add(e.left);linked.add(e.right)
+      const id=['归属','隶属'].includes(e.name)?e.right:e.left
+      if(!groups.has(id))groups.set(id,[])
+      groups.get(id)!.push(e)
+    }
+    return <div className="graph-box mt" style={{padding:16,maxHeight:600,overflow:'auto'}}>
+      <p className="muted sm">按所属势力或起点分组 · 单击标题折叠关系</p>
+      {[...groups].map(([id,links])=><details key={id} open className="mt">
+        <summary>{byId.get(id)?.name} · {links.length} 条关系</summary>
+        {links.map(e=><div className="tag-cloud mt-sm" key={e.id}>
+          {node(byId.get(e.left))}
+          <button className="chip" onClick={()=>select(e)}>{e.both?'←':'─'} {e.name} →</button>
+          {node(byId.get(e.right))}
+        </div>)}
+      </details>)}
+      <div className="tag-cloud mt">{nodes.filter(n=>!linked.has(n.id)).map(node)}</div>
+    </div>
+  }
   const size=Math.max(680, nodes.length*50)
   const points=new Map<string,number[]>()
   nodes.forEach((e,i)=>{

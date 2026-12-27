@@ -7,6 +7,85 @@ import (
 	"testing"
 )
 
+func checkFormat(t *testing.T, db *sql.DB, want int) {
+	t.Helper()
+	var v int
+	must(t, db.QueryRow("PRAGMA user_version").Scan(&v))
+	if v != want {
+		t.Fatalf("数据库格式为 %d，预期 %d", v, want)
+	}
+}
+
+func TestUpgradeExistingStory(t *testing.T) {
+	a, p, ids := storyFixture(t, 2)
+	ch := memoryFinal(t, a, p, ids[0], "渡船")
+	memoryFinal(t, a, p, ids[1], "彼岸")
+	db, e := a.project(p)
+	must(t, e)
+	path := filepath.Join(a.root, p+".db")
+	_, e = db.Exec("PRAGMA user_version=1")
+	must(t, e)
+	must(t, db.Close())
+	delete(a.books, p)
+	reader, e := readOnlyDB(path)
+	must(t, e)
+	checkFormat(t, reader, 1)
+	must(t, reader.Close())
+	for range 2 {
+		db, e = a.project(p)
+		must(t, e)
+		checkFormat(t, db, 2)
+		got, e := chapterRow(db, ch.ID)
+		must(t, e)
+		if got.Blocks[0] != ch.Blocks[0] || got.Version != ch.Version {
+			t.Fatal(got)
+		}
+		var n int
+		must(t, db.QueryRow("SELECT count(*) FROM story_dependencies").Scan(&n))
+		if n != 1 {
+			t.Fatal("依赖损坏", n)
+		}
+		must(t, db.Close())
+		delete(a.books, p)
+	}
+	snaps, e := filepath.Glob(path + ".记忆升级前*")
+	must(t, e)
+	if len(snaps) != 1 {
+		t.Fatal(snaps)
+	}
+}
+
+func TestUpgradeFuture(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "新版.db")
+	db, e := sql.Open("sqlite", path)
+	must(t, e)
+	_, e = db.Exec("PRAGMA user_version=999")
+	must(t, e)
+	defer db.Close()
+	if rw, e := database(path, false); e == nil {
+		rw.Close()
+		t.Fatal("新版可写")
+	}
+	if ro, e := readOnlyDB(path); e == nil {
+		ro.Close()
+		t.Fatal("新版可读")
+	}
+	checkFormat(t, db, 999)
+}
+
+func TestUpgradeGap(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "空库.db")
+	db, e := database(path, true)
+	must(t, e)
+	defer db.Close()
+	steps := applicationSteps
+	steps[1] = ""
+	if upgradeDatabase(db, path+".升级前", steps) == nil {
+		t.Fatal("跳过了缺失的迁移")
+	}
+	checkFormat(t, db, 0)
+}
+
 func TestUpgradeRejectsBrokenReference(t *testing.T) {
 	root := t.TempDir()
 	path := filepath.Join(root, "应用.db")
@@ -26,6 +105,7 @@ func TestUpgradeRejectsBrokenReference(t *testing.T) {
 	if n != 0 {
 		t.Fatal("失败的升级修改了原库")
 	}
+	checkFormat(t, db, 1)
 }
 
 func TestUpgradeAndCursor(t *testing.T) {
@@ -60,6 +140,8 @@ func TestUpgradeAndCursor(t *testing.T) {
 	defer a.close()
 	got, e := a.GetCursor(p.ID, c.ID)
 	must(t, e)
+	checkFormat(t, a.db, 2)
+	checkFormat(t, a.books[p.ID], 2)
 	if got != mark {
 		t.Fatal(got)
 	}

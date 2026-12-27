@@ -66,8 +66,11 @@ func database(path string, create bool) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	var v int
-	if e = db.QueryRow("PRAGMA user_version").Scan(&v); e == nil && v > 1 {
+	if e = db.QueryRow("PRAGMA user_version").Scan(&v); e == nil && (v < 0 || v > formatVersion) {
 		e = errors.New("数据库版本较新，请升级心笔AI")
+	}
+	if e == nil && v == 0 && !create {
+		e = errors.New("数据库缺少格式编号，请先核对备份")
 	}
 	if e == nil {
 		_, e = db.Exec("PRAGMA foreign_keys=ON; PRAGMA busy_timeout=3000; PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL;")
@@ -97,14 +100,7 @@ func openApp(root string) (*App, error) {
 		lock.Close()
 		return nil, e
 	}
-	if e = upgradeEditor(db, path); e != nil {
-		db.Close()
-		lock.Close()
-		return nil, e
-	}
-	_, e = db.Exec(`CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,data TEXT NOT NULL);
- INSERT OR IGNORE INTO preferences VALUES(1,'{"fontSize":17,"lineHeight":2,"offline":false}'); PRAGMA user_version=1;`)
-	if e != nil {
+	if e = upgradeDatabase(db, path+".升级前", applicationSteps); e != nil {
 		db.Close()
 		lock.Close()
 		return nil, e
@@ -167,7 +163,7 @@ func (a *App) project(id string) (*sql.DB, error) {
 	} else {
 		db, e = database(path, false)
 		if e == nil {
-			if e = ensureStorySchema(db, path); e != nil {
+			if e = upgradeDatabase(db, path+".记忆升级前", storySteps); e != nil {
 				db.Close()
 				return nil, e
 			}
@@ -187,7 +183,6 @@ CREATE TABLE revisions(id TEXT PRIMARY KEY,chapter_id TEXT REFERENCES sections,v
 CREATE INDEX history ON revisions(chapter_id,version);
 CREATE TABLE operations(id TEXT PRIMARY KEY,request_hash BLOB,version INTEGER,revision_id TEXT);
 CREATE TRIGGER touch AFTER UPDATE OF version ON drafts BEGIN UPDATE project_meta SET edited=NEW.updated_at,last_id=NEW.chapter_id; END;
-PRAGMA user_version=1;
 `
 
 func validProject(p Project) bool {
@@ -216,7 +211,11 @@ func (a *App) create(p Project, fill func(*sql.Tx) error) (Project, error) {
 		return Project{}, e
 	}
 	defer tx.Rollback()
-	if _, e = tx.Exec(schema + storySchema); e != nil {
+	script, e := migrationSQL(storySteps, 0)
+	if e != nil {
+		return Project{}, e
+	}
+	if _, e = tx.Exec(script); e != nil {
 		return Project{}, e
 	}
 	if _, e = tx.Exec("INSERT INTO project_meta VALUES(?,?,?,?,?,?,?,?,?)", p.ID, p.Title, p.Mode, p.Genre, p.Summary, p.Target, p.Status, p.LastID, p.Edited); e != nil {

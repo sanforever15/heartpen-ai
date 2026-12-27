@@ -154,7 +154,7 @@ func TestMemoryUpgrade(t *testing.T) {
 	memoryFinal(t, a, p, ids[1], "渡口")
 	db, err := a.project(p)
 	must(t, err)
-	_, err = db.Exec("DROP TABLE IF EXISTS story_dependencies; DROP TRIGGER IF EXISTS story_changed")
+	_, err = db.Exec("DROP TABLE IF EXISTS story_dependencies; DROP TRIGGER IF EXISTS story_changed; PRAGMA user_version=1")
 	must(t, err)
 	must(t, db.Close())
 	delete(a.books, p)

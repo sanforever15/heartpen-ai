@@ -11,16 +11,6 @@ import (
 	"strings"
 )
 
-// 依赖索引在还原摘要时由触发器重建。只对缺少该索引的可写旧库做一次升级。
-func ensureStorySchema(db *sql.DB, path string) error {
-	var ready bool
-	if err := db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='story_dependencies')").Scan(&ready); err != nil || ready {
-		return err
-	}
-	return migrateChecked(db, path+".记忆升级前", "DROP TRIGGER IF EXISTS story_changed; DROP TRIGGER IF EXISTS story_reordered;"+storySchema+
-		"INSERT INTO story_dependencies SELECT * FROM summary_sources_now;")
-}
-
 type StoryFinal struct {
 	Chapter   string       `json:"chapter"`
 	Version   int          `json:"version"`

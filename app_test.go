@@ -16,6 +16,85 @@ func must(t *testing.T, err error) {
 		t.Fatal(err)
 	}
 }
+func TestRestoreMovedBlock(t *testing.T) {
+	a, p, ids := storyFixture(t, 1)
+	old, e := a.CreateRevision(p, ids[0], 0, []Block{{"a", "甲"}, {"b", "乙"}}, newID())
+	must(t, e)
+	now, e := a.SaveDraft(p, ids[0], old.Version, []Block{{"x", "序"}, {"a", "甲"}, {"b", "乙改"}}, newID())
+	must(t, e)
+	restored, e := a.RestoreRevision(p, ids[0], now.Version, old.RevisionID, []int{1}, newID())
+	must(t, e)
+	if !slices.Equal(restored.Blocks, []Block{{"x", "序"}, {"a", "甲"}, {"b", "乙"}}) {
+		t.Errorf("历史稿第二段乙选择恢复，实际 %v", restored.Blocks)
+	}
+}
+func TestRestoreReplayAfterReopen(t *testing.T) {
+	a, p, ids := storyFixture(t, 1)
+	old, e := a.CreateRevision(p, ids[0], 0, []Block{{"a", "甲"}, {"b", "乙"}}, newID())
+	must(t, e)
+	now, e := a.SaveDraft(p, ids[0], old.Version, []Block{{"a", "甲"}}, newID())
+	must(t, e)
+	op := newID()
+	first, e := a.RestoreRevision(p, ids[0], now.Version, old.RevisionID, []int{1}, op)
+	must(t, e)
+	_, e = a.SaveDraft(p, ids[0], first.Version, []Block{{"a", "后续人工修改"}, first.Blocks[1]}, newID())
+	must(t, e)
+	must(t, a.books[p].Close())
+	delete(a.books, p)
+	again, e := a.RestoreRevision(p, ids[0], now.Version, old.RevisionID, []int{1}, op)
+	if e != nil || first.RevisionID != again.RevisionID || first.Version != again.Version || !slices.Equal(first.Blocks, again.Blocks) {
+		t.Errorf("同一请求重试未返回首次回执，错误 %v", e)
+	}
+	if _, e = a.RestoreRevision(p, ids[0], now.Version, old.RevisionID, nil, op); e == nil {
+		t.Fatal("不同的恢复请求复用了操作号")
+	}
+	current, e := a.readChapter(p, ids[0])
+	must(t, e)
+	if current.Version != first.Version+1 || current.Blocks[0].Text != "后续人工修改" {
+		t.Fatal(current)
+	}
+}
+
+func TestRestoreDeletedBlocks(t *testing.T) {
+	a, p, ids := storyFixture(t, 1)
+	old, e := a.CreateRevision(p, ids[0], 0, []Block{{"a", "甲"}, {"b", "乙"}, {"c", "丙"}, {"d", "丁"}}, newID())
+	must(t, e)
+	for _, blocks := range [][]Block{{{"x", "新稿"}}, {{"d", "丁"}, {"a", "甲"}}, {{"a", "甲"}, {"d", "丁"}}} {
+		now, e := a.ReadChapter(p, ids[0])
+		must(t, e)
+		now, e = a.SaveDraft(p, ids[0], now.Version, blocks, newID())
+		must(t, e)
+		for _, invalid := range [][]int{{-1}, {4}, {2, 2}} {
+			if _, e = a.RestoreRevision(p, ids[0], now.Version, old.RevisionID, invalid, newID()); e == nil {
+				t.Fatal(invalid)
+			}
+		}
+		got, e := a.RestoreRevision(p, ids[0], now.Version, old.RevisionID, []int{2, 1}, newID())
+		if blocks[0].ID == "a" {
+			must(t, e)
+			if !slices.Equal(got.Blocks, old.Blocks) {
+				t.Fatal(got)
+			}
+		} else if e == nil {
+			t.Fatal("无可靠位置时不应插入", got)
+		}
+	}
+}
+func TestRestoreNonSequential(t *testing.T) {
+	a, p, ids := storyFixture(t, 1)
+	old, e := a.CreateRevision(p, ids[0], 0, []Block{{"a", "甲"}, {"b", "乙"}, {"c", "丙"}}, newID())
+	must(t, e)
+	now, e := a.SaveDraft(p, ids[0], old.Version, []Block{{"a", "甲"}}, newID())
+	must(t, e)
+	op := newID()
+	first, e := a.RestoreRevision(p, ids[0], now.Version, old.RevisionID, []int{2}, op)
+	must(t, e)
+	again, e := a.RestoreRevision(p, ids[0], now.Version, old.RevisionID, []int{2}, op)
+	if e != nil || !slices.Equal(first.Blocks, again.Blocks) {
+		t.Errorf("当前一段，恢复历史第三段后立即重试，错误 %v", e)
+	}
+}
+
 func TestRestart(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "写作 #1")
 	a, e := openApp(root)

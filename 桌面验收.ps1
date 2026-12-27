@@ -83,7 +83,16 @@ try {
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $previous) { throw '失败的升级覆盖了原程序' }
     & $install
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $current) { throw '升级校验失败' }
+    try {
+        & $install -Rollback
+        throw '数据库已升级，仍允许切回未知格式的旧程序'
+    } catch {
+        if ($_.Exception.Message -notlike '*无法确认上一版支持*') { throw }
+    }
+    if ((Get-FileHash -LiteralPath $exe).Hash -ne $current) { throw '阻止回滚后程序发生变化' }
+    $env:APPDATA = Join-Path $work '尚未建库'
     & $install -Rollback
+    $env:APPDATA = $work
     if ((Get-FileHash -LiteralPath $exe).Hash -ne $previous) { throw '回滚校验失败' }
     foreach ($env:HEARTPEN_TEST_READER in '0','1') {
         $result = & $test '-test.run=^TestDesktop$' '-test.v' '-test.timeout=60s'

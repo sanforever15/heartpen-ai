@@ -3,11 +3,18 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path $env:LOCALAPPDATA 'Programs\心笔AI'
 $exe = Join-Path $root '心笔AI.exe'
 $previous = Join-Path $root '上一版.exe'
+$known = Join-Path $root '格式2程序校验值.txt'
 $source = Join-Path $PSScriptRoot '心笔AI.exe'
 $extras = '第三方许可.txt','准备向量模型.ps1','启动本地写作.ps1'
 if ($Rollback) {
     $source = $previous
     if (!(Test-Path -LiteralPath $source)) { throw '没有可用的上一版。' }
+    $data = Join-Path $env:APPDATA '心笔AI'
+    if ((Test-Path -LiteralPath $data) -and (Get-ChildItem -LiteralPath $data -Filter '*.db' -File)) {
+        if (!(Test-Path -LiteralPath $known) -or (Get-Content -LiteralPath $known) -notcontains (Get-FileHash -LiteralPath $source).Hash) {
+            throw '检测到已有数据库，无法确认上一版支持格式 2。已保留当前程序和作品，请使用兼容版本。'
+        }
+    }
 } elseif ((Get-FileHash -LiteralPath $source).Hash -ne (Get-Content -LiteralPath (Join-Path $PSScriptRoot '程序校验值.txt') -Raw).Trim()) {
     throw '程序校验失败，请重新获取压缩包。'
 } else {
@@ -25,6 +32,10 @@ $temp = Join-Path $root ([guid]::NewGuid().ToString() + '.tmp')
 try {
     Copy-Item -LiteralPath $source -Destination $temp
     if (!$Rollback) {
+        $hash = (Get-FileHash -LiteralPath $temp).Hash
+        if (!(Test-Path -LiteralPath $known) -or (Get-Content -LiteralPath $known) -notcontains $hash) {
+            Add-Content -LiteralPath $known -Value $hash -Encoding ASCII
+        }
         foreach ($file in $extras) {
             Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $root -Force
         }

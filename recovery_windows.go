@@ -3,6 +3,7 @@ package main
 import (
 	"database/sql"
 	"errors"
+	"fmt"
 	"golang.org/x/sys/windows"
 	"net/url"
 	"os"
@@ -34,7 +35,7 @@ func readOnlyDB(path string) (*sql.DB, error) {
 	}
 	db.SetMaxOpenConns(1)
 	var v int
-	if e = db.QueryRow("PRAGMA user_version").Scan(&v); e == nil && v != 1 {
+	if e = db.QueryRow("PRAGMA user_version").Scan(&v); e == nil && (v < 1 || v > formatVersion) {
 		e = errors.New("作品格式不兼容")
 	}
 	if e != nil {
@@ -53,19 +54,67 @@ func (r *Reader) ExportProject(p, c string, md bool) (bool, error) {
 	return r.app.ExportProject(p, c, md)
 }
 
-// 作品格式保持兼容，升级仅在应用库中新增编辑位置表。
-func upgradeEditor(db *sql.DB, path string) error {
-	var old bool
-	e := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='preferences') AND NOT EXISTS(SELECT 1 FROM sqlite_master WHERE name='editor_positions')`).Scan(&old)
-	if e != nil {
-		return e
+const formatVersion = 2
+
+// 下标即目标格式。旧版可能已建好部分表，但仍标为格式 1。
+var applicationSteps = [formatVersion + 1]string{
+	1: `CREATE TABLE IF NOT EXISTS preferences(id INTEGER PRIMARY KEY,data TEXT NOT NULL);
+ INSERT OR IGNORE INTO preferences VALUES(1,'{"fontSize":17,"lineHeight":2,"offline":false}');`,
+	2: "CREATE TABLE IF NOT EXISTS editor_positions(project TEXT,chapter TEXT,version INTEGER,start INTEGER,finish INTEGER,PRIMARY KEY(project,chapter));",
+}
+
+var storySteps = [formatVersion + 1]string{
+	1: schema,
+	2: "DROP TRIGGER IF EXISTS story_changed; DROP TRIGGER IF EXISTS story_reordered;" + storySchema +
+		"INSERT OR IGNORE INTO story_dependencies SELECT * FROM summary_sources_now;",
+}
+
+func migrationSQL(steps [formatVersion + 1]string, from int) (string, error) {
+	var sql strings.Builder
+	for i := from + 1; i <= formatVersion; i++ {
+		if strings.TrimSpace(steps[i]) == "" {
+			return "", fmt.Errorf("缺少格式 %d 的迁移脚本", i)
+		}
+		sql.WriteString(steps[i])
+		fmt.Fprintf(&sql, "\nPRAGMA user_version=%d;\n", i)
 	}
-	const schema = "CREATE TABLE IF NOT EXISTS editor_positions(project TEXT,chapter TEXT,version INTEGER,start INTEGER,finish INTEGER,PRIMARY KEY(project,chapter))"
-	if old {
-		return migrateChecked(db, path+".升级前", schema)
+	return sql.String(), nil
+}
+
+func upgradeDatabase(db *sql.DB, backup string, steps [formatVersion + 1]string) error {
+	var v int
+	if err := db.QueryRow("PRAGMA user_version").Scan(&v); err != nil {
+		return err
 	}
-	_, e = db.Exec(schema)
-	return e
+	if v < 0 || v > formatVersion {
+		return errors.New("数据库版本不兼容")
+	}
+	if v == formatVersion {
+		return nil
+	}
+	script, err := migrationSQL(steps, v)
+	if err != nil {
+		return err
+	}
+	if v > 0 {
+		return migrateChecked(db, backup, script)
+	}
+	var empty bool
+	if err := db.QueryRow("SELECT NOT EXISTS(SELECT 1 FROM sqlite_master)").Scan(&empty); err != nil {
+		return err
+	}
+	if !empty {
+		return errors.New("数据库缺少格式编号，请先核对备份")
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if _, err = tx.Exec(script); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // 在快照中演练并回滚，原库使用同一段 SQL，在提交前重新核查。

@@ -1,0 +1,134 @@
+import { ReactNode, useEffect, useRef, useState } from 'react'
+import { api, writer } from './desktop'
+import { Ctx, moduleOf } from './store'
+
+const newDraft=()=>({task:'改写',text:'',refs:[],words:600,perspective:'作者'})
+
+export function DesktopProvider({children}:{children:ReactNode}) {
+  const [page,setPage]=useState('C01')
+  const [books,setBooks]=useState<any[]>([])
+  const [project,setProject]=useState<any>()
+  const book=project?.id
+  const [chapter,setChapter]=useState<any>()
+  const [sections,setSections]=useState<any[]>([])
+  const [observer,setObserver]=useState('作者')
+  const [drafts,updateDrafts]=useState({})
+  const scope=JSON.stringify([book,chapter?.id,observer])
+  const draft=drafts[scope]??newDraft()
+  const setDraft=(value:any)=>updateDrafts(prev=>({...prev,[scope]:value}))
+  const [sel,setSel]=useState(null)
+  const [prefs,setPrefs]=useState({fontSize:17,lineHeight:2,offline:false})
+  const [providers,setProviders]=useState([])
+  const [ui,setUi]=useState({})
+  const [saveState,status]=useState('saved')
+  const [toast,setToast]=useState(null)
+  const [busy,setBusy]=useState(false)
+  const [focus,setFocus]=useState('')
+  const timer=useRef<number>()
+  const session=useRef<ReturnType<typeof writer>>()
+  const lock=useRef(false)
+  const composing=useRef(false)
+
+  function showToast(text:any) {
+    setToast({text:String(text)})
+    clearTimeout(timer.current)
+    timer.current=window.setTimeout(()=>setToast(null),5500)
+  }
+  async function run(task:()=>Promise<any>) {
+    if(lock.current)return
+    lock.current=true;setBusy(true)
+    try {await task()} catch(e){showToast(e)}
+    finally {lock.current=false;setBusy(false)}
+  }
+  async function flush() {
+    if(composing.current) throw Error('请先完成中文选词')
+    await session.current?.flush()
+  }
+  const refresh=async()=>setBooks(await api.ListProjects())
+  function attach(id:string,c:any,list:any[]) {
+    const next=writer(c,(chapter,op)=>api.SaveDraft(id,c.id,chapter.version,chapter.blocks,op),
+      (state,current,error)=>{
+        if(session.current!==next)return
+        status(state);setChapter(current)
+        if(error)showToast(error)
+      })
+    session.current=next
+    setChapter(c);setSections(list);status('saved');setSel(null);setFocus('')
+  }
+  async function load(id:string,cid:string){
+    const list=await api.ListSections(id)
+    const c=await api.ReadChapter(id,cid)
+    attach(id,c,list)
+  }
+  async function openBook(id:string) {
+    await flush()
+    const p=await api.OpenProject(id)
+    await load(p.id,p.lastId)
+    setProject(p);setObserver('作者');setPage('C03')
+  }
+  async function reload(){
+    const current=session.current
+    if(!current || current.current().id!==chapter?.id || !book)return
+    await flush()
+    const before=current.current()
+    const [list,c]=await Promise.all([api.ListSections(book),api.ReadChapter(book,chapter.id)])
+    if(session.current===current && before===current.current())attach(book,c,list)
+  }
+  function switchChapter(cid:string,block=''){
+    return run(async()=>{
+      await flush()
+      await load(book,cid)
+      if(block){setFocus(block);setPage('C03')}
+    })
+  }
+  function go(code:string){
+    return run(async()=>{
+      await flush()
+      if(code==='C01') {
+        await refresh()
+        await api.CloseProject()
+        session.current=undefined;setProject(undefined);setChapter(undefined);setSections([]);setSel(null);updateDrafts({})
+      } else if(book) setSections(await api.ListSections(book))
+      setPage(code)
+    })
+  }
+  useEffect(()=>{
+    const rt=(window as any).runtime
+    const channels=()=>api.ListProviders().then(ps=>setProviders(ps.map(p=>({...p,status:p.enabled&&p.tested?'ok':''})))).catch(showToast)
+    channels()
+    window.addEventListener('providers-changed',channels)
+    api.GetPreferences().then(setPrefs).catch(showToast)
+    refresh().catch(showToast)
+    const off=rt.EventsOn('editor:flush',()=>run(async()=>{
+      await flush()
+      rt.EventsEmit('editor:closed')
+    }))
+    rt.EventsEmit('editor:ready')
+    return ()=>{off?.();window.removeEventListener('providers-changed',channels)}
+  },[])
+  const paras=chapter?.blocks.map(b=>b.text)??[]
+  const value={
+    desktop:true,page,module:moduleOf(page),go,book,project,chapter,books,sections,paras,openBook,switchChapter,
+    viewChapter:sections.findIndex(s=>s.id===chapter?.id)+1,setViewChapter:(n:number)=>switchChapter(sections[n-1].id),
+    jump:switchChapter,focus,setFocus,observer,setObserver,sel,setSel,draft,setDraft,prefs,setPrefs,providers,
+    ui,open:(k:string,v=true)=>setUi(u=>({...u,[k]:v})),close:(k:string)=>setUi(u=>({...u,[k]:false})),
+    toast,setToast,showToast,busy,run,flush,reload,refresh,saveState,savedAt:chapter?.updated,
+    edit:(text:string)=>session.current.edit(text),composing,
+    copy:()=>run(async()=>{
+      const current=session.current.current()
+      if(!await api.SaveCopy(paras.join('\n')))return
+      showToast('已另存为 TXT')
+      if(current!==session.current.current())return
+      if(window.confirm('当前草稿已保存到独立文件。重新加载数据库中的章节？可从 TXT 副本找回未写入的文字。')){
+        session.current.stop()
+        await load(book,chapter.id)
+      }
+    }),
+    manual:()=>run(async()=>{
+      if(composing.current)throw Error('请先完成中文选词')
+      await session.current.revise((c,op)=>api.CreateRevision(book,c.id,c.version,c.blocks,op))
+      showToast('已保存新版本')
+    })
+  }
+  return <Ctx.Provider value={value}>{children}</Ctx.Provider>
+}

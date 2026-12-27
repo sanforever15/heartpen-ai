@@ -5,6 +5,7 @@ import { VOLUMES, OUTLINE, CHAPTER_TITLE, ARCHIVED, SEED_FACTS } from '../data'
 import { Badge, Empty, Modal, PageHead, Tabs } from '../ui'
 import { ChatPanel } from './ai'
 import { countWords, diffParas } from '../util'
+import { api } from '../desktop'
 
 /* ---------------- C01 作品书架 ---------------- */
 export function Bookshelf() {
@@ -86,9 +87,9 @@ export function Bookshelf() {
 }
 
 /* C02 */
-function NewBook({ onClose }: { onClose: () => void }) {
-  const { books, setBooks, setBook, go, showToast } = useApp()
-  const [f, setF] = useState({ title: '', genre: '', summary: '', target: '300000', mode: '长篇' })
+export function NewBook({ onClose, initial }: { onClose: () => void, initial?:any }) {
+  const { books, setBooks, setBook, go, showToast,run,refresh,openBook } = useApp()
+  const [f, setF] = useState(initial ?? { title: '', genre: '', summary: '', target: '300000', mode: '长篇' })
   const [tried, setTried] = useState(false)
   const target = Number(f.target)
   const titleErr = tried && !f.title.trim()
@@ -97,12 +98,17 @@ function NewBook({ onClose }: { onClose: () => void }) {
   const submit = () => {
     setTried(true)
     if (!f.title.trim() || isNaN(target) || target < 0) return
+    if(api) return run(async()=>{
+      if(initial){await api.UpdateProject({...f,target});await refresh()}
+      else await openBook((await api.CreateProject({...f,target})).id)
+      onClose()
+    })
     const id = 'n' + Date.now()
     setBooks([{ id, title: f.title.trim(), genre: f.genre || '未分类', mode: f.mode, words: 0, target, edited: '刚刚', cover: '#46506b', summary: f.summary || '(暂无梗概)', locked: false }, ...books])
     setBook(id); go('C03'); onClose(); showToast(`已创建《${f.title.trim()}》,不配置模型也可以直接写作`)
   }
   return (
-    <Modal title="新建作品" onClose={onClose} footer={<><button className="btn" onClick={onClose}>取消</button><button className="btn primary" onClick={submit}>创建并开始写作</button></>}>
+    <Modal title={initial?'编辑作品':'新建作品'} onClose={onClose} footer={<><button className="btn" onClick={onClose}>取消</button><button className="btn primary" onClick={submit}>{initial?'保存':'创建并开始写作'}</button></>}>
       <label className="label" style={{ marginTop: 0 }}>书名 *</label>
       <input className={`input ${titleErr ? 'err' : ''}`} value={f.title} onChange={(e) => setF({ ...f, title: e.target.value })} placeholder="例如:雾港" />
       {titleErr && <div className="err-t">请填写书名</div>}

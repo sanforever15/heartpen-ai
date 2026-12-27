@@ -1,0 +1,244 @@
+import { useEffect, useRef, useState } from 'react'
+import { FileDiff, Plus, Send, Square } from 'lucide-react'
+import { api } from '../desktop'
+import { useApp } from '../store'
+import { Badge, Drawer, Empty, PageHead } from '../ui'
+import { noteRefs, setNoteRefs } from './desktopLibrary'
+import { DesktopCosts, DesktopProviders, money, tasks, useModels } from './desktopAIProviders'
+
+const pre = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' } as const
+
+export function DesktopAI() {
+  const { page, book, chapter, observer } = useApp()
+  if (page === 'P04') return <DesktopCosts />
+  if (page.startsWith('P')) return <DesktopProviders key={page} />
+  if (!chapter) return <Empty title="请先打开章节" />
+  const key = [book, chapter.id, observer, page].join('/')
+  if (page === 'A04' || page === 'A05') return <Candidates key={key} plot={page === 'A05'} />
+  return <Chat key={key} />
+}
+
+export function DesktopChatPanel() {
+  const { book, chapter, observer } = useApp()
+  return chapter && <Chat compact key={[book, chapter.id, observer].join('/')} />
+}
+
+function Chat({ compact = false }) {
+  const { go, book, chapter, draft, setDraft, sel, flush, observer = '作者' } = useApp()
+  const { defaults, usable } = useModels()
+  const [threads, setThreads] = useState<any[]>([])
+  const [messages, setMessages] = useState<any[]>([])
+  const [preview, setPreview] = useState<any>()
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState('')
+  const [refs, setRefs] = useState(() => observer === '作者' ? noteRefs(book) : [])
+  const [notes, setNotes] = useState<any[]>([])
+  const scroll = useRef<HTMLDivElement>(null)
+  const task = observer !== '作者' && draft.task !== '剧情推演' ? '构思' : draft.task || '构思'
+  const model = draft.model || defaults[task] || ''
+  const canUse = usable.some(p => p.id === model)
+  const scope = JSON.stringify([book, chapter.id, observer])
+  const thread = (draft.threadScope === scope ? draft.thread : null) ?? threads[0]?.request.thread ?? ''
+  const active = messages.find(r => r.status === 'running')
+  const update = patch => setDraft({ ...draft, ...patch })
+  const fail = e => setError(String(e))
+
+  useEffect(() => {
+    if (refs.length) api.SearchNotes(book, '').then(setNotes).catch(fail)
+  }, [book])
+  useEffect(() => {
+    let live = true
+    api.ListThreads(book).then(rows => {
+      if (live) setThreads(rows.filter(r => r.request.observer === observer && r.request.chapterId === chapter.id))
+    }).catch(fail)
+    return () => { live = false }
+  }, [book, observer, active?.id, messages.length])
+
+  useEffect(() => {
+    let live = true
+    const visible = r => r.request.chapterId === chapter.id && r.request.observer === observer
+    function sync(id: string) {
+      api.GetRun(book, id).then(r => {
+        if (live && visible(r)) setMessages(rows => rows.map(old => old.id === id && old.seq <= r.seq ? r : old))
+      }).catch(fail)
+    }
+    const off = (window as any).runtime?.EventsOn('run:event', event => {
+      if (event.projectId !== book || event.runId !== active?.id) return
+      if (event.type !== 'delta') return sync(event.runId)
+      setMessages(rows => rows.map(r => {
+        if (r.id !== event.runId || r.status !== 'running' || r.seq >= event.seq) return r
+        if (r.seq + 1 !== event.seq) return r
+        return { ...r, seq: event.seq, text: r.text + event.payload.text }
+      }))
+    })
+    const timer = active && window.setInterval(() => sync(active.id), 1200)
+    if (!thread) setMessages([])
+    else api.ReadThread(book, thread).then(rows => { if (live) setMessages(rows.filter(visible)) }).catch(fail)
+    return () => { live = false; off?.(); clearInterval(timer) }
+  }, [book, thread, active?.id])
+  useEffect(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight }, [messages])
+
+  async function prepare() {
+    setBusy(true)
+    setError('')
+    try {
+      await flush()
+      const current = await api.ReadChapter(book, chapter.id)
+      const s = observer === '作者' ? sel : null
+      const selection = s && {
+        first: current.blocks[s.start]?.id, last: current.blocks[s.end]?.id,
+        from: s.from ?? 0, to: s.to ?? current.blocks[s.end]?.text.length,
+        text: s.text,
+      }
+      const result = await api.PreviewContext({
+        projectId: book, chapterId: chapter.id, version: current.version, selection,
+        text: draft.text || '', providerId: model, observer, refs, task, thread,
+        limit: Number(draft.limit || 2048),
+      })
+      setPreview({ ...result, op: crypto.randomUUID() })
+    } catch (e) { fail(e) }
+    finally { setBusy(false) }
+  }
+  async function send() {
+    setBusy(true)
+    setError('')
+    try {
+      const id = await api.StartRun(preview.id, preview.token, preview.op)
+      const r = await api.GetRun(book, id)
+      update({ thread: r.request.thread, threadScope: scope, text: '' })
+      setMessages(rows => [...rows.filter(x => x.id !== id), r])
+      setPreview(null)
+    } catch (e) { fail(e) }
+    finally { setBusy(false) }
+  }
+  const warning = error && <div role="alert" className="callout bad">{error}</div>
+  const panel = <aside className="chat-side" aria-label="随文对话" style={{ minWidth: 0 }}>
+    {compact && <header><b>随文对话</b><button className="btn sm ghost" onClick={() => go('A01')}>展开 ↗</button></header>}
+    <div className="thread" ref={scroll}>
+      {!messages.length && <p className="sm muted">本章对话保存在作品中。每次仅发送预览列出的内容，历史消息不会自动外发。</p>}
+      {messages.map(r => <div key={r.id} style={{ display: 'contents' }}>
+        <div className="msg user" style={pre}>{r.request.task} · {r.request.text || '按选定任务生成'}</div>
+        <div className="msg ai" style={pre}>
+          <div className="xs muted">{r.destination}</div>
+          {r.text}
+          {r.status === 'running' && <span role="status"> 正在生成…</span>}
+          {r.error && <p className="sm muted">{r.error}</p>}
+          {r.status === 'completed' && r.request.task !== '构思' && <div className="mt-sm">
+            <button className="btn sm" onClick={() => { update({ review: r.id }); go(r.request.task === '剧情推演' ? 'A05' : 'A04') }}><FileDiff size={13} />{r.request.task === '剧情推演' ? '查看分支' : '审阅候选稿'}</button>
+          </div>}
+        </div>
+      </div>)}
+    </div>
+    <div className="compose">
+      {!preview && warning}
+      {!usable.length && <div className="callout warn sm">暂无可用模型<button className="btn sm" onClick={() => go('P01')}>配置连接</button></div>}
+      {sel && observer === '作者' && <div className="excerpt">选区 · {sel.text.slice(0, 70)}</div>}
+      {!!refs.length && <div className="tag-cloud">{refs.map(id => <button key={id} className="chip" onClick={() => {
+        const next = refs.filter(x => x !== id)
+        setNoteRefs(book, next)
+        setRefs(next)
+      }}>{notes.find(x => x.id === id)?.title || '移除引用'} ×</button>)}</div>}
+      <div className="row gap-sm wrap">{tasks.filter(t => observer === '作者' || t === '构思' || t === '剧情推演').map(t =>
+        <button className={'chip ' + (t === task ? 'on' : '')} key={t} onClick={() => update({ task: t, model: '' })}>{t}</button>)}</div>
+      <textarea className="textarea" style={{ minHeight: 65 }} aria-label="对话指令" value={draft.text || ''} placeholder={['润色', '改写'].includes(task) ? '请先选中正文，可补充修改要求' : '输入指令，Ctrl + Enter 预览'} onChange={e => update({ text: e.target.value })} onKeyDown={e => {
+        if (!e.nativeEvent.isComposing && e.ctrlKey && e.key === 'Enter' && canUse && !busy && !active) prepare()
+      }} />
+      <div className="row gap-sm">
+        <select className="select" style={{ minWidth: 0 }} aria-label="本轮模型" value={canUse ? model : ''} onChange={e => update({ model: e.target.value })}>
+          <option value="">选择模型</option>
+          {usable.map(p => <option key={p.id} value={p.id}>{p.name} · {p.model}</option>)}
+        </select>
+        <input className="input" type="number" min={1} max={16384} title="输出上限（tokens）" aria-label="输出上限" style={{ width: 80 }} value={draft.limit ?? 2048} onChange={e => update({ limit: e.target.value })} />
+      </div>
+      <div className="row sp">
+        {observer === '作者' ? <button className="btn ghost sm" onClick={() => go('L05')}>＋ 引用素材</button> : <span className="sm muted">仅使用可见设定</span>}
+        {active ? <button className="btn" onClick={() => api.CancelRun(book, active.id).catch(fail)}><Square size={13} />停止</button>
+          : <button className="btn primary" disabled={busy || !canUse} onClick={prepare}><Send size={13} />预览并发送</button>}
+      </div>
+    </div>
+    {preview && <Drawer title="发送前预览" width={540} onClose={() => !busy && setPreview(null)} sub={chapter.title + ' · v' + preview.request.version + ' · 5 分钟内有效'}
+      footer={<><button className="btn" disabled={busy} onClick={() => setPreview(null)}>返回修改</button><button className="btn primary" disabled={busy} onClick={send}>确认发送</button></>}>
+      {warning}
+      <h4>接收方</h4><p style={pre}>{preview.destination}</p>
+      <p className="sm mt">输入按 {preview.input} tokens 预留，输出上限 {preview.request.limit} tokens</p>
+      <div className="callout warn mt-sm">预计预留 {money(preview.cost, preview.currency)}。发送后可能计费。</div>
+      <h4 className="mt">完整发送内容</h4><div className="card mt-sm sm" style={pre}>{preview.prompt}</div>
+    </Drawer>}
+  </aside>
+  if (compact) return panel
+  return <>
+    <PageHead title="对话工作区" desc={chapter.title + ' · 与写作台共用当前会话'} actions={<button className="btn" onClick={() => go('C03')}>收回到写作台</button>} />
+    <div className="chat-page">
+      <aside className="sess">
+        <button className="btn sm" onClick={() => update({ thread: '', threadScope: scope })}><Plus size={14} />新建会话</button>
+        <div className="side-list mt">{threads.map(r => <button key={r.id} className={r.request.thread === thread ? 'on' : ''} onClick={() => update({ thread: r.request.thread, threadScope: scope })}>
+          <span>{r.request.task} · {r.request.text.slice(0, 24)}<br /><span className="xs muted">{r.stamp}</span></span>
+        </button>)}</div>
+      </aside>
+      {panel}
+    </div>
+  </>
+}
+
+function Candidates({ plot }: { plot: boolean }) {
+  const { book, chapter, draft, setDraft, go, reload, flush, observer, showToast } = useApp()
+  const [list, setList] = useState<any[]>([])
+  const [selected, choose] = useState<number[]>([])
+  const [ok, confirm] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const r = list.find(row => row.id === draft.review) || list[0]
+  const title = plot ? '剧情推演' : '改稿审阅'
+  const q = r?.request
+  const stale = q?.version !== chapter.version
+  const lines = r?.text.trim().split(/\r?\n/) || []
+  const fail = e => showToast(String(e))
+  function load() {
+    api.ListCandidates(book, chapter.id).then(rows => setList(rows.filter(row =>
+      row.request.observer === (observer || '作者') && (plot ? row.request.task === '剧情推演' : ['改写', '续写', '润色'].includes(row.request.task))
+    ))).catch(fail)
+  }
+  useEffect(load, [book, chapter.id, chapter.version])
+  const start = <button className="btn primary" onClick={() => { setDraft({ ...draft, task: plot ? '剧情推演' : '润色', model: '' }); go(plot ? 'A01' : 'C03') }}>{plot ? '推演新分支' : '去写作台选段'}</button>
+  if (!r) return <Empty title={'本章暂无' + title + '结果'} action={start} />
+  async function commit(undo = false) {
+    setBusy(true)
+    try {
+      await flush()
+      if (undo) await api.UndoChange(book, r.id, crypto.randomUUID())
+      else await api.ApplyChange(book, r.id, chapter.version, selected, crypto.randomUUID())
+      await reload()
+      load()
+      choose([])
+      confirm(false)
+      showToast(plot ? '已追加到待审章纲' : undo ? '已创建反向修订' : '已创建采纳修订')
+      if (plot) go('C04')
+    } catch (e) { fail(e) }
+    finally { setBusy(false) }
+  }
+  const s = q.selection
+  const first = chapter.blocks.findIndex(b => b.id === s?.first)
+  const last = chapter.blocks.findIndex(b => b.id === s?.last)
+  const current = first >= 0 && last >= first ? chapter.blocks.slice(first, last + 1) : chapter.blocks
+  return <>
+    <PageHead title={title} desc={plot ? '选择一个分支，仅追加到待审章纲。' : '逐段核对后生成新修订。候选稿不会自动写入事实。'} actions={start} />
+    <select className="select" aria-label="候选记录" value={r.id} onChange={e => { setDraft({ ...draft, review: e.target.value }); choose([]); confirm(false) }}>
+      {list.map(x => <option key={x.id} value={x.id}>{x.stamp} · {x.request.task} · {x.destination}</option>)}
+    </select>
+    {stale && !r.applied && <label className="callout warn mt"><input type="checkbox" checked={ok} onChange={e => confirm(e.target.checked)} />正文已变化。我已对比当前稿与生成基线，确认继续。原选区被修改时请重新生成。</label>}
+    {!plot && <div className="grid g2 mt">
+      <section className="card"><h4>生成基线 · v{q.version}</h4><p style={pre}>{s?.text || '章末续写'}</p></section>
+      <section className="card"><h4>当前稿 · v{chapter.version}</h4><div style={{ ...pre, maxHeight: 240, overflow: 'auto' }}>{current.map(b => b.text).join('\n')}</div></section>
+    </div>}
+    <section className="card mt">
+      <div className="row sp"><h4>{plot ? '备选分支' : '候选稿'}</h4>
+        {!plot && !r.applied && <button className="btn sm" onClick={() => choose(selected.length === lines.length ? [] : lines.map((_, i) => i))}>全选 / 清空</button>}
+      </div>
+      {lines.map((text, i) => <label key={i} className="fact mt-sm" style={pre}>
+        <input type={plot ? 'radio' : 'checkbox'} disabled={!!r.applied || r.inOutline} checked={selected.includes(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />{text}
+      </label>)}
+      {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>
+        {!r.undone && (chapter.version === r.applied ? <button className="btn" disabled={busy} onClick={() => commit(true)}>撤销采纳</button> : <button className="btn" onClick={() => go('C05')}>已有后续修改，查看版本历史</button>)}
+      </div> : <button className="btn primary" disabled={busy || !selected.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : '采纳所选段落'}</button>}
+    </section>
+  </>
+}

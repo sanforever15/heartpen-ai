@@ -1,0 +1,313 @@
+package main
+
+import (
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+)
+
+func (a *App) SaveWorldEntry(p string, e StoryEntry) (StoryEntry, error) {
+	if !slices.Contains([]string{"国家", "宗门", "地点", "规则", "技能", "境界"}, e.Kind) {
+		return e, errors.New("请选择设定类型")
+	}
+	return a.saveStory(p, e, e.Kind)
+}
+func (a *App) SaveCharacter(p string, e StoryEntry) (StoryEntry, error) {
+	return a.saveStory(p, e, "人物")
+}
+func (a *App) SaveEvent(p string, e StoryEntry) (StoryEntry, error) {
+	return a.saveStory(p, e, "事件")
+}
+func (a *App) SaveClue(p string, e StoryEntry) (StoryEntry, error) {
+	return a.saveStory(p, e, "伏笔")
+}
+func (a *App) SaveFact(p string, e StoryEntry) (StoryEntry, error) {
+	if e.ID == "" || e.Block == "" {
+		return e, errors.New("请在定稿时确认事实，并保留原文证据")
+	}
+	return a.saveStory(p, e, "事实")
+}
+func (a *App) SaveRoute(p string, e StoryEntry) (StoryEntry, error) {
+	e.Layer = "背景"
+	return a.saveStory(p, e, "路线")
+}
+func (a *App) SaveRelation(p string, e StoryEntry) (StoryEntry, error) {
+	return a.saveStory(p, e, "关系")
+}
+func (a *App) SaveMap(p string, e StoryEntry) (StoryEntry, error) {
+	if !strings.HasPrefix(e.Detail, "data:image/png;base64,") && !strings.HasPrefix(e.Detail, "data:image/jpeg;base64,") {
+		return e, errors.New("请选择授权 PNG 或 JPEG 底图")
+	}
+	return a.saveStory(p, e, "地图")
+}
+func (a *App) ArchiveCharacter(p, c, id string) (StoryEntry, error) {
+	e, err := a.GetCharacter(p, c, "作者", id)
+	if err != nil {
+		return e, err
+	}
+	e.From, e.Status = c, "归档"
+	return a.SaveCharacter(p, e)
+}
+
+func (a *App) saveStory(p string, e StoryEntry, kind string) (StoryEntry, error) {
+	db, err := a.project(p)
+	if err != nil {
+		return e, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return e, err
+	}
+	defer tx.Rollback()
+	e.Kind = kind
+	if err = writeStory(tx, &e); err != nil {
+		return e, err
+	}
+	return e, tx.Commit()
+}
+func writeStory(tx *sql.Tx, e *StoryEntry) error {
+	e.Name = strings.TrimSpace(e.Name)
+	if e.Name == "" || len(e.Name) > 4096 || len(e.Detail) > 8<<20 || e.X < 0 || e.X > 100 || e.Y < 0 || e.Y > 100 || e.Minutes < 0 || e.Minutes > 10000000 {
+		return errors.New("请检查名称、说明长度、坐标与耗时")
+	}
+	if e.Status == "" {
+		e.Status = "已确认"
+	}
+	if !slices.Contains([]string{"已确认", "草案", "废止", "归档"}, e.Status) {
+		return errors.New("无效状态")
+	}
+	order, err := storyOrder(tx)
+	if err != nil {
+		return err
+	}
+	if order[e.From] == 0 || e.To != "" && order[e.To] < order[e.From] || e.Read != "" && order[e.Read] == 0 || e.Due != "" && order[e.Due] == 0 {
+		return errors.New("章节范围无效")
+	}
+	if e.ID == "" {
+		e.ID = newID()
+	} else {
+		var kind string
+		if err = tx.QueryRow("SELECT json_extract(body,'$.kind') FROM story_entries WHERE id=? LIMIT 1", e.ID).Scan(&kind); err != nil || kind != e.Kind {
+			return errors.New("原记录不存在或类型不一致")
+		}
+	}
+	all, err := storySnapshot(tx, e.From, "作者")
+	if err != nil {
+		return err
+	}
+	kinds := map[string]string{}
+	for _, v := range all {
+		kinds[v.ID] = v.Kind
+	}
+	for _, id := range e.People {
+		if kinds[id] != "人物" {
+			return errors.New("参与者尚未登场")
+		}
+	}
+	for who, when := range e.Known {
+		var count int
+		if err = tx.QueryRow("SELECT count(*) FROM story_entries WHERE id=? AND json_extract(body,'$.kind')='人物'", who).Scan(&count); err != nil {
+			return err
+		}
+		if count == 0 || order[when] == 0 {
+			return errors.New("请检查知情人与得知章节")
+		}
+	}
+	if e.Kind == "关系" || e.Kind == "路线" {
+		left, right := kinds[e.Left], kinds[e.Right]
+		if left == "" || right == "" || e.Left == e.Right || left == "关系" || right == "关系" || left == "路线" || right == "路线" {
+			return errors.New("请选择两个不同且已生效的端点")
+		}
+		if e.Kind == "路线" && (left != "地点" || right != "地点") {
+			return errors.New("路线需连接两个地点")
+		}
+		if e.Name == "习得" && (left != "人物" || right != "技能" && right != "境界") {
+			return errors.New("请选择人物与技能或境界")
+		}
+		if e.Name == "归属" || e.Name == "隶属" {
+			if e.Both || right != "国家" && right != "宗门" {
+				return errors.New("归属须单向指向国家或宗门")
+			}
+		}
+	} else if e.Left != "" || e.Right != "" {
+		return errors.New("仅关系与路线可设置端点")
+	}
+	if e.Block != "" || e.Revision != "" {
+		if e.Revision == "" {
+			e.Revision = newID()
+			if _, err = tx.Exec(`INSERT INTO revisions SELECT ?,chapter_id,version,'原文证据',blocks_json,? FROM drafts WHERE chapter_id=?`, e.Revision, nowText(), e.From); err != nil {
+				return err
+			}
+		}
+		var blocks []Block
+		var raw, section string
+		if err = tx.QueryRow("SELECT r.blocks_json,r.chapter_id FROM revisions r JOIN drafts d ON r.chapter_id=d.chapter_id AND r.blocks_json=d.blocks_json WHERE r.id=?", e.Revision).Scan(&raw, &section); err != nil {
+			return errors.New("原文已变更，请重新绑定证据")
+		}
+		if order[section] > order[e.From] || json.Unmarshal([]byte(raw), &blocks) != nil || !slices.ContainsFunc(blocks, func(b Block) bool { return b.ID == e.Block && strings.TrimSpace(b.Text) != "" }) {
+			return errors.New("证据须指向生效时已经存在的非空段落")
+		}
+	}
+	e.Stale = false
+	raw, err := json.Marshal(e)
+	if err != nil {
+		return err
+	}
+	// 习得是单次事件，作者改正日期时，旧日期不应继续授予能力。
+	if e.Kind == "关系" && e.Name == "习得" {
+		if _, err = tx.Exec("UPDATE story_entries SET chapter=? WHERE id=? AND json_extract(body,'$.name')='习得'", e.From, e.ID); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec(`INSERT INTO story_entries(id,chapter,body,revision) VALUES(?,?,?,NULLIF(?,''))
+ ON CONFLICT(id,chapter) DO UPDATE SET body=excluded.body,revision=excluded.revision,stale=0`, e.ID, e.From, string(raw), e.Revision); err != nil {
+		return err
+	}
+	if e.Kind == "关系" || e.Kind == "路线" {
+		return validateStoryEdges(tx, order, e.From)
+	}
+	return nil
+}
+func validateStoryEdges(tx *sql.Tx, order map[string]int, start string) error {
+	rows, err := tx.Query("SELECT DISTINCT chapter FROM story_entries WHERE json_extract(body,'$.kind') IN ('关系','路线')")
+	if err != nil {
+		return err
+	}
+	chapters := []string{}
+	for rows.Next() {
+		var c string
+		if err = rows.Scan(&c); err != nil {
+			rows.Close()
+			return err
+		}
+		if order[c] >= order[start] {
+			chapters = append(chapters, c)
+		}
+	}
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	for _, c := range chapters {
+		all, err := storySnapshot(tx, c, "作者")
+		if err != nil {
+			return err
+		}
+		parents := map[string]string{}
+		seen := map[[3]string]bool{}
+		for _, e := range all {
+			if e.Left == "" || e.Status != "已确认" || e.Stale {
+				continue
+			}
+			if seen[[3]string{e.Left, e.Name, e.Right}] || e.Left == e.Right {
+				return fmt.Errorf("第 %d 章存在重复关系或自身指向", order[c])
+			}
+			seen[[3]string{e.Left, e.Name, e.Right}] = true
+			if e.Both {
+				seen[[3]string{e.Right, e.Name, e.Left}] = true
+			}
+			if e.Name == "归属" || e.Name == "隶属" {
+				if parents[e.Left] != "" {
+					return fmt.Errorf("第 %d 章已有归属，请编辑原关系或设置结束章节", order[c])
+				}
+				parents[e.Left] = e.Right
+				for p := e.Right; p != ""; p = parents[p] {
+					if p == e.Left {
+						return errors.New("禁止循环隶属")
+					}
+				}
+			}
+		}
+	}
+	return nil
+}
+
+type StoryMerge struct {
+	From  StoryEntry `json:"from"`
+	Into  StoryEntry `json:"into"`
+	Links int        `json:"links"`
+}
+
+func previewStoryMerge(db storyReader, c, src, dst string) (StoryMerge, error) {
+	var m StoryMerge
+	list, err := storySnapshot(db, c, "作者")
+	if err != nil {
+		return m, err
+	}
+	for _, e := range list {
+		if e.ID == src {
+			m.From = e
+		}
+		if e.ID == dst {
+			m.Into = e
+		}
+		if e.Left == src || e.Right == src || slices.Contains(e.People, src) {
+			m.Links++
+		}
+	}
+	if src == dst || m.From.Kind != "人物" || m.Into.Kind != "人物" {
+		return m, errors.New("请选择两个不同人物")
+	}
+	return m, nil
+}
+func (a *App) PreviewMerge(p, c, src, dst string) (StoryMerge, error) {
+	db, err := a.project(p)
+	if err != nil {
+		return StoryMerge{}, err
+	}
+	return previewStoryMerge(db, c, src, dst)
+}
+func (a *App) MergeCharacters(p, c, src, dst, alias, detail string) error {
+	db, err := a.project(p)
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	m, err := previewStoryMerge(tx, c, src, dst)
+	if err != nil {
+		return err
+	}
+	var n int
+	if err = tx.QueryRow("SELECT count(*) FROM story_merges WHERE src IN (?,?) OR dst IN (?,?)", src, dst, src, dst).Scan(&n); err != nil {
+		return err
+	}
+	if n > 0 {
+		return errors.New("请先撤销涉及这两人的合并")
+	}
+	m.Into.From, m.Into.Alias, m.Into.Detail = c, alias, detail
+	raw, err := json.Marshal(m.Into)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("INSERT INTO story_merges VALUES(?,?,?,?)", src, dst, c, string(raw)); err != nil {
+		return err
+	}
+	order, err := storyOrder(tx)
+	if err != nil {
+		return err
+	}
+	if err = validateStoryEdges(tx, order, c); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+func (a *App) UndoMerge(p, dst string) error {
+	db, err := a.project(p)
+	if err != nil {
+		return err
+	}
+	result, err := db.Exec("DELETE FROM story_merges WHERE dst=?", dst)
+	if err != nil {
+		return err
+	}
+	if n, _ := result.RowsAffected(); n == 0 {
+		return errors.New("此人物没有合并记录")
+	}
+	return nil
+}

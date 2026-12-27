@@ -1,0 +1,171 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"math"
+	"net"
+	"net/http"
+	"net/url"
+	"strings"
+	"unicode/utf16"
+)
+
+type Provider struct {
+	ID       string   `json:"id"`
+	Name     string   `json:"name"`
+	Channel  string   `json:"channel"`
+	URL      string   `json:"url"`
+	Model    string   `json:"model"`
+	Currency string   `json:"currency"`
+	Input    *float64 `json:"input"`
+	Output   *float64 `json:"output"`
+	Enabled  bool     `json:"enabled"`
+	HasKey   bool     `json:"hasKey"`
+	Tested   bool     `json:"tested"`
+}
+
+func (p Provider) valid() error {
+	u, err := url.Parse(p.URL)
+	if err != nil || u.Hostname() == "" || u.User != nil || strings.ContainsAny(p.URL, "?#") || len(p.URL) > 1024 || strings.TrimSpace(p.Model) == "" || len(p.Model) > 200 || len(p.Name) > 128 || (p.Currency != "CNY" && p.Currency != "USD") {
+		return errors.New("INVALID_INPUT 请检查地址、模型和币种")
+	}
+	if p.Channel == "local" {
+		if !net.ParseIP(u.Hostname()).IsLoopback() || (u.Scheme != "http" && u.Scheme != "https") {
+			return errors.New("本地模型仅允许回环地址，如 http://127.0.0.1:11434/v1")
+		}
+	} else if u.Scheme != "https" || !(p.Channel == "compat" || p.Channel == "openai" && p.URL == "https://api.openai.com/v1" || p.Channel == "claude" && p.URL == "https://api.anthropic.com/v1") {
+		return errors.New("只允许官方接口或 HTTPS 兼容服务。无法验证只读隔离时禁用 Codex")
+	}
+	for _, price := range []*float64{p.Input, p.Output} {
+		if price != nil && (*price < 0 || *price > 1e7 || math.IsNaN(*price)) {
+			return errors.New("单价无效")
+		}
+	}
+	return nil
+}
+
+// 浏览器的 UTF-16 偏移不得切开代理对。
+func byteAt(s string, n int) int {
+	for i, r := range s {
+		if n == 0 {
+			return i
+		}
+		n -= utf16.RuneLen(r)
+		if n < 0 {
+			return -1
+		}
+	}
+	if n == 0 {
+		return len(s)
+	}
+	return -1
+}
+
+type modelFrame struct {
+	Type    string
+	Error   json.RawMessage
+	Choices []struct{ Delta struct{ Content string } }
+	Delta   struct{ Text string }
+	Message struct {
+		Usage struct {
+			Input int `json:"input_tokens"`
+		}
+	}
+	Usage struct {
+		Prompt     int `json:"prompt_tokens"`
+		Completion int `json:"completion_tokens"`
+		Output     int `json:"output_tokens"`
+	}
+}
+
+func streamModel(ctx context.Context, p Provider, key, prompt string, limit int, emit func(string) error) (input, output int, err error) {
+	path := "/chat/completions"
+	body := map[string]any{"model": p.Model, "stream": true, "messages": []map[string]string{{"role": "user", "content": prompt}}}
+	switch p.Channel {
+	case "claude":
+		path = "/messages"
+		body["max_tokens"] = limit
+	case "openai":
+		body["max_completion_tokens"] = limit
+		body["stream_options"] = map[string]bool{"include_usage": true}
+	default:
+		body["max_tokens"] = limit
+	}
+	data, _ := json.Marshal(body)
+	req, err := http.NewRequestWithContext(ctx, "POST", p.URL+path, bytes.NewReader(data))
+	if err != nil {
+		return 0, 0, errors.New("模型地址无效")
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "text/event-stream")
+	if p.Channel == "claude" {
+		req.Header.Set("anthropic-version", "2023-06-01")
+		req.Header.Set("x-api-key", key)
+	} else if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+	// 禁止重定向、环境代理和自动重发计费请求。
+	req.GetBody = nil
+	transport := &http.Transport{DisableKeepAlives: true}
+	res, err := transport.RoundTrip(req)
+	if err != nil {
+		return 0, 0, errors.New("PROVIDER_UNAVAILABLE 连接失败或超时，计费待核对，重发可能重复收费")
+	}
+	defer res.Body.Close()
+	if res.StatusCode != 200 {
+		return 0, 0, fmt.Errorf("PROVIDER_UNAVAILABLE HTTP %d，请核对地址、授权与模型", res.StatusCode)
+	}
+	scan := bufio.NewScanner(io.LimitReader(res.Body, 8<<20))
+	scan.Buffer(make([]byte, 4096), 1<<20)
+	sent := 0
+	for scan.Scan() {
+		line := scan.Text()
+		if !strings.HasPrefix(line, "data:") {
+			continue
+		}
+		raw := strings.TrimSpace(line[5:])
+		var f modelFrame
+		if raw != "[DONE]" && (json.Unmarshal([]byte(raw), &f) != nil || (len(f.Error) > 0 && string(f.Error) != "null") || f.Type == "error") {
+			return input, output, errors.New("厂商响应异常，已停止接收")
+		}
+		if raw == "[DONE]" || f.Type == "message_stop" {
+			if sent == 0 {
+				return input, output, errors.New("模型没有返回文本")
+			}
+			return input, output, nil
+		}
+		chunk := ""
+		if p.Channel == "claude" {
+			chunk = f.Delta.Text
+			if f.Type == "message_start" {
+				input = f.Message.Usage.Input
+			}
+			if f.Type == "message_delta" {
+				output = f.Usage.Output
+			}
+		} else {
+			if len(f.Choices) > 0 {
+				chunk = f.Choices[0].Delta.Content
+			}
+			if f.Usage.Prompt > 0 {
+				input, output = f.Usage.Prompt, f.Usage.Completion
+			}
+		}
+		if chunk != "" {
+			sent += len(chunk)
+			if sent > 1<<20 {
+				return input, output, errors.New("模型返回内容超限")
+			}
+			if err = emit(chunk); err != nil {
+				return input, output, err
+			}
+		}
+	}
+	return input, output, errors.New("响应中断或不支持流式输出，重发可能重复收费")
+}

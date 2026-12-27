@@ -1,0 +1,389 @@
+import { useEffect, useState } from 'react'
+import { Plus } from 'lucide-react'
+import { api } from '../desktop'
+import { useApp } from '../store'
+import { Badge, Drawer, Empty, Modal, PageHead, Tabs } from '../ui'
+
+const pages = {
+  W01:'世界设定总览', W03:'世界历史', W04:'世界地图', W05:'力量体系',
+  H01:'人物名册', H02:'人物档案', H03:'经历与成长对比', G01:'关系图谱', G04:'关系列表',
+  M01:'前情摘要', M02:'定稿与事实确认', M03:'伏笔追踪', M04:'一致性检查'
+}
+const worlds = ['国家','宗门','地点','规则','技能','境界']
+const layers = ['人际','势力','背景','技能克制']
+const methods = { 人物:'SaveCharacter', 事件:'SaveEvent', 关系:'SaveRelation', 路线:'SaveRoute', 伏笔:'SaveClue', 事实:'SaveFact' }
+const phases = ['埋设','推进','回收','放弃']
+const sectionOptions = (sections: any[]) => sections.map((s,i) => <option key={s.id} value={s.id}>第 {i+1} 章 · {s.title}</option>)
+const choices = (list: any[]) => list.map(e => <option key={e.id} value={e.id}>{e.name} · {e.kind} {e.alias}</option>)
+
+export function DesktopStory() {
+  const { book, chapter, observer, page } = useApp()
+  return chapter && book ? <Story key={[book,chapter.id,observer,page[0]==='G'?'G':page].join('/')} /> : <Empty title="请先打开作品" />
+}
+
+function Story() {
+  const { page, go, book, chapter, sections, jump, observer, setObserver, showToast, flush } = useApp()
+  const c = chapter.id
+  const author = observer === '作者'
+  const [data,setData] = useState<any>()
+  const [error,setError] = useState('')
+  const [tick,refresh] = useState(0)
+  const [busy,setBusy] = useState(false)
+  const [edit,setEdit] = useState<any>()
+  const [proof,setProof] = useState<any>()
+  const [merge,setMerge] = useState<any>()
+  const [query,setQuery] = useState('')
+  const [category,setCategory] = useState('')
+  const [person,setPerson] = useState('')
+  const [compare,setCompare] = useState(sections[0].id)
+  const [previous,setPrevious] = useState<any[]>([])
+  const [order,setOrder] = useState('story')
+  const [zoom,setZoom] = useState(1)
+  const [limit,setLimit] = useState(50)
+  const [filter,setFilter] = useState({center:'',layers:[] as string[],depth:1})
+  const graph = page[0] === 'G'
+  const memory = page[0] === 'M'
+  const number = (id:string) => sections.findIndex(s=>s.id===id)+1
+  const position = (id:string) => id ? '第 '+number(id)+' 章' : '未设置'
+  useEffect(()=>{
+    let live = true
+    setError('')
+    async function read() {
+      await flush()
+      const [full, limited, summary, map, issues, current] = await Promise.all([
+        api.QueryGraph(book,c,observer,{}),
+        graph ? api.QueryGraph(book,c,observer,filter) : undefined,
+        page==='M01' && api.GetSummary(book,c,observer),
+        page==='W04' && api.GetMap(book,c,observer),
+        page==='M04' && api.ReviewMemory(book,c,observer),
+        author && api.ReadChapter(book,c)
+      ])
+      if(live) setData({full, limited, summary, map, issues, current})
+    }
+    read().catch(e=>live&&setError(String(e)))
+    return ()=>{live=false}
+  },[tick,filter])
+  useEffect(()=>{
+    if(page!=='H03'||!data)return
+    let live=true
+    setPrevious([])
+    api.CharacterTimeline(book,compare,observer,person||data.full.nodes.find(e=>e.kind==='人物')?.id||'').then(items=>live&&setPrevious(items)).catch(e=>live&&showToast(String(e)))
+    return ()=>{live=false}
+  },[person,compare,data])
+  async function act(fn:()=>Promise<any>, text='已保存') {
+    if(busy)return
+    setBusy(true)
+    try {
+      await fn()
+      setEdit(null);setMerge(null)
+      refresh(n=>n+1)
+      showToast(text)
+    }catch(e){showToast(String(e))}
+    finally{setBusy(false)}
+  }
+  const nodes:any[]=data?.full.nodes||[]
+  const edges:any[]=data?.full.edges||[]
+  const people=nodes.filter(e=>e.kind==='人物')
+  const name=(id:string)=>nodes.find(e=>e.id===id)?.name||''
+  const label=(e:any)=>e.left ? [name(e.left),e.both?'↔':'→',name(e.right),'·',e.name].join(' ') : e.name
+  const open=(kind:string,extra={})=>setEdit({kind,name:'',status:'已确认',from:c,layer:'人际',phase:'埋设',x:50,y:50,...extra})
+  const evidence=async (e:any)=>{
+    try{setProof(await api.GetEvidence(book,c,observer,e.id))}
+    catch(err){showToast(String(err))}
+  }
+  const addKind=({W01:'地点',W03:'事件',W04:'地点',W05:'技能',H01:'人物',H02:'人物',H03:'人物',G01:'关系',G04:'关系',M03:'伏笔'})[page]
+  const create=author&&addKind&&<button className="btn primary" onClick={()=>open(addKind)}><Plus size={14}/>新建{page==='W01'?'设定':addKind}</button>
+  const toolbar=<div className="tag-cloud">
+    <select className="select" style={{width:165}} value={observer} aria-label="观察者" onChange={e=>setObserver(e.target.value)}>
+      <option>作者</option><option>读者</option>{choices(people)}
+      {!['作者','读者'].includes(observer)&&!name(observer)&&<option value={observer}>人物视角</option>}
+    </select>
+    {graph&&<Tabs items={[['G01','画布'],['G04','列表']]} value={page} onChange={go}/>}
+    {author&&page==='W04'&&<button className="btn" onClick={()=>open('路线')}>新建路线</button>}
+    {author&&page==='M01'&&<button className="btn primary" onClick={()=>go('M02')}>定稿本章</button>}
+    {page==='M04'&&<button className="btn" onClick={()=>refresh(t=>t+1)}>重新核对</button>}
+    {create}
+  </div>
+  const head=<PageHead title={pages[page]} desc={position(c)+' · '+(author?chapter.title:'仅显示当前视角已知的内容')} actions={toolbar}/>
+  if(error)return <>{head}<div role="alert" className="callout bad">{error}<button className="btn" onClick={()=>refresh(t=>t+1)}>重试</button></div></>
+  if(!data)return <>{head}<p role="status">读取作品中…</p></>
+  const selected=person||people[0]?.id
+  const links=(id:string)=>edges.filter(e=>e.left===id||e.right===id)
+  const categoryOptions=page==='W01'?worlds:page==='M03'?phases:page==='H01'?['已确认','草案','归档']:[]
+  const kinds=({W01:worlds,W03:['事件'],W04:['地点','路线'],W05:['技能','境界','规则'],H01:['人物'],H02:['人物'],H03:['人物'],M03:['伏笔']})[page]||[]
+  let list=[...nodes,...edges].filter(e=>kinds.includes(e.kind)&&(!category||[e.status,e.kind,e.phase].includes(category))&&
+    [label(e),e.alias,e.detail,...links(e.id).map(label)].join(' ').includes(query))
+  if(page==='W03') list.sort((a,b)=>order==='story'?a.order-b.order:number(a.read)-number(b.read))
+  const card=(e:any)=><article className="card hover" key={e.id} style={{overflowWrap:'anywhere'}}>
+    <div className="row sp"><h4>{label(e)}</h4><Badge tone={e.stale?'red':e.status==='已确认'?'green':'amber'}>{e.stale?'待重新绑定':e.status}</Badge></div>
+    <div className="muted sm">{e.kind} {e.alias} · {position(e.from)} 起 {e.to&&'至 '+position(e.to)} {e.kind==='事件'&&' · 故事顺序 '+e.order} {e.read&&' · '+position(e.read)+' 披露'}</div>
+    {e.kind==='伏笔'&&<p className="mt-sm">{e.phase} · {e.due?position(e.due)+' 预期回收':'未定期限'} {e.due&&number(e.due)<number(c)&&['埋设','推进'].includes(e.phase)&&<Badge tone="amber">已逾期</Badge>}</p>}
+    {e.kind==='路线'&&<p className="mt-sm">{e.minutes?'单程 '+e.minutes+' 分钟':'耗时未知'}</p>}
+    <p className="mt-sm" style={{whiteSpace:'pre-wrap'}}>{e.detail}</p>
+    {e.except&&<p className="muted sm">例外 · {e.except}</p>}
+    {e.people?.length>0&&<p>{e.people.map(name).join('、')}</p>}
+    <div className="tag-cloud mt-sm">{links(e.id).map(r=><button className="chip" key={r.id} onClick={()=>setEdit(r)}>{label(r)}</button>)}</div>
+    <div className="tag-cloud mt-sm">
+      <button className="btn sm" onClick={()=>setEdit(e)}>{author?'编辑':'详情'}</button>
+      {e.block&&<button className="btn sm" onClick={()=>evidence(e)}>原文证据</button>}
+      {e.kind==='人物'&&author&&<>
+        {e.status!=='归档'&&<button className="btn sm" disabled={busy} onClick={()=>act(()=>api.ArchiveCharacter(book,c,e.id),'已归档，先前章节仍可查看')}>归档</button>}
+        {people.length>1&&<button className="btn sm" onClick={()=>setMerge({into:e})}>合并</button>}
+        <button className="btn sm" onClick={()=>act(()=>api.UndoMerge(book,e.id),'合并已撤销')}>撤销合并</button>
+      </>}
+      {author&&!e.left&&<button className="btn sm" onClick={()=>open('关系',{left:e.id})}>关联</button>}
+    </div>
+  </article>
+  const personPicker=<select className="select" aria-label="选择人物" style={{width:200}} value={selected||''} onChange={ev=>setPerson(ev.target.value)}>{choices(people)}</select>
+  const timeline=(items:any[])=>items.length?items.map(e=><div key={e.id} className="mt">{card(e)}</div>):<p className="muted mt">当前时点暂无记录</p>
+  const matches=(e:any)=>[label(e),e.alias,e.detail].join(' ').includes(query)
+  const related=new Set(data.limited?.edges.filter(matches).flatMap(r=>[r.left,r.right]))
+  const view=data.limited?.nodes.filter(e=>matches(e)||related.has(e.id))
+  const visible=new Set(view?.map(e=>e.id))
+  const relations=data.limited?.edges.filter(r=>visible.has(r.left)&&visible.has(r.right))
+  const graphEntries=[...(relations||[]),...(view||[])]
+  const bg=data.map&&[...data.map].reverse().find((x:any)=>x.kind==='地图')
+  const search=<input className="input" style={{width:225}} placeholder="搜索名称、别名、势力或内容" aria-label="搜索" value={query} onChange={ev=>setQuery(ev.target.value)}/>
+  const mapUpload=async(file:File)=>{
+    if(!file)return
+    if(file.size>5*1024*1024||!['image/png','image/jpeg'].includes(file.type)){showToast('请选择不超过 5 MB 的 PNG 或 JPEG 图片');return}
+    const reader=new FileReader()
+    reader.onload=()=>open('地图',{id:bg?.id,name:file.name,detail:reader.result})
+    reader.onerror=()=>showToast('图片读取失败')
+    reader.readAsDataURL(file)
+  }
+  return <>
+    {head}
+    {page==='M01'&&<Summary key={tick} summary={data.summary} people={people} act={act} busy={busy}/>}
+    {page==='M02'&&(author?<Final chapter={data.current} busy={busy} act={act}/>:<Empty title="请切换到作者视角定稿"/>)}
+    {page==='M04'&&<div className="grid">
+      <div className="callout info">{author?'核对本章的段落证据、习得时间与路线耗时。文字匹配仅供复核，未分析人物动机。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
+      {author&&data.issues.length===0&&<Empty title="本章未发现上述问题"/>}
+      {data.issues.map((issue,i)=>{
+        const e=[...nodes,...edges].find(x=>x.id===issue.entry)
+        return <div key={i} className="card"><h4>{issue.reason}</h4>
+          {issue.text&&<p><mark className="ev">{issue.text}</mark></p>}
+          <div className="tag-cloud mt"><button className="btn sm" onClick={()=>issue.block?jump(c,issue.block):go('C03')}>核对本章</button>
+            {e&&<button className="btn sm" onClick={()=>setEdit(e)}>查看设定与例外</button>}
+            {e?.block&&<button className="btn sm" onClick={()=>evidence(e)}>原始依据</button>}
+          </div></div>
+      })}
+    </div>}
+    {graph&&<>
+      <div className="tag-cloud">{search}
+        <select className="select" style={{width:155}} aria-label="中心节点" value={filter.center} onChange={ev=>setFilter({...filter,center:ev.target.value})}><option value="">全部节点</option>{choices(nodes)}</select>
+        {filter.center&&<button className="btn" onClick={()=>setFilter({...filter,depth:3-filter.depth})}>展开 {filter.depth} 层</button>}
+        {layers.map(l=><label className="chip" key={l}><input type="checkbox" checked={filter.layers.includes(l)} onChange={ev=>setFilter({...filter,layers:ev.target.checked?[...filter.layers,l]:filter.layers.filter(x=>x!==l)})}/>{l}</label>)}
+      </div>
+      <p className="sm muted mt-sm">未勾选时显示全部图层 · 按名称选择中心人物或地点</p>
+      {!nodes.length?<Empty title="暂无可见节点" desc="请先建立人物、地点或势力。" action={author&&<button className="btn" onClick={()=>go('H01')}>人物名册</button>}/>:
+        page==='G01'?<Canvas nodes={view} edges={relations} select={setEdit} zoom={zoom} setZoom={setZoom}/>:
+        <div className="grid ga mt">{graphEntries.slice(0,limit).map(card)}
+          {graphEntries.length>limit&&<button className="btn" onClick={()=>setLimit(limit+50)}>再显示 50 条（共 {graphEntries.length} 条）</button>}
+        </div>}
+    </>}
+    {page==='W04'&&<>
+      <div className="map" style={bg?{backgroundImage:'url('+bg.detail+')',backgroundSize:'100% 100%'}:{}} onClick={ev=>{
+        if(!author)return
+        const rect=ev.currentTarget.getBoundingClientRect()
+        open('地点',{x:Math.round((ev.clientX-rect.left)*100/rect.width),y:Math.round((ev.clientY-rect.top)*100/rect.height)})
+      }}>
+        <svg viewBox="0 0 100 100" preserveAspectRatio="none" width="100%" height="100%">
+          {edges.filter(e=>e.kind==='路线').map(r=>{
+            const l=nodes.find(e=>e.id===r.left),t=nodes.find(e=>e.id===r.right)
+            return l&&t&&<line key={r.id} x1={l.x} x2={t.x} y1={l.y} y2={t.y} stroke="var(--accent)" strokeWidth=".5" strokeDasharray="1 1"/>
+          })}
+        </svg>
+        {nodes.filter(e=>e.kind==='地点').map(e=><button key={e.id} className="pin" style={{left:e.x+'%',top:e.y+'%'}} onClick={ev=>{ev.stopPropagation();setEdit(e)}}>{e.name}</button>)}
+        <div className="legend">相对坐标 · 不根据像素推算时间 {author&&'· 单击空白处落点'}</div>
+      </div>
+      {author&&<label className="label">导入已授权底图 <input type="file" accept="image/png,image/jpeg" onChange={ev=>mapUpload(ev.target.files?.[0])}/></label>}
+    </>}
+    {!graph&&(!memory||page==='M03')&&<>
+      <div className="tag-cloud mt">
+        {page!=='H03'&&page!=='H02'?search:personPicker}
+        {categoryOptions.length>0&&<select className="select" aria-label="筛选" style={{width:120}} value={category} onChange={ev=>setCategory(ev.target.value)}><option value="">全部</option>{categoryOptions.map(k=><option key={k}>{k}</option>)}</select>}
+        {page==='W03'&&<Tabs items={[['story','故事顺序'],['read','披露章节']]} value={order} onChange={setOrder}/>}
+        {page==='W05'&&<button className="btn" onClick={()=>go('G01')}>查看克制关系</button>}
+      </div>
+      {page==='H03'&&people.length>0?<div className="grid g2 mt">
+        <div><select className="select" aria-label="对比章节" value={compare} onChange={ev=>setCompare(ev.target.value)}>{sectionOptions(sections.slice(0,number(c)))}</select>
+          {timeline(previous)}</div>
+        <div><h3>当前 · {position(c)}</h3>{timeline([...nodes,...edges].filter(e=>e.id===selected||e.left===selected||e.right===selected||e.people?.includes(selected)))}</div>
+      </div>:!list.length?<Empty title="没有匹配的记录" desc={author?'可新建记录，或调整搜索范围。':'请检查视角或章节。'}/>:<div className="grid ga mt">{list.filter(e=>page!=='H02'||e.id===selected).map(card)}</div>}
+    </>}
+    {edit&&<EntryForm entry={edit} nodes={nodes} current={data.current} busy={busy} close={()=>setEdit(null)} evidence={evidence} act={act}/>}
+    {merge&&<Modal title="合并人物" onClose={()=>setMerge(null)} footer={<button className="btn primary" disabled={!merge.from||busy} onClick={()=>act(()=>api.MergeCharacters(book,c,merge.from.id,merge.into.id,merge.alias,merge.detail),'已合并，可从目标人物撤销')}>确认合并</button>}>
+      <h4>保留 {merge.into.name}，从本章起转移关联</h4>
+      <label className="label">合并来源<select className="select" value={merge.from?.id||''} onChange={async ev=>{
+        try{
+          const m=await api.PreviewMerge(book,c,ev.target.value,merge.into.id)
+          setMerge({...m,alias:[m.into.alias,m.from.name,m.from.alias].filter(Boolean).join('、'),detail:m.into.detail})
+        }catch(e){showToast(String(e))}
+      }}><option value="" disabled>请选择</option>{choices(people.filter(e=>e.id!==merge.into.id))}</select></label>
+      {merge.from&&<><p>来源档案 · {merge.from.detail} · 涉及 {merge.links} 处关联</p>
+        <label className="label">合并后别名<input className="input" value={merge.alias} onChange={ev=>setMerge({...merge,alias:ev.target.value})}/></label>
+        <label className="label">保留档案<textarea className="textarea" value={merge.detail} onChange={ev=>setMerge({...merge,detail:ev.target.value})}/></label>
+      </>}
+    </Modal>}
+    {proof&&<Modal title="原文证据" onClose={()=>setProof(null)} footer={<button className="btn" onClick={()=>jump(proof.chapter,proof.block)}>打开来源章节</button>}>
+      <p>{position(proof.chapter)} · 修订 {proof.revision.slice(0,8)}</p>
+      {proof.stale&&<div className="callout warn">该段已变更，以下为历史原文。请重新绑定。</div>}
+      <p className="mt"><mark className="ev">{proof.text}</mark></p>
+    </Modal>}
+  </>
+}
+
+function EntryForm({entry,nodes,current,close,busy,evidence,act}:any) {
+  const {book,chapter,sections,observer}=useApp()
+  const [e,set]=useState(()=>entry.kind==='伏笔'&&entry.id&&entry.from!==chapter.id&&observer==='作者'
+    ? {...entry,from:chapter.id,block:'',revision:''} : entry)
+  const author=observer==='作者'
+  const people=nodes.filter(n=>n.kind==='人物'&&n.id!==e.id)
+  const patch=(k:string,v:any)=>set({...e,[k]:v})
+  const select=(k:string,label:string,children:any)=><label className="label">{label}<select className="select" value={e[k]||''} onChange={ev=>patch(k,ev.target.value)}>{children}</select></label>
+  const options=(values:string[])=>values.map(v=><option key={v}>{v}</option>)
+  const field=(k:string,label:string,numeric=false)=><label className="label">{label}<input className="input" value={e[k]??''} type={numeric?'number':'text'} onChange={ev=>patch(k,numeric?Number(ev.target.value):ev.target.value)}/></label>
+  const method=methods[e.kind]||'SaveWorldEntry'
+  const edge=e.kind==='关系'||e.kind==='路线'
+  const endpoints=choices(nodes.filter(n=>e.kind!=='路线'||n.kind==='地点'))
+  const name=(id:string)=>nodes.find(n=>n.id===id)?.name
+  const chapters=sectionOptions(sections)
+  const save=()=>act(async()=>{
+    if(e.kind==='地图') await api.SaveMap(book,e)
+    else await api[method](book,e)
+  })
+  return <Drawer title={(author?(e.id?'编辑':'新建'):'查看')+e.kind} onClose={close} width={465}
+    footer={<><button className="btn" onClick={close}>关闭</button>{author&&<button className="btn primary" disabled={busy||!e.name?.trim()||edge&&(!e.left||!e.right)} onClick={save}>确认保存</button>}</>}>
+    <fieldset disabled={!author} style={{border:0,padding:0,minWidth:0}}>
+      {!e.id&&worlds.includes(e.kind)&&select('kind','类型',options(worlds))}
+      {field('name',e.kind==='关系'?'关系类型（如归属、隶属、习得、克制）':e.kind==='路线'?'交通方式':'名称')}
+      {nodes.some(n=>n.id!==e.id&&n.name===e.name)&&<p className="err-t">已有同名条目，请通过别名或描述区分。</p>}
+      {e.kind==='人物'&&field('alias','别名')}
+      {edge&&<>
+        <div className="grid g2">
+          {select('left','起点',<><option value="">请选择</option>{endpoints}</>)}
+          {select('right','终点',<><option value="">请选择</option>{endpoints}</>)}
+        </div>
+        {e.kind==='关系'?select('layer','图层',options(layers)):field('minutes','单程耗时（分钟，0 表示未知）',true)}
+        <label className="label"><input type="checkbox" checked={!!e.both} onChange={ev=>patch('both',ev.target.checked)}/> 双向 · {name(e.left)} {e.both?'↔':'→'} {name(e.right)}</label>
+        {field('except','例外条件（段落包含此词时不提示）')}
+      </>}
+      {e.kind==='地点'&&<div className="grid g2">{field('x','横向百分比',true)}{field('y','纵向百分比',true)}</div>}
+      {e.kind==='事件'&&field('order','故事时间顺序',true)}
+      {e.kind==='伏笔'&&<div className="grid g2">{select('phase','进度',options(phases))}{select('due','预期回收',<><option value="">未设期限</option>{chapters}</>)}</div>}
+      {['事件','伏笔'].includes(e.kind)&&<div className="tag-cloud mt">{people.map(n=><label key={n.id} className="chip"><input type="checkbox" checked={e.people?.includes(n.id)||false} onChange={ev=>patch('people',ev.target.checked?[...(e.people||[]),n.id]:e.people.filter(id=>id!==n.id))}/>{n.name}</label>)}</div>}
+      {e.kind==='地图'?<img alt="底图校准预览" style={{width:'100%'}} src={e.detail}/>:<label className="label">{e.kind==='人物'?'身份、目标、外貌、性格与语气':e.kind==='技能'?'境界、条件、环境与代价':e.kind==='事件'?'时间、地点与经过':edge?'条件与依据':'详细设定'}
+        <textarea className="textarea" rows={4} value={e.detail||''} onChange={ev=>patch('detail',ev.target.value)}/></label>}
+      {select('status','状态',options(['已确认','草案','废止',...(e.kind==='人物'?['归档']:[])]))}
+      <div className="grid g2">
+        {select('from','自此章起生效',chapters)}
+        {author&&select('to','结束章（含）',<><option value="">持续生效</option>{chapters}</>)}
+      </div>
+      {author&&<>
+        {entry.id&&entry.from!==chapter.id&&<button type="button" className="btn sm mt-sm" onClick={()=>patch('from',chapter.id)}>从当前章生效，保留早期版本</button>}
+        <p className="muted sm mt-sm">{e.name==='习得'?'更正习得日期将同步更新早期章节的技能记录。':'修改将影响自生效章至结束章或下一版本前的记录。'}</p>
+        {select('read','读者披露章',<><option value="">不向读者披露</option>{chapters}</>)}
+        {people.length>0&&<details className="mt"><summary>人物得知章节 · 默认未知</summary>
+          {people.map(n=><label className="label" key={n.id}>{n.name}<select className="select" value={e.known?.[n.id]||''} onChange={ev=>{
+            const map={...e.known}
+            if(ev.target.value)map[n.id]=ev.target.value
+            else delete map[n.id]
+            patch('known',map)
+          }}><option value="">未知</option>{chapters}</select></label>)}
+        </details>}
+        {e.kind!=='地图'&&<>
+          {entry.block&&<button className="btn sm mt-sm" onClick={()=>evidence(entry)}>查看原文</button>}
+          <label className="label">绑定当前章证据<select className="select" value={e.revision?'original':e.block||''} onChange={ev=>set(ev.target.value==='original'?{...e,block:entry.block,revision:entry.revision}:{...e,block:ev.target.value,revision:'',from:ev.target.value?chapter.id:e.from})}>
+            <option value="">不绑定</option>
+            {entry.block&&<option value="original">原有证据{entry.stale?' · 已失效，请重选':''}</option>}
+            {current.blocks.map((b,i)=>b.text.trim()&&<option key={b.id} value={b.id}>{i+1} · {b.text.slice(0,42)}</option>)}
+          </select></label>
+        </>}
+      </>}
+    </fieldset>
+  </Drawer>
+}
+
+function Final({chapter,busy,act}:any) {
+  const {book,go,reload}=useApp()
+  const [op]=useState(()=>crypto.randomUUID())
+  const [facts,setFacts]=useState<any[]>(()=>chapter.blocks.filter(b=>b.text.trim()).map(b=>({block:b.id,name:b.text.split(/[。！？]/)[0].slice(0,100),source:b.text})))
+  const patch=(i:number,k:string,v:any)=>setFacts(list=>list.map((f,j)=>i===j?{...f,[k]:v}:f))
+  const picked=facts.filter(f=>f.on)
+  const commit=()=>act(async()=>{
+    await api.FinalizeChapter(book,{operation:op,chapter:chapter.id,version:chapter.version,facts:picked.map(f=>({block:f.block,name:f.name,read:f.read?chapter.id:''}))})
+    await reload()
+    go('M01')
+  },'正文已定稿，已写入 '+picked.length+' 条事实')
+  return <div className="grid">
+    <div className="callout info">草稿版本 {chapter.version} · 以下候选摘自段首，可修改或跳过。仅勾选的事实生效，默认仅作者可见。重新定稿后，旧事实将标记为待核对。</div>
+    {facts.map((f,i)=><article className="card" key={f.block}>
+      <p style={{whiteSpace:'pre-wrap'}}>{f.source}</p>
+      <label className="label"><input type="checkbox" checked={!!f.on} onChange={ev=>patch(i,'on',ev.target.checked)}/> 确认事实</label>
+      <input className="input" aria-label={'第 '+(i+1)+' 条事实'} value={f.name} onChange={ev=>patch(i,'name',ev.target.value)}/>
+      {f.on&&<label className="label"><input type="checkbox" checked={!!f.read} onChange={ev=>patch(i,'read',ev.target.checked)}/> 本章向读者披露此事实</label>}
+    </article>)}
+    <div className="row gap"><button className="btn" onClick={()=>go('C03')}>返回写作台</button>
+      <button className="btn primary" disabled={busy||!facts.length||picked.some(f=>!f.name.trim())} onClick={commit}>确认定稿 · {picked.length} 条事实</button></div>
+  </div>
+}
+
+function Summary({summary,people,busy,act}:any){
+  const {book,chapter,observer}=useApp()
+  const [s,set]=useState(summary)
+  const author=observer==='作者'
+  const [target,setTarget]=useState(observer)
+  return <article className="card">
+    <div className="row sp"><h4>本章前情</h4><Badge tone={s.stale?'amber':'green'}>{s.stale?'内容过期 · 已停用':s.current?'已定稿':'尚未定稿'}</Badge></div>
+    {s.revision&&<p className="muted sm">来源修订 {s.revision.slice(0,8)} · {s.updated} UTC</p>}
+    {author?<>
+      <textarea className="textarea mt" rows={8} aria-label="前情摘要" value={s.text} onChange={ev=>set({...s,text:ev.target.value})} placeholder="定稿后自动摘取章首，可在此手动修订。"/>
+      <div className="tag-cloud mt">
+        <label><input type="checkbox" checked={s.locked} onChange={ev=>set({...s,locked:ev.target.checked})}/> 锁定摘要</label>
+        <label>保存至 <select className="select" style={{width:160}} value={target} onChange={ev=>setTarget(ev.target.value)}><option>作者</option><option>读者</option>{choices(people)}</select></label>
+        <button className="btn" disabled={busy||s.locked||!s.current} onClick={()=>act(()=>api.RebuildSummary(book,chapter.id),'已从章首重建')}>重建摘要</button>
+        <button className="btn primary" disabled={busy||!s.current||!s.text.trim()} onClick={()=>act(()=>api.SaveSummary(book,{...s,observer:target,revision:s.current}))}>确认保存</button>
+      </div>
+      {target!=='作者'&&<p className="callout warn mt">请先删除未披露的情节。保存后，此摘要将用于所选视角的模型请求。</p>}
+    </>:<p className="mt" style={{whiteSpace:'pre-wrap'}}>{s.text||'当前视角暂无可用摘要'}</p>}
+  </article>
+}
+
+function Canvas({nodes,edges,select,zoom,setZoom}:any){
+  if(nodes.length>200)return <Empty title="请缩小图谱范围" desc="画布一次展示最多 200 个节点。可选择中心节点、检索名称，或切换到列表查看全部记录。"/>
+  const size=Math.max(680, nodes.length*50)
+  const points=new Map<string,number[]>()
+  nodes.forEach((e,i)=>{
+    const angle=i*2*Math.PI/nodes.length
+    points.set(e.id,nodes.length===1?[size/2,size/2]:[size/2+size*.4*Math.cos(angle),size/2+size*.4*Math.sin(angle)])
+  })
+  return <div className="graph-box mt" style={{overflow:'auto',maxHeight:600}}>
+    <div className="tag-cloud" style={{position:'sticky',top:8,left:8}}>
+      <button className="btn sm" aria-label="缩小" onClick={()=>setZoom(Math.max(.5,zoom-.25))}>−</button>
+      <button className="btn sm" aria-label="放大" onClick={()=>setZoom(Math.min(3,zoom+.25))}>＋</button>
+      <span className="chip">{nodes.length} 个节点</span>
+    </div>
+    <svg viewBox={'0 0 '+size+' '+size} style={{height:size*zoom*.83,minWidth:size*zoom*.83}}>
+      <defs><marker id="end" orient="auto-start-reverse" markerWidth="8" markerHeight="8" refX="7" refY="3"><path d="M0,0 L7,3 L0,6" fill="var(--muted)"/></marker></defs>
+      {edges.map(e=>{
+        const a=points.get(e.left),b=points.get(e.right)
+        if(!a||!b)return null
+        const theta=Math.atan2(b[1]-a[1],b[0]-a[0])
+        const dx=44*Math.cos(theta),dy=44*Math.sin(theta)
+        return <g key={e.id} className="gnode" tabIndex={0} role="button" aria-label={e.name} onClick={()=>select(e)} onKeyDown={ev=>ev.key==='Enter'&&select(e)}>
+          <line x1={a[0]+dx} y1={a[1]+dy} x2={b[0]-dx} y2={b[1]-dy} stroke="var(--muted)" strokeWidth={2} markerEnd="url(#end)" markerStart={e.both?'url(#end)':undefined}/>
+          <text x={(a[0]+b[0])/2} y={(a[1]+b[1])/2-6} textAnchor="middle" fill="var(--ink)">{e.name}</text>
+        </g>
+      })}
+      {nodes.map(e=>{
+        const [x,y]=points.get(e.id)
+        return <g key={e.id} className="gnode" tabIndex={0} role="button" aria-label={e.name} onClick={()=>select(e)} onKeyDown={ev=>ev.key==='Enter'&&select(e)}>
+          <circle cx={x} cy={y} r={42} fill="var(--card)" stroke={e.kind==='人物'?'var(--accent)':'var(--jade)'} strokeWidth={2}/>
+          <text x={x} y={y} textAnchor="middle" fontWeight="bold">{e.name.slice(0,5)}</text>
+          <text x={x} y={y+19} textAnchor="middle" fill="var(--muted)" fontSize={12}>{e.kind}</text>
+        </g>
+      })}
+    </svg>
+  </div>
+}

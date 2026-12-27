@@ -11,6 +11,10 @@ import { SearchPage, AnalysisPage, CardsPage } from './pages/library'
 import { Summaries, Foreshadows, Consistency } from './pages/memory'
 import { Providers, TaskModels, Costs } from './pages/models'
 import { SettingsModal, BackupModal, EvidenceDrawer, FinalizeDrawer, ConfirmHost } from './pages/global'
+import { DesktopAI } from './pages/desktopAI'
+import { DesktopStory } from './pages/desktopStory'
+import { DesktopLibrary } from './pages/desktopLibrary'
+import { DesktopCreation, DesktopSettings } from './pages/desktopCreation'
 
 const ICONS: Record<string, any> = { creation: BookOpenText, ai: MessageSquareText, world: Globe2, people: Users, graph: Share2, library: Library, memory: Brain, models: Cpu }
 
@@ -30,8 +34,8 @@ export default function App() {
   const a = useApp()
   const { page, go, module, book, setBook, prefs, saveState, savedAt, observer, setObserver, viewChapter, setViewChapter, providers, ui, open, toast, setToast, undoCommit } = a
   const mod = MODULES.find((m) => m.id === module)!
-  const View = VIEWS[page]
-  const bookInfo = BOOKS.find((b) => b.id === book)
+  const View = !a.desktop ? VIEWS[page] : module === 'creation' ? DesktopCreation : module === 'library' ? DesktopLibrary : ['models','ai'].includes(module) ? DesktopAI : DesktopStory
+  const bookInfo = a.desktop ? a.project : BOOKS.find((b) => b.id === book)
   const connected = providers.filter((p: any) => p.status === 'ok' && !(prefs.offline && p.kind === '云端')).length
   const fullBleed = page === 'C03'
 
@@ -54,7 +58,7 @@ export default function App() {
         <div className="nav-foot">
           <button onClick={() => open('settings')}><Settings size={16} /> 偏好与隐私</button>
           <div className="conn">
-            {prefs.offline ? <><WifiOff size={13} /> 纯离线模式</> : <><Wifi size={13} /> {connected} 个模型通道可用</>}
+            {!a.desktop ? '浏览器演示 · 不落盘' : prefs.offline ? <><WifiOff size={13} /> 纯离线模式</> : <><Wifi size={13} /> {connected} 个已测试通道</>}
           </div>
         </div>
       </nav>
@@ -70,7 +74,13 @@ export default function App() {
             ) : <span className="muted">未打开作品 · {mod.name}</span>}
           </div>
           <div className="top-ctl">
-            {bookInfo && (
+            {bookInfo && a.desktop ? (
+              <label className="field-inline">章节
+                <select style={{maxWidth:220}} value={a.chapter.id} onChange={e=>a.switchChapter(e.target.value)}>
+                  {a.sections.map((s,i)=><option key={s.id} value={s.id}>{observer==='作者'?s.title:'第 '+(i+1)+' 章'}</option>)}
+                </select>
+              </label>
+            ) : bookInfo && (
               <>
                 <label className="field-inline">章节
                   <select value={viewChapter} onChange={(e) => setViewChapter(Number(e.target.value))}>
@@ -85,10 +95,10 @@ export default function App() {
               </>
             )}
             <span className={`savestate ${saveState}`}>
-              {saveState === 'saved' && <><Check size={13} /> 仅本次会话保留 {savedAt}</>}
+              {saveState === 'saved' && <><Check size={13} /> {a.desktop ? (book ? '已存本机 ' + savedAt : '本地书架') : '仅本次会话保留 ' + savedAt}</>}
               {saveState === 'typing' && <>输入中…</>}
               {saveState === 'saving' && <><Loader2 size={13} className="spin" /> 保存中</>}
-              {saveState === 'failed' && <><AlertTriangle size={13} /> 尚未保存,请另存副本</>}
+              {saveState === 'failed' && <><AlertTriangle size={13} /> 尚未保存 <button className="btn sm" onClick={()=>a.run(a.flush)}>重试</button><button className="btn sm" onClick={a.copy}>另存</button></>}
             </span>
           </div>
         </header>
@@ -103,18 +113,19 @@ export default function App() {
         <main className={`content ${fullBleed ? 'bleed' : ''}`}>
           {NEEDS_BOOK(page) && !book ? (
             <Empty title="请先选择一部作品" desc="该页面依据当前作品的章节与设定展示内容。可先从书架打开作品,也可以先去模型中心配置模型。"
-              action={<div className="row gap"><button className="btn primary" onClick={() => setBook('b1')}>打开《雾港》</button><button className="btn" onClick={() => go('C01')}>前往书架</button><button className="btn" onClick={() => go('P01')}>配置模型</button></div>} />
-          ) : book && book !== 'b1' && !['creation', 'models'].includes(module) ? (
+              action={<div className="row gap">{!a.desktop && <button className="btn primary" onClick={() => setBook('b1')}>打开《雾港》</button>}<button className="btn" onClick={() => go('C01')}>前往书架</button><button className="btn" onClick={() => go('P01')}>配置模型</button></div>} />
+          ) : !a.desktop && book && book !== 'b1' && !['creation', 'models'].includes(module) ? (
             <Empty title="这部作品还没有设定内容" desc="示例数据只在《雾港》中提供。可以切换到《雾港》体验完整流程。"
               action={<button className="btn primary" onClick={() => setBook('b1')}>切换到《雾港》</button>} />
-          ) : <View />}
+          ) : <View key={a.desktop ? book : undefined} />}
         </main>
       </div>
 
       {ui.preview && <PreviewDrawer />}
       {ui.evidence && <EvidenceDrawer />}
       {ui.finalize && <FinalizeDrawer />}
-      {ui.settings && <SettingsModal />}
+      {ui.settings && (a.desktop ? <DesktopSettings /> : <SettingsModal />)}
+      {a.busy && <div className="scrim" role="status"><span className="badge">正在处理…</span></div>}
       {ui.backup && <BackupModal />}
       <ConfirmHost />
       {toast && (

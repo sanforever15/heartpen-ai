@@ -1,0 +1,358 @@
+package main
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"io"
+	"net/http"
+	"net/url"
+	"regexp"
+	"strings"
+	"time"
+	"unicode/utf8"
+)
+
+type CatalogEntry struct {
+	ID      string          `json:"id"`
+	Title   string          `json:"title"`
+	Author  string          `json:"author"`
+	Edition string          `json:"edition"`
+	Origin  string          `json:"origin"`
+	Star    bool            `json:"star"`
+	Sources []LibrarySource `json:"sources"`
+}
+type CatalogResult struct {
+	Entries []CatalogEntry `json:"entries"`
+	Warning string         `json:"warning"`
+}
+type SourceGrant struct {
+	Holder      string `json:"holder"`
+	Basis       string `json:"basis"`
+	Local       bool   `json:"local"`
+	Destination string `json:"destination"`
+	Expires     string `json:"expires"`
+	Export      bool   `json:"export"`
+	Training    bool   `json:"training"`
+}
+type LibrarySource struct {
+	ID        string      `json:"id"`
+	Name      string      `json:"name"`
+	Chapters  []string    `json:"chapters"`
+	Revision  string      `json:"revision"`
+	Grant     SourceGrant `json:"grant"`
+	Available bool        `json:"available"`
+	Revoked   string      `json:"revoked"`
+	Notes     int         `json:"notes"`
+}
+type LibraryNote struct {
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Body     string `json:"body"`
+	Evidence string `json:"evidence"`
+	Revision string `json:"revision"`
+}
+
+func (a *App) libraryDB(book string) (*sql.DB, error) {
+	if book == "" || book != a.activeProject() {
+		return nil, errors.New("请先打开当前作品")
+	}
+	db, err := a.project(book)
+	if err != nil {
+		return nil, err
+	}
+	_, err = db.Exec(`CREATE TABLE IF NOT EXISTS catalog_entries(id TEXT PRIMARY KEY,title TEXT,author TEXT,edition TEXT,origin TEXT,star INTEGER);
+ CREATE TABLE IF NOT EXISTS sources(id TEXT PRIMARY KEY,entry_id TEXT REFERENCES catalog_entries(id),name TEXT,chapters TEXT,body TEXT);
+ CREATE TABLE IF NOT EXISTS grants(source_id TEXT PRIMARY KEY REFERENCES sources(id),revision TEXT,rights TEXT,revoked TEXT DEFAULT '');
+ CREATE TABLE IF NOT EXISTS notes(id TEXT PRIMARY KEY,title TEXT,body TEXT,evidence TEXT);
+ CREATE TABLE IF NOT EXISTS note_sources(note_id TEXT REFERENCES notes(id),source_id TEXT REFERENCES sources(id),PRIMARY KEY(note_id,source_id));`)
+	return db, err
+}
+
+func (a *App) SearchCatalog(book, q string, online bool) (CatalogResult, error) {
+	result := CatalogResult{Entries: []CatalogEntry{}}
+	q = strings.TrimSpace(q)
+	if len(q) > 500 {
+		return result, errors.New("检索词过长")
+	}
+	db, err := a.libraryDB(book)
+	if err != nil {
+		return result, err
+	}
+	rows, err := db.Query(`SELECT id,title,author,edition,origin,star FROM catalog_entries WHERE instr(lower(title||' '||author||' '||edition),lower(?))>0 ORDER BY star DESC,rowid DESC`, q)
+	if err != nil {
+		return result, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var e CatalogEntry
+		if err = rows.Scan(&e.ID, &e.Title, &e.Author, &e.Edition, &e.Origin, &e.Star); err != nil {
+			return result, err
+		}
+		result.Entries = append(result.Entries, e)
+	}
+	if err = rows.Err(); err != nil {
+		return result, err
+	}
+	if !online || q == "" {
+		return result, nil
+	}
+	if a.offline() {
+		result.Warning = "纯离线模式，仅显示本地书单"
+		return result, nil
+	}
+	entries, err := openLibrary(a.ctx, q)
+	if err != nil {
+		result.Warning = "Open Library 暂不可用，已保留本地结果"
+	} else {
+		result.Entries = append(result.Entries, entries...)
+	}
+	return result, nil
+}
+
+func openLibrary(ctx context.Context, q string) ([]CatalogEntry, error) {
+	req, err := http.NewRequestWithContext(ctx, "GET", "https://openlibrary.org/search.json?fields=title,author_name,first_publish_year,key&limit=15&q="+url.QueryEscape(q), nil)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("User-Agent", "HeartPen/1.0")
+	client := http.Client{Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 {
+		return nil, errors.New("目录服务暂不可用")
+	}
+	var reply struct {
+		Docs []struct {
+			Title  string
+			Author []string `json:"author_name"`
+			Key    string
+			Year   json.Number `json:"first_publish_year"`
+		}
+	}
+	if err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&reply); err != nil {
+		return nil, err
+	}
+	var entries []CatalogEntry
+	for _, doc := range reply.Docs {
+		if doc.Title != "" && len(doc.Title) < 500 && len(doc.Key) < 80 {
+			entries = append(entries, CatalogEntry{Title: doc.Title, Author: strings.Join(doc.Author, "、"), Origin: "Open Library", Edition: strings.TrimSpace(string(doc.Year) + " " + doc.Key)})
+		}
+	}
+	return entries, nil
+}
+
+func (a *App) OpenCatalogSite(site, q string) error {
+	base := map[string]string{"起点": "https://www.qidian.com/search?kw=", "番茄": "https://fanqienovel.com/search?keyword=", "晋江": "https://www.jjwxc.net/", "Open Library": "https://openlibrary.org/search?q="}[site]
+	if base == "" || len(q) > 500 || a.offline() {
+		return errors.New("无法打开站外链接，请检查网络许可")
+	}
+	if site == "晋江" {
+		q = ""
+	}
+	runtime.BrowserOpenURL(a.ctx, base+url.QueryEscape(q))
+	return nil
+}
+
+func (a *App) SaveBookmark(book string, e CatalogEntry) (string, error) {
+	db, err := a.libraryDB(book)
+	if err != nil {
+		return "", err
+	}
+	if e.ID != "" {
+		res, err := db.Exec("UPDATE catalog_entries SET star=? WHERE id=?", e.Star, e.ID)
+		return e.ID, libraryChanged(res, err)
+	}
+	e.Title = strings.TrimSpace(e.Title)
+	if e.Title == "" || len(e.Title)+len(e.Edition)+len(e.Author) > 2000 {
+		return "", errors.New("请填写有效的书名、作者和版本")
+	}
+	if e.Origin != "Open Library" {
+		e.Origin = "本地书单"
+	}
+	id := newID()
+	_, err = db.Exec("INSERT INTO catalog_entries VALUES(?,?,?,?,?,?)", id, e.Title, e.Author, e.Edition, e.Origin, e.Star)
+	return id, err
+}
+
+func (a *App) GetCatalogEntry(book, id string) (CatalogEntry, error) {
+	var e CatalogEntry
+	db, err := a.libraryDB(book)
+	if err != nil {
+		return e, err
+	}
+	err = db.QueryRow("SELECT id,title,author,edition,origin,star FROM catalog_entries WHERE id=?", id).Scan(&e.ID, &e.Title, &e.Author, &e.Edition, &e.Origin, &e.Star)
+	if err != nil {
+		return e, err
+	}
+	e.Sources = []LibrarySource{}
+	rows, err := db.Query(`SELECT s.id,s.name,s.chapters,g.revision,g.rights,g.revoked,(SELECT count(*) FROM note_sources WHERE source_id=s.id)
+ FROM sources s JOIN grants g ON g.source_id=s.id WHERE s.entry_id=? ORDER BY s.rowid DESC`, id)
+	if err != nil {
+		return e, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var s LibrarySource
+		var chapters, rights []byte
+		if err = rows.Scan(&s.ID, &s.Name, &chapters, &s.Revision, &rights, &s.Revoked, &s.Notes); err != nil {
+			return e, err
+		}
+		if err = json.Unmarshal(rights, &s.Grant); err != nil {
+			return e, err
+		}
+		s.Available = s.Revoked == "" && s.Grant.Local && s.Grant.valid()
+		if s.Available {
+			if err = json.Unmarshal(chapters, &s.Chapters); err != nil {
+				return e, err
+			}
+		}
+		e.Sources = append(e.Sources, s)
+	}
+	return e, rows.Err()
+}
+
+func (g SourceGrant) valid() bool {
+	if strings.TrimSpace(g.Holder) == "" || strings.TrimSpace(g.Basis) == "" || len(g.Holder)+len(g.Basis)+len(g.Destination) > 4096 {
+		return false
+	}
+	if g.Expires == "" {
+		return true
+	}
+	_, err := time.Parse(time.DateOnly, g.Expires)
+	return err == nil && g.Expires >= time.Now().Format(time.DateOnly)
+}
+
+var chapterHeader = regexp.MustCompile(`^(?:#{1,6}\s+|第[〇零一二三四五六七八九十百千万两0-9０-９]+[章节回卷部]|(?i:chapter)\s+\d)`)
+
+func splitLibrary(text string) ([]string, [][]string) {
+	var titles []string
+	var chapters [][]string
+	for _, line := range strings.Split(strings.ReplaceAll(text, "\r", "\n"), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" {
+			continue
+		}
+		if len(line) <= 320 && chapterHeader.MatchString(line) {
+			titles = append(titles, line)
+			chapters = append(chapters, []string{})
+			continue
+		}
+		if len(titles) == 0 {
+			titles = []string{"正文"}
+			chapters = [][]string{{}}
+		}
+		i := len(titles) - 1
+		chapters[i] = append(chapters[i], line)
+	}
+	return titles, chapters
+}
+
+func (a *App) AttachSource(book, entry, name, text string, g SourceGrant) (string, error) {
+	if !g.valid() || !g.Local {
+		return "", errors.New("请提供有效权利说明并允许本地处理")
+	}
+	if strings.TrimSpace(name) == "" || len(name) > 512 || len(text) > 8<<20 || !utf8.ValidString(text) || strings.ContainsRune(text, 0) {
+		return "", errors.New("仅支持 8 MiB 以内的 UTF-8 纯文本")
+	}
+	titles, chapters := splitLibrary(text)
+	if len(titles) == 0 || len(titles) > 10000 {
+		return "", errors.New("请导入包含 1 到 10000 章的文本")
+	}
+	db, err := a.libraryDB(book)
+	if err != nil {
+		return "", err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	id := newID()
+	names, _ := json.Marshal(titles)
+	body, _ := json.Marshal(chapters)
+	rights, _ := json.Marshal(g)
+	res, err := tx.Exec("INSERT INTO sources SELECT ?,id,?,?,? FROM catalog_entries WHERE id=?", id, name, string(names), string(body), entry)
+	if err = libraryChanged(res, err); err != nil {
+		return "", err
+	}
+	if _, err = tx.Exec("INSERT INTO grants(source_id,revision,rights) VALUES(?,?,?)", id, newID(), string(rights)); err != nil {
+		return "", err
+	}
+	return id, tx.Commit()
+}
+
+func libraryChanged(res sql.Result, err error) error {
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		return errors.New("资料或授权已变更，请刷新")
+	}
+	return nil
+}
+
+func (a *App) UpdateGrant(book, source, revision string, g SourceGrant) error {
+	a.models.Lock()
+	defer a.models.Unlock()
+	if !g.valid() {
+		return errors.New("请检查权利说明和许可期限")
+	}
+	db, err := a.libraryDB(book)
+	if err != nil {
+		return err
+	}
+	rights, _ := json.Marshal(g)
+	err = libraryChanged(db.Exec("UPDATE grants SET revision=?,rights=? WHERE source_id=? AND revision=? AND revoked=''", newID(), string(rights), source, revision))
+	if err == nil {
+		a.invalidateLibrary(book, source, revision)
+	}
+	return err
+}
+
+func (a *App) RevokeGrant(book, source, revision string) error {
+	a.models.Lock()
+	defer a.models.Unlock()
+	db, err := a.libraryDB(book)
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	err = libraryChanged(tx.Exec("UPDATE grants SET revision=?,revoked=? WHERE source_id=? AND revision=? AND revoked=''", newID(), time.Now().Format(time.RFC3339), source, revision))
+	if err != nil {
+		return err
+	}
+	for _, query := range []string{
+		"UPDATE sources SET chapters='[]',body='[]' WHERE id=?",
+		"DELETE FROM note_sources WHERE note_id IN (SELECT note_id FROM note_sources WHERE source_id=?)",
+	} {
+		if _, err = tx.Exec(query, source); err != nil {
+			return err
+		}
+	}
+	if _, err = tx.Exec("DELETE FROM notes WHERE NOT EXISTS(SELECT 1 FROM note_sources WHERE note_id=notes.id)"); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err == nil {
+		a.invalidateLibrary(book, source, revision)
+	}
+	return err
+}
+
+func (a *App) invalidateLibrary(book, source, revision string) {
+	a.clearAnalysis(source)
+	for id, v := range a.models.previews {
+		if v.Request.ProjectID == book && strings.Contains(v.Prompt, revision) {
+			delete(a.models.previews, id)
+		}
+	}
+}

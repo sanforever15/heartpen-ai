@@ -1,0 +1,309 @@
+package main
+
+import (
+	"bytes"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"strings"
+	"unicode"
+)
+
+type Block struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+type Section struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Volume  string `json:"volume"`
+	Outline string `json:"outline"`
+	Words   int    `json:"words"`
+}
+type Chapter struct {
+	ID         string  `json:"id"`
+	Title      string  `json:"title"`
+	Volume     string  `json:"volume"`
+	Outline    string  `json:"outline"`
+	Blocks     []Block `json:"blocks"`
+	Version    int     `json:"version"`
+	RevisionID string  `json:"revisionId"`
+	Updated    string  `json:"updated"`
+}
+type Revision struct {
+	ID      string `json:"id"`
+	Source  string `json:"source"`
+	Created string `json:"created"`
+	Version int    `json:"version"`
+}
+
+func encodeBlocks(blocks []Block) (string, int, error) {
+	words := 0
+	seen := map[string]bool{}
+	if len(blocks) < 1 || len(blocks) > 100000 {
+		return "", 0, errors.New("INVALID_INPUT 段落数量无效，请分章")
+	}
+	size := 0
+	for _, b := range blocks {
+		size += len(b.Text)
+		if b.ID == "" || len(b.ID) > 128 || seen[b.ID] || size > 16<<20 {
+			return "", 0, errors.New("INVALID_INPUT 段落标识重复或单章超过 16 MB")
+		}
+		seen[b.ID] = true
+		for _, r := range b.Text {
+			if !unicode.IsSpace(r) {
+				words++
+			}
+		}
+	}
+	data, e := json.Marshal(blocks)
+	return string(data), words, e
+}
+func insertSection(tx *sql.Tx, s Section, blocks []Block) error {
+	body, n, e := encodeBlocks(blocks)
+	if e != nil {
+		return e
+	}
+	_, e = tx.Exec("INSERT INTO sections VALUES(?,?,(SELECT coalesce(max(sort_key),0)+1 FROM sections),?,?)", s.ID, s.Title, s.Volume, s.Outline)
+	if e != nil {
+		return e
+	}
+	_, e = tx.Exec("INSERT INTO drafts VALUES(?,0,?,?,?)", s.ID, body, n, nowText())
+	return e
+}
+func (a *App) SaveSection(id string, s Section) (Section, error) {
+	db, e := a.project(id)
+	if e != nil {
+		return s, e
+	}
+	if strings.TrimSpace(s.Title) == "" || len(s.Title) > 1024 || len(s.Volume) > 512 || len(s.Outline) > 1000000 {
+		return s, errors.New("请检查章名与大纲长度")
+	}
+	tx, e := db.Begin()
+	if e != nil {
+		return s, e
+	}
+	defer tx.Rollback()
+	if s.ID == "" {
+		s.ID = newID()
+		e = insertSection(tx, s, []Block{{newID(), ""}})
+	} else {
+		e = tx.QueryRow("UPDATE sections SET title=?,volume=?,outline=? WHERE id=? RETURNING id", s.Title, s.Volume, s.Outline, s.ID).Scan(&s.ID)
+	}
+	if e != nil {
+		return s, e
+	}
+	return s, tx.Commit()
+}
+func (a *App) ListSections(id string) ([]Section, error) {
+	db, e := a.project(id)
+	if e != nil {
+		return nil, e
+	}
+	rows, e := db.Query("SELECT id,title,volume,outline,words FROM sections JOIN drafts ON id=chapter_id ORDER BY sort_key")
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	list := []Section{}
+	for rows.Next() {
+		var s Section
+		if e = rows.Scan(&s.ID, &s.Title, &s.Volume, &s.Outline, &s.Words); e != nil {
+			return nil, e
+		}
+		list = append(list, s)
+	}
+	return list, rows.Err()
+}
+func (a *App) MoveSection(id, cid string, direction int) ([]Section, error) {
+	if direction != 1 && direction != -1 {
+		return nil, errors.New("方向无效")
+	}
+	db, e := a.project(id)
+	if e != nil {
+		return nil, e
+	}
+	tx, e := db.Begin()
+	if e != nil {
+		return nil, e
+	}
+	defer tx.Rollback()
+	var n int
+	if e = tx.QueryRow("SELECT sort_key FROM sections WHERE id=?", cid).Scan(&n); e != nil {
+		return nil, e
+	}
+	r, e := tx.Exec("UPDATE sections SET sort_key=CASE sort_key WHEN ? THEN ? ELSE ? END WHERE sort_key IN (?,?)", n, n+direction, n, n, n+direction)
+	if e != nil {
+		return nil, e
+	}
+	if count, _ := r.RowsAffected(); count != 2 {
+		return nil, errors.New("已经在目录边界")
+	}
+	if e = tx.Commit(); e != nil {
+		return nil, e
+	}
+	return a.ListSections(id)
+}
+
+type rowReader interface{ QueryRow(string, ...any) *sql.Row }
+
+func chapterRow(db rowReader, cid string) (c Chapter, e error) {
+	var raw string
+	e = db.QueryRow("SELECT id,title,volume,outline,version,blocks_json,updated_at FROM sections JOIN drafts ON id=chapter_id WHERE id=?", cid).Scan(&c.ID, &c.Title, &c.Volume, &c.Outline, &c.Version, &raw, &c.Updated)
+	if e == nil {
+		e = json.Unmarshal([]byte(raw), &c.Blocks)
+	}
+	return
+}
+func (a *App) readChapter(id, cid string) (Chapter, error) {
+	db, e := a.project(id)
+	if e != nil {
+		return Chapter{}, e
+	}
+	return chapterRow(db, cid)
+}
+func (a *App) ReadChapter(id, cid string) (Chapter, error) {
+	c, e := a.readChapter(id, cid)
+	if e != nil {
+		return c, e
+	}
+	db, e := a.project(id)
+	if e == nil {
+		_, e = db.Exec("UPDATE project_meta SET last_id=? WHERE last_id<>?", cid, cid)
+	}
+	return c, e
+}
+
+// 操作号与请求内容绑定，超时重试时不重复写入或生成历史。
+func saveTx(tx *sql.Tx, cid string, base int, blocks []Block, op, source string) (Chapter, error) {
+	c, e := chapterRow(tx, cid)
+	if e != nil {
+		return c, e
+	}
+	if op == "" || len(op) > 256 {
+		return c, errors.New("保存操作号无效")
+	}
+	raw, n, e := encodeBlocks(blocks)
+	if e != nil {
+		return c, e
+	}
+	input, _ := json.Marshal([]any{cid, base, raw, source})
+	hash := sha256.Sum256(input)
+	var previous []byte
+	var version int
+	e = tx.QueryRow("SELECT request_hash,version,revision_id FROM operations WHERE id=?", op).Scan(&previous, &version, &c.RevisionID)
+	if e == nil {
+		if !bytes.Equal(previous, hash[:]) {
+			return c, errors.New("操作号重复使用")
+		}
+		c.Version = version
+		c.Blocks = blocks
+		return c, nil
+	}
+	if e != sql.ErrNoRows {
+		return c, e
+	}
+	if c.Version != base {
+		return c, errors.New("REV_CONFLICT 章节已更新，请先另存本地内容并重新加载")
+	}
+	c.Version++
+	c.Blocks = blocks
+	c.Updated = nowText()
+	if source != "" {
+		// 覆盖或恢复前保留尚未进入历史的手写草稿。
+		_, e = tx.Exec(`INSERT INTO revisions SELECT ?,chapter_id,version,'变更前草稿',blocks_json,updated_at FROM drafts
+ WHERE chapter_id=? AND blocks_json<>? AND NOT EXISTS(SELECT 1 FROM revisions WHERE chapter_id=? AND version=?)`, newID(), cid, raw, cid, base)
+		if e != nil {
+			return c, e
+		}
+		c.RevisionID = newID()
+		_, e = tx.Exec("INSERT INTO revisions VALUES(?,?,?,?,?,?)", c.RevisionID, cid, c.Version, source, raw, c.Updated)
+		if e != nil {
+			return c, e
+		}
+	}
+	e = tx.QueryRow("UPDATE drafts SET blocks_json=?,words=?,updated_at=?,version=version+1 WHERE chapter_id=? AND version=? AND (SELECT status FROM project_meta)='在写' RETURNING version", raw, n, c.Updated, cid, base).Scan(&c.Version)
+	if e != nil {
+		return c, e
+	}
+	_, e = tx.Exec("INSERT INTO operations VALUES(?,?,?,?)", op, hash[:], c.Version, c.RevisionID)
+	return c, e
+}
+func (a *App) saveChapter(id, cid string, base int, blocks []Block, op, source string) (Chapter, error) {
+	db, e := a.project(id)
+	if e != nil {
+		return Chapter{}, e
+	}
+	tx, e := db.Begin()
+	if e != nil {
+		return Chapter{}, e
+	}
+	defer tx.Rollback()
+	c, e := saveTx(tx, cid, base, blocks, op, source)
+	if e != nil {
+		return Chapter{}, e
+	}
+	return c, tx.Commit()
+}
+func (a *App) SaveDraft(id, cid string, base int, blocks []Block, op string) (Chapter, error) {
+	return a.saveChapter(id, cid, base, blocks, op, "")
+}
+func (a *App) CreateRevision(id, cid string, base int, blocks []Block, op string) (Chapter, error) {
+	return a.saveChapter(id, cid, base, blocks, op, "手动保存")
+}
+func (a *App) ListRevisions(id, cid string) ([]Revision, error) {
+	db, e := a.project(id)
+	if e != nil {
+		return nil, e
+	}
+	rows, e := db.Query("SELECT id,source,created_at,version FROM revisions WHERE chapter_id=? ORDER BY version DESC", cid)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	list := []Revision{}
+	for rows.Next() {
+		var v Revision
+		if e = rows.Scan(&v.ID, &v.Source, &v.Created, &v.Version); e != nil {
+			return nil, e
+		}
+		list = append(list, v)
+	}
+	return list, rows.Err()
+}
+func (a *App) CompareRevisions(id, cid, revision string) (blocks []Block, e error) {
+	db, e := a.project(id)
+	if e != nil {
+		return nil, e
+	}
+	var raw string
+	if e = db.QueryRow("SELECT blocks_json FROM revisions WHERE id=? AND chapter_id=?", revision, cid).Scan(&raw); e == nil {
+		e = json.Unmarshal([]byte(raw), &blocks)
+	}
+	return
+}
+func (a *App) RestoreRevision(id, cid string, base int, revision string, selected []int, op string) (Chapter, error) {
+	blocks, e := a.CompareRevisions(id, cid, revision)
+	if e != nil {
+		return Chapter{}, e
+	}
+	if len(selected) > 0 {
+		current, e := a.readChapter(id, cid)
+		if e != nil {
+			return Chapter{}, e
+		}
+		for _, i := range selected {
+			if i < 0 || i >= len(blocks) {
+				return Chapter{}, errors.New("请选择有效段落")
+			}
+			if i >= len(current.Blocks) {
+				current.Blocks = append(current.Blocks, Block{newID(), blocks[i].Text})
+			} else {
+				current.Blocks[i].Text = blocks[i].Text
+			}
+		}
+		blocks = current.Blocks
+	}
+	return a.saveChapter(id, cid, base, blocks, op, "版本恢复")
+}

@@ -2,10 +2,10 @@ import { createContext, useCallback, useContext, useRef, useState, ReactNode } f
 import { MODULES, CHAPTER_12, CHAPTER_12_R16, SEED_FACTS, PROVIDERS_SEED, BOOKS, EDGES, CARDS, Candidate } from './data'
 import { clock } from './util'
 
-const Ctx = createContext<any>(null)
+export const Ctx = createContext<any>(null)
 export const useApp = () => useContext(Ctx)
 
-export const moduleOf = (code: string) => MODULES.find((m) => m.pages.some((p) => p[0] === code))?.id || 'creation'
+export const moduleOf = (code: string) => MODULES.find((m) => m.pages[0][0][0] === code[0])?.id || 'creation'
 
 export type Version = { id: string; time: string; source: string; note: string; paras: string[] }
 

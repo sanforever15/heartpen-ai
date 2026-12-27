@@ -104,7 +104,7 @@ func (a *App) fitContext(q AIRequest, p Provider, info *AIPreview, data map[stri
 				return "", e
 			}
 			old := r.Request
-			if r.Scope != info.scope || r.Destination != p.URL+" · "+p.Model || r.Undone || old.Observer != q.Observer || old.ProjectID != q.ProjectID || old.ProviderID != q.ProviderID || old.Version != q.Version || len(old.Refs) > 0 || old.Task == "前情摘要" || old.Task == "一致性检查" {
+			if len(r.Rejected) > 0 || r.Scope != info.scope || r.Destination != p.URL+" · "+p.Model || r.Undone || old.Observer != q.Observer || old.ProjectID != q.ProjectID || old.ProviderID != q.ProviderID || old.Version != q.Version || len(old.Refs) > 0 || old.Task == "前情摘要" || old.Task == "一致性检查" {
 				continue
 			}
 			if !add(fmt.Sprintf("对话倒序%d", info.Turns+1), old.Task+" · 用户："+old.Text+"\n助手："+r.Text) {

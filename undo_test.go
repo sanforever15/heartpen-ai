@@ -6,6 +6,89 @@ import (
 	"testing"
 )
 
+func TestRejectCandidate(t *testing.T) {
+	a, p, ids := storyFixture(t, 1)
+	db, e := a.runDB(p)
+	must(t, e)
+	r := AIRun{ID: newID(), Status: "completed", Text: "甲\n乙", Request: AIRequest{ProjectID: p, ChapterID: ids[0], Observer: "作者", Task: "续写"}}
+	raw, e := json.Marshal(r)
+	must(t, e)
+	_, e = db.Exec("INSERT INTO ai_runs(id,thread,chapter,data) VALUES(?,?,?,?)", r.ID, newID(), ids[0], string(raw))
+	must(t, e)
+	if e = a.RejectCandidate(p, r.ID, []int{0, 2}); e == nil {
+		t.Fatal("接受无效段落")
+	}
+	must(t, a.RejectCandidate(p, r.ID, []int{0}))
+	must(t, a.RejectCandidate(p, r.ID, []int{0}))
+	if _, e = a.ApplyChange(p, r.ID, 0, []int{0}, newID()); e == nil {
+		t.Fatal("仍可采纳拒绝段")
+	}
+	rows, e := a.ListCandidates(p, ids[0])
+	must(t, e)
+	if len(rows) != 1 || !slices.Equal(rows[0].Rejected, []int{0}) {
+		t.Fatal(rows)
+	}
+	must(t, a.RejectCandidate(p, r.ID, []int{1}))
+	rows, e = a.ListCandidates(p, ids[0])
+	must(t, e)
+	if len(rows) != 0 {
+		t.Fatal("整稿拒绝后仍为待选稿")
+	}
+	backup, _, e := a.extendedArchive(p)
+	must(t, e)
+	copy, e := a.restore(backup)
+	must(t, e)
+	history, e := a.ListThreads(copy.ID)
+	must(t, e)
+	if len(history) != 1 || history[0].Status != "archived" || !slices.Equal(history[0].Rejected, []int{0, 1}) {
+		t.Error("恢复时遗失拒绝记录")
+	}
+	r.ID = newID()
+	r.Request.Task = "改写"
+	r.Request.Selection = &AISelection{Text: "一段"}
+	raw, e = json.Marshal(r)
+	must(t, e)
+	_, e = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, ids[0], string(raw))
+	must(t, e)
+	if e = a.RejectCandidate(p, r.ID, []int{0}); e == nil {
+		t.Fatal("不能逐段采纳时不应允许部分拒绝")
+	}
+	c, e := a.ReadChapter(p, ids[0])
+	must(t, e)
+	if c.Version != 0 || c.Blocks[0].Text != "" {
+		t.Fatal("影响了手稿")
+	}
+}
+
+func TestReviewRetryIdentity(t *testing.T) {
+	a, p, ids := storyFixture(t, 1)
+	db, err := a.runDB(p)
+	must(t, err)
+	c, err := a.SaveDraft(p, ids[0], 0, []Block{{"a", "甲"}, {"b", "乙"}}, newID())
+	must(t, err)
+	for _, task := range []string{"剧情推演", "改写"} {
+		r := AIRun{ID: newID(), Status: "completed", Text: "新甲\n新乙", Request: AIRequest{ProjectID: p, ChapterID: c.ID, Version: c.Version, Observer: "作者", Task: task, Selection: &AISelection{First: "a", Last: "b", To: 1, Text: "甲\n乙"}}}
+		raw, err := json.Marshal(r)
+		must(t, err)
+		_, err = db.Exec("INSERT INTO ai_runs(id,data) VALUES(?,?)", r.ID, string(raw))
+		must(t, err)
+		op := newID()
+		first, err := a.ApplyChange(p, r.ID, c.Version, []int{0}, op)
+		must(t, err)
+		retry, err := a.ApplyChange(p, r.ID, c.Version, []int{0}, op)
+		must(t, err)
+		if first.Version != retry.Version || first.Outline != retry.Outline {
+			t.Fatal("重试重复写入")
+		}
+		if _, err = a.ApplyChange(p, r.ID, c.Version, []int{1}, op); err == nil {
+			t.Error(task, "同一操作号改选其他段仍报告成功")
+		}
+		if _, err = a.ApplyChange(p, r.ID, c.Version+1, []int{0}, op); err == nil {
+			t.Error(task, "同一操作号修改基础版本仍报告成功")
+		}
+	}
+}
+
 func TestUndoAfterEdit(t *testing.T) {
 	a, p, ids := storyFixture(t, 1)
 	db, e := a.runDB(p)

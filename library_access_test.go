@@ -18,6 +18,26 @@ type catalogTransport func(*http.Request) (*http.Response, error)
 
 func (f catalogTransport) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+func TestCatalogInterrupted(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want int
+	}{{io.EOF, 2}, {io.ErrUnexpectedEOF, 2}, {context.Canceled, 1}, {context.DeadlineExceeded, 1}} {
+		calls := 0
+		client := &http.Client{Transport: catalogTransport(func(r *http.Request) (*http.Response, error) {
+			calls++
+			if calls == 1 {
+				return nil, tc.err
+			}
+			return &http.Response{StatusCode: 200, Body: io.NopCloser(strings.NewReader(`{"query":{"search":[{"title":"紅樓夢","pageid":7683}]}}`))}, nil
+		})}
+		entries, err := queryCatalog(context.Background(), client, "中文维基文库", "https://zh.wikisource.org/w/api.php")
+		if calls != tc.want || tc.want == 2 && (err != nil || len(entries) != 1) {
+			t.Errorf("请求中断 %v，实际请求 %d 次，返回 %v", tc.err, calls, err)
+		}
+	}
+}
+
 func TestCatalogSources(t *testing.T) {
 	for _, fail := range []string{"", "openlibrary.org", "itunes.apple.com", "zh.wikisource.org", "both"} {
 		client := &http.Client{Transport: catalogTransport(func(r *http.Request) (*http.Response, error) {
@@ -216,7 +236,7 @@ func TestLibraryModelAndTraining(t *testing.T) {
 	}
 	v, err = preview()
 	checkModel(t, err)
-	checkModel(t, a.RevokeGrant(book, source, rev))
+	checkModel(t, revokeForTest(a, book, source, rev))
 	if _, err = a.StartModelAnalysis(book, v.Token); err == nil {
 		t.Fatal("撤权后预览有效")
 	}

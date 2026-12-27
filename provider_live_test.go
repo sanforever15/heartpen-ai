@@ -137,5 +137,15 @@ func TestWritingProvider(t *testing.T) {
 			t.Fatal("未记录本地生成及计量能力")
 		}
 		t.Logf("本机连接测试 %d 毫秒", p.TestMillis)
+		names, err := a.ListProviderModels(p.ID)
+		must(t, err)
+		t.Log("本机模型目录", names)
+		must(t, a.TestStructuredOutput(p.ID))
+		p, e = a.provider(p.ID)
+		must(t, e)
+		if !p.Structured || !p.Tested {
+			t.Fatal("未分别保留文本与 JSON 测试结果")
+		}
+		t.Log("本机 JSON 样例通过")
 	}
 }

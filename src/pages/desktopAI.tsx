@@ -127,6 +127,7 @@ function Chat({ compact = false }) {
         <div className="msg ai" style={pre}>
           <div className="xs muted">{r.destination}</div>
           {r.text}
+          {!!r.rejected?.length && <p className="sm muted">{r.status==='rejected'?'已拒绝整稿':'已拒绝 '+r.rejected.length+' 段'} · 此轮不再作为历史发送</p>}
           {r.status === 'running' && <span role="status"> 正在生成…</span>}
           {r.error && <p className="sm muted">{r.error}</p>}
           {r.status === 'completed' && r.request.task !== '构思' && <div className="mt-sm">
@@ -214,6 +215,8 @@ function Candidates({ plot }: { plot: boolean }) {
   const q = r?.request
   const stale = q?.version !== chapter.version
   const lines = r?.text.trim().split(/\r?\n/) || []
+  const remaining = lines.map((_,i)=>i).filter(i=>!r.rejected?.includes(i))
+  const grouped = ['改写','润色'].includes(q?.task) && lines.length!==q?.selection?.text.split('\n').length
   const fail = e => showToast(String(e))
   function load() {
     api.ListCandidates(book, chapter.id).then(rows => setList(rows.filter(row =>
@@ -223,6 +226,15 @@ function Candidates({ plot }: { plot: boolean }) {
   useEffect(load, [book, chapter.id, chapter.version])
   const start = <button className="btn primary" onClick={() => { setDraft({ ...draft, task: plot ? '剧情推演' : '润色', model: '' }); go(plot ? 'A01' : 'C03') }}>{plot ? '推演新分支' : '去写作台选段'}</button>
   if (!r) return <Empty title={'本章暂无' + title + '结果'} action={start} />
+  async function reject(indexes:number[]) {
+    setBusy(true)
+    try {
+      await api.RejectCandidate(book,r.id,indexes)
+      choose([]); confirm(false); load()
+      showToast('已拒绝，原稿未改动')
+    } catch (e) { fail(e) }
+    finally { setBusy(false) }
+  }
   async function previewUndo() {
     setBusy(true)
     try {
@@ -270,14 +282,20 @@ function Candidates({ plot }: { plot: boolean }) {
     </div>}
     <section className="card mt">
       <div className="row sp"><h4>{plot ? '备选分支' : '候选稿'}</h4>
-        {!plot && !r.applied && <button className="btn sm" onClick={() => choose(selected.length === lines.length ? [] : lines.map((_, i) => i))}>全选 / 清空</button>}
+        {!plot && !r.applied && <button className="btn sm" onClick={() => choose(selected.length === remaining.length ? [] : remaining)}>全选 / 清空</button>}
       </div>
       {lines.map((text, i) => <label key={i} className="fact mt-sm" style={pre}>
-        <input type={plot ? 'radio' : 'checkbox'} disabled={!!r.applied || r.inOutline} checked={selected.includes(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />{text}
+        <input type={plot ? 'radio' : 'checkbox'} disabled={!!r.applied || r.inOutline || r.rejected?.includes(i)} checked={selected.includes(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />{r.rejected?.includes(i)?<del>已拒绝 · {text}</del>:text}
       </label>)}
       {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>
         {!r.undone && <button className="btn" disabled={busy} onClick={previewUndo}>预览撤销</button>}
-      </div> : <button className="btn primary" disabled={busy || !selected.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : '采纳所选段落'}</button>}
+      </div> : <div className="row gap wrap">
+        <button className="btn primary" disabled={busy || !selected.length || grouped && selected.length!==lines.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : '采纳所选段落'}</button>
+        {!grouped && <button className="btn" disabled={busy || !selected.length} onClick={()=>reject(selected)}>拒绝所选</button>}
+        {grouped && <span className="sm muted">原文与候选段数不同，只能整组处理。</span>}
+        <button className="btn" disabled={busy} onClick={()=>reject(remaining)}>拒绝整稿</button>
+        <span className="sm muted">拒绝后仅供查阅，此轮不再作为历史发送。</span>
+      </div>}
     </section>
     {impact?.id === r.id && <Modal title={'撤销采纳 · 当前稿 v' + impact.version} onClose={() => setImpact(undefined)}
       footer={impact.conflict ? <button className="btn" onClick={() => go('C05')}>查看版本历史</button>

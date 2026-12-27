@@ -4,12 +4,14 @@ package main
 
 import (
 	"context"
+	"fmt"
 	"github.com/wailsapp/wails/v2"
 	"github.com/wailsapp/wails/v2/pkg/options/windows"
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	com "golang.org/x/sys/windows"
 	"os"
 	osruntime "runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -24,11 +26,32 @@ func TestDesktop(t *testing.T) {
 	must(t, e)
 	second := os.Getenv("HEARTPEN_TEST_READER") == "1"
 	graph := !second && os.Getenv("HEARTPEN_TEST_GRAPH") == "1"
-	if graph {
-		b, err := a.CreateProject(Project{Title: "图谱验收", Mode: "长篇"})
+	novel := !second && os.Getenv("HEARTPEN_TEST_NOVEL") != ""
+	if graph || novel {
+		title := "图谱验收"
+		sections := []Section{{Title: "第一章"}}
+		text := [][]Block{{{newID(), ""}}}
+		if novel {
+			title = "长篇验收" + os.Getenv("HEARTPEN_TEST_NOVEL")
+			sections = make([]Section, 500)
+			text = make([][]Block, 500)
+			for i := range sections {
+				sections[i].Title = fmt.Sprintf("第%d章", i+1)
+				text[i] = []Block{{newID(), strings.Repeat("雾港", 1000)}}
+			}
+		}
+		b, err := a.newStory(Project{Title: title, Mode: "长篇"}, sections, text)
 		must(t, err)
-		db, err := a.project(b.ID)
+		db, err := a.libraryDB(b.ID)
 		must(t, err)
+		if novel {
+			_, err = db.Exec(`INSERT INTO catalog_entries VALUES('b','验收','','','本地',0);
+			INSERT INTO sources VALUES('s','b','样本','[]','[]');
+			INSERT INTO grants VALUES('s','r','{"local":true,"expires":""}','');
+			INSERT INTO notes SELECT id,title,blocks_json,'段落' FROM drafts JOIN sections ON sections.id=drafts.chapter_id;
+			INSERT INTO note_sources SELECT id,'s' FROM notes;`)
+			must(t, err)
+		}
 		_, err = db.Exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2000)
 		INSERT INTO story_entries(id,chapter,body)
 		SELECT 'n'||x,?1,json_object('id','n'||x,'name','弟子'||x,'kind','人物','from',?1,'status','已确认') FROM n`, b.LastID)
@@ -48,12 +71,25 @@ func TestDesktop(t *testing.T) {
 		a, e = openApp(root)
 		must(t, e)
 	}
+	if novel {
+		a.close()
+		a, e = openApp(root)
+		must(t, e)
+	}
+	start := time.Now()
 	opts := a.window()
 	opts.StartHidden = true
 	opts.SingleInstanceLock = nil
 	opts.Windows = &windows.Options{WebviewUserDataPath: t.TempDir()}
 	result := make(chan string, 2)
 	opts.OnDomReady = func(ctx context.Context) {
+		runtime.EventsOn(ctx, "smoke:editable", func(...any) {
+			d := time.Since(start)
+			t.Log("打开至可编辑", d)
+			if d > 5*time.Second {
+				t.Error("超过五秒")
+			}
+		})
 		runtime.EventsOn(ctx, "smoke:result", func(args ...any) {
 			msg := args[0].(string)
 			if graph && msg == "通过" && len(args) < 2 {
@@ -89,7 +125,39 @@ func TestDesktop(t *testing.T) {
  window.runtime.EventsEmit('smoke:result','通过')
  return
  }
- if((await window.go.main.App.ListProjects())[0]?.title==='图谱验收'){
+ const sample=(await window.go.main.App.ListProjects())[0]
+ if(sample?.title.startsWith("长篇验收")){
+ await wait(()=>button("继续写作"),"书架未加载")
+ button("继续写作").click()
+ const area=()=>document.querySelector('textarea.ed-body')
+ await wait(()=>area()?.value.length===2000&&!area().readOnly,"长篇未打开")
+ window.runtime.EventsEmit('smoke:editable')
+ if(sample.title==='长篇验收cold'){window.runtime.EventsEmit('smoke:result','通过');return}
+ const api=window.go.main.App,save=api.SaveDraft,saves=[],changes=[],search=[]
+ api.SaveDraft=async(...args)=>{const start=performance.now();const r=await save(...args);saves.push(performance.now()-start);return r}
+ for(let n=1;n<=100;n++){
+ input(area(),area().value+'。')
+ const target='第'+(n+1)+'章'
+ const next=button(target),start=performance.now()
+ next.click()
+ while(document.querySelector('.ed-title')?.innerText!==target||!area()||area().readOnly){
+ if(performance.now()-start>4000)throw Error('切章超时')
+ await pause(5)
+ }
+ changes.push(performance.now()-start)
+ const t=performance.now()
+ const rows=await api.SearchNotes(sample.id,target)
+ search.push(performance.now()-t)
+ if(rows.length!==1||rows[0].title!==target)throw Error('未命中指定素材卡')
+ }
+ if(saves.length!==100)throw Error('未收到全部写入回执')
+ const p95=a=>a.sort((a,b)=>a-b)[94]
+ const msg='100 次 P95（毫秒）切章含保存 '+p95(changes).toFixed(1)+'，写入回执 '+p95(saves).toFixed(1)+'，素材检索 '+p95(search).toFixed(1)
+ if(p95(changes)>300||p95(saves)>500||p95(search)>500)throw Error(msg)
+ window.runtime.EventsEmit('smoke:result','通过',msg)
+ return
+ }
+ if(sample?.title==='图谱验收'){
  await click("继续写作")
  await click("知识图谱")
  await wait(()=>document.querySelector('.graph-box'),'图谱未打开')
@@ -222,7 +290,7 @@ func TestDesktop(t *testing.T) {
 	default:
 		t.Fatal("未收到测试结果")
 	}
-	if second || graph {
+	if second || graph || novel {
 		return
 	}
 	a, e = openApp(root)

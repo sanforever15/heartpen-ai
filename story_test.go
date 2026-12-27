@@ -102,19 +102,56 @@ func TestStoryDraftEvidence(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = a.MergeCharacters(p, c[1], second.ID, hero.ID, "砚", "行者"); err != nil {
+	m, err := a.PreviewMerge(p, c[1], second.ID, hero.ID)
+	must(t, err)
+	if err = a.MergeCharacters(p, c[1], second.ID, hero.ID, "砚", "行者", m.Token); err != nil {
 		t.Fatal(err)
 	}
 	events, err := a.ListEvents(p, c[1], "作者")
 	if err != nil || len(events) != 1 || events[0].ID != ev.ID || events[0].People[0] != hero.ID {
 		t.Fatal(events, err)
 	}
-	if err = a.UndoMerge(p, hero.ID); err != nil {
+	u, err := a.PreviewUndoMerge(p, hero.ID)
+	must(t, err)
+	if u.Name != "砚" || u.Chapter != c[1] {
+		t.Fatal(u)
+	}
+	if err = a.UndoMerge(p, hero.ID, u.Token); err != nil {
 		t.Fatal(err)
 	}
 	events, err = a.ListEvents(p, c[1], "作者")
 	if err != nil || events[0].People[0] != second.ID {
 		t.Fatal(events, err)
+	}
+}
+
+func TestMergeRequiresConfirmation(t *testing.T) {
+	a, p, c := storyFixture(t, 1)
+	from, err := a.SaveCharacter(p, StoryEntry{Name: "砚", From: c[0]})
+	must(t, err)
+	into, err := a.SaveCharacter(p, StoryEntry{Name: "沈砚", From: c[0]})
+	must(t, err)
+	if err = a.MergeCharacters(p, c[0], from.ID, into.ID, "砚", "行者", ""); err == nil {
+		t.Fatal("未确认即合并人物")
+	}
+	m, err := a.PreviewMerge(p, c[0], from.ID, into.ID)
+	must(t, err)
+	_, err = a.SaveEvent(p, StoryEntry{Name: "初遇", From: c[0], People: []string{from.ID}})
+	must(t, err)
+	if err = a.MergeCharacters(p, c[0], from.ID, into.ID, "砚", "行者", m.Token); err == nil {
+		t.Fatal("旧预览仍可合并")
+	}
+	m, err = a.PreviewMerge(p, c[0], from.ID, into.ID)
+	must(t, err)
+	must(t, a.MergeCharacters(p, c[0], from.ID, into.ID, "砚", "行者", m.Token))
+	if err = a.UndoMerge(p, into.ID, m.Token); err == nil {
+		t.Fatal("合并凭据用于撤销")
+	}
+	undo, err := a.PreviewUndoMerge(p, into.ID)
+	must(t, err)
+	must(t, a.UndoMerge(p, into.ID, undo.Token))
+	if err = a.UndoMerge(p, into.ID, undo.Token); err == nil {
+		t.Fatal("允许重复撤销")
 	}
 }
 

@@ -182,7 +182,7 @@ func TestLibraryRecall(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = a.RevokeGrant(book, source, entry.Sources[0].Revision); err != nil {
+	if err = revokeForTest(a, book, source, entry.Sources[0].Revision); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = a.GetAnalysisRun(book, job); err == nil {

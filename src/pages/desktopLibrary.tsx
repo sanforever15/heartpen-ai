@@ -29,7 +29,7 @@ function Catalog() {
   const [detail, setDetail] = useState<Entry>()
   const [draft, setDraft] = useState<typeof blank>()
   const [edit, setEdit] = useState<Source | null>()
-  const [revoke, setRevoke] = useState<Source>()
+  const [revoke, setRevoke] = useState<Source & {token:string}>()
   const [training, setTraining] = useState<{source:Source,count:number,sample:string}>()
   const [warning, warn] = useState('')
   const [busy, setBusy] = useState(false)
@@ -124,7 +124,12 @@ function Catalog() {
             <button className="btn sm primary" disabled={!s.available} onClick={() => {selection = {book,entry:detail.id,source:s.id}; go('L04')}}>拆书分析</button>
             {s.grant.training && <button className="btn sm" disabled={!s.available} onClick={() => prepareTraining(s)}>训练数据</button>}
             <button className="btn sm" onClick={() => setEdit(s)}>更新许可</button>
-            <button className="btn sm" onClick={() => setRevoke(s)}>撤销</button>
+            <button className="btn sm" disabled={busy} onClick={async () => {
+              setBusy(true)
+              try { setRevoke({...s,...await api.PreviewRevokeGrant(book,s.id,s.revision)}) }
+              catch(e){showToast(String(e))}
+              finally{setBusy(false)}
+            }}>撤销</button>
           </div>
         </>}
       </div>)}
@@ -138,8 +143,8 @@ function Catalog() {
       <p className="callout warn sm mt">{training.source.grant.export ? '导出的文件需自行保管，撤销授权后仍会保留。' : '当前许可仅允许本地处理，导出需另行授权。'}不会上传资料或启动模型训练。</p>
     </Modal>}
     {edit !== undefined && detail && <GrantEditor source={edit} entry={detail.id} close={() => setEdit(undefined)} saved={() => {setEdit(undefined);open(detail.id)}} />}
-    {revoke && <Confirm title="撤销授权并清理资料" body={<>将删除「{revoke.name}」的本地正文和 {revoke.notes} 张相关素材卡，旧预览随即失效。原文件不受影响。已发出的内容无法撤回。</>} confirmText="撤销并删除" onClose={() => setRevoke(undefined)}
-      onConfirm={async () => {try { await api.RevokeGrant(book,revoke.id,revoke.revision); await open(detail.id); showToast('授权已撤销') } catch(e) {showToast(String(e))}}} />}
+    {revoke && <Confirm title="撤销授权并清理资料" body={<>将删除「{revoke.name}」的本地正文和 {revoke.notes} 张相关素材卡，旧预览随即失效。原文件不受影响。已发出的内容无法撤回。请在两分钟内确认。</>} confirmText="撤销并删除" onClose={() => setRevoke(undefined)}
+      onConfirm={async () => {try { await api.RevokeGrant(book,revoke.id,revoke.revision,revoke.token); await open(detail.id); showToast('授权已撤销') } catch(e) {showToast(String(e))}}} />}
   </>
 }
 

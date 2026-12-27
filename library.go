@@ -136,7 +136,14 @@ func (result *CatalogResult) searchOnline(ctx context.Context, client *http.Clie
 	var warnings []string
 	for _, site := range sites {
 		if site.err != nil {
-			warnings = append(warnings, site.name+" 暂不可用")
+			reason := "暂不可用"
+			if errors.Is(site.err, context.DeadlineExceeded) {
+				reason = "连接超时，请稍后重试"
+			}
+			if errors.Is(site.err, io.EOF) || errors.Is(site.err, io.ErrUnexpectedEOF) {
+				reason = "连接中断，请检查网络或代理后重试"
+			}
+			warnings = append(warnings, site.name+" "+reason)
 			continue
 		}
 		result.Entries = append(result.Entries, site.entries...)
@@ -174,6 +181,22 @@ func catalogProxy(req *http.Request) (*url.URL, error) {
 }
 
 func queryCatalog(ctx context.Context, client *http.Client, site, endpoint string) ([]CatalogEntry, error) {
+	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
+	defer cancel()
+	entries, err := fetchCatalog(ctx, client, site, endpoint)
+	// 仅对公开书目 GET 的断流重试一次，保留原代理、证书校验和总时限。
+	if ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(250 * time.Millisecond):
+			return fetchCatalog(ctx, client, site, endpoint)
+		}
+	}
+	return entries, err
+}
+
+func fetchCatalog(ctx context.Context, client *http.Client, site, endpoint string) ([]CatalogEntry, error) {
 	req, err := http.NewRequestWithContext(ctx, "GET", endpoint, nil)
 	if err != nil {
 		return nil, err
@@ -407,7 +430,33 @@ func (a *App) UpdateGrant(book, source, revision string, g SourceGrant) error {
 	return err
 }
 
-func (a *App) RevokeGrant(book, source, revision string) error {
+type RevokeImpact struct {
+	Token string `json:"token"`
+	Notes int    `json:"notes"`
+}
+
+func (a *App) PreviewRevokeGrant(book, source, revision string) (impact RevokeImpact, err error) {
+	db, err := a.libraryDB(book)
+	if err != nil {
+		return
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	err = tx.QueryRow(`SELECT (SELECT count(*) FROM note_sources WHERE source_id=?) FROM grants WHERE source_id=? AND revision=? AND revoked=''`, source, source, revision).Scan(&impact.Notes)
+	if err == sql.ErrNoRows {
+		return impact, errors.New("授权已变更，请刷新")
+	}
+	if err != nil {
+		return
+	}
+	impact.Token, err = a.confirmation.issue(tx, "撤权", book, source, revision)
+	return
+}
+
+func (a *App) RevokeGrant(book, source, revision, token string) error {
 	a.models.Lock()
 	defer a.models.Unlock()
 	db, err := a.libraryDB(book)
@@ -419,6 +468,9 @@ func (a *App) RevokeGrant(book, source, revision string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err = a.confirmation.consume(tx, token, "撤权", book, source, revision); err != nil {
+		return err
+	}
 	err = libraryChanged(tx.Exec("UPDATE grants SET revision=?,revoked=? WHERE source_id=? AND revision=? AND revoked=''", newID(), time.Now().Format(time.RFC3339), source, revision))
 	if err != nil {
 		return err

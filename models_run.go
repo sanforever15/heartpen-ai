@@ -48,6 +48,7 @@ type AIPreview struct {
 	scope       string
 }
 type AIRun struct {
+	Rejected    []int     `json:"rejected,omitempty"`
 	InOutline   bool      `json:"inOutline"`
 	ID          string    `json:"id"`
 	Request     AIRequest `json:"request"`

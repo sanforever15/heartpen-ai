@@ -254,6 +254,58 @@ func (a *App) UndoChangeAt(project, id string, base int, snapshot, op string) (C
 	return a.reviewChange(project, id, base, nil, op, true, snapshot)
 }
 
+func (a *App) RejectCandidate(project, id string, selected []int) error {
+	db, err := a.runDB(project)
+	if err != nil {
+		return err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var r AIRun
+	var data string
+	if err = tx.QueryRow("SELECT data FROM ai_runs WHERE id=? AND (SELECT status FROM project_meta)='在写'", id).Scan(&data); err != nil {
+		return err
+	}
+	if err = json.Unmarshal([]byte(data), &r); err != nil {
+		return err
+	}
+	if len(selected) == 0 || r.Request.ProjectID != project || r.Applied != 0 || r.InOutline || r.Status != "completed" && r.Status != "rejected" {
+		return errors.New("此候选稿不能拒绝")
+	}
+	switch r.Request.Task {
+	case "改写", "续写", "润色", "剧情推演":
+	default:
+		return errors.New("请选择改稿或推演候选")
+	}
+	count := strings.Count(strings.TrimSpace(r.Text), "\n") + 1
+	for _, index := range selected {
+		if index < 0 || index >= count {
+			return errors.New("请选择有效的候选段落")
+		}
+	}
+	r.Rejected = append(r.Rejected, selected...)
+	slices.Sort(r.Rejected)
+	r.Rejected = slices.Compact(r.Rejected)
+	if (r.Request.Task == "改写" || r.Request.Task == "润色") && len(r.Rejected) < count &&
+		(r.Request.Selection == nil || strings.Count(r.Request.Selection.Text, "\n")+1 != count) {
+		return errors.New("候选与原文段数不同，请整组拒绝或采纳")
+	}
+	if len(r.Rejected) == count {
+		r.Status = "rejected"
+	}
+	raw, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE ai_runs SET data=? WHERE id=?", string(raw), id); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func (a *App) ApplyChange(project, id string, base int, selected []int, op string) (Chapter, error) {
 	return a.reviewChange(project, id, base, selected, op, false, "")
 }
@@ -278,15 +330,42 @@ func (a *App) reviewChange(project, id string, base int, selected []int, op stri
 	if e = json.Unmarshal([]byte(raw), &r); e != nil {
 		return
 	}
-	if op == "" || r.Status != "completed" || r.Request.ProjectID != project {
+	if op == "" || len(op) > 256 || r.Status != "completed" || r.Request.ProjectID != project {
 		return c, errors.New("无法处理此候选稿")
+	}
+	// 采纳、推演和撤销共用作品内的事务回执。旧版仅存操作号，不能证明两次请求一致。
+	payload, err := json.Marshal([]any{id, base, selected, undo, snapshot})
+	if err != nil {
+		return c, err
+	}
+	var previous, result string
+	err = tx.QueryRow("SELECT request,result FROM story_receipts WHERE operation=?", op).Scan(&previous, &result)
+	if err == nil {
+		if previous != string(payload) {
+			return c, errors.New("操作号已用于其他改稿请求，请刷新后重新确认")
+		}
+		err = json.Unmarshal([]byte(result), &c)
+		return c, err
+	}
+	if err != sql.ErrNoRows {
+		return c, err
+	}
+	if applied == op || undone == op {
+		return c, errors.New("缺少原操作回执，请刷新后核对版本")
+	}
+	commit := func() error {
+		body, err := json.Marshal(c)
+		if err != nil {
+			return err
+		}
+		if _, err = tx.Exec("INSERT INTO story_receipts VALUES(?,?,?)", op, string(payload), string(body)); err != nil {
+			return err
+		}
+		return tx.Commit()
 	}
 	c, e = chapterRow(tx, r.Request.ChapterID)
 	if e != nil {
 		return
-	}
-	if undo && undone == op || !undo && applied == op {
-		return c, nil
 	}
 	source := "AI 采纳 · " + r.Request.Task
 	var blocks []Block
@@ -313,6 +392,11 @@ func (a *App) reviewChange(project, id string, base int, selected []int, op stri
 		undone = op
 		r.Undone = true
 	} else {
+		for _, index := range selected {
+			if _, rejected := slices.BinarySearch(r.Rejected, index); rejected {
+				return c, errors.New("所选段落已拒绝，请重新选择")
+			}
+		}
 		if base != c.Version {
 			return c, errors.New("REV_CONFLICT 章节已更新，请重新对比")
 		}
@@ -348,7 +432,7 @@ func (a *App) reviewChange(project, id string, base int, selected []int, op stri
 			if _, e = tx.Exec("UPDATE ai_runs SET apply_op=?,data=json_set(data,'$.inOutline',json('true')) WHERE id=?", op, id); e != nil {
 				return
 			}
-			return c, tx.Commit()
+			return c, commit()
 		}
 		b, _ := json.Marshal(c.Blocks)
 		before = string(b)
@@ -367,5 +451,5 @@ func (a *App) reviewChange(project, id string, base int, selected []int, op stri
 	if _, e = tx.Exec("UPDATE ai_runs SET data=?,before_json=?,apply_op=?,undo_op=? WHERE id=?", string(data), before, applied, undone, id); e != nil {
 		return
 	}
-	return c, tx.Commit()
+	return c, commit()
 }

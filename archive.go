@@ -239,9 +239,9 @@ func (a *App) extendedArchive(id string) ([]byte, string, error) {
 		"grants":       `SELECT source_id,json_object('holder',json_extract(rights,'$.holder'),'basis',json_extract(rights,'$.basis'),'expires',json_extract(rights,'$.expires')) FROM grants WHERE source_id IN transferable`,
 		"notes":        "SELECT * FROM notes WHERE id IN transferable_notes",
 		"note_sources": "SELECT * FROM note_sources WHERE note_id IN transferable_notes",
-		"ai_runs": `SELECT thread,chapter,json_extract(data,'$.request.task'),json_extract(data,'$.request.text'),json_extract(data,'$.request.observer'),stamp,text FROM
+		"ai_runs": `SELECT thread,chapter,json_extract(data,'$.request.task'),json_extract(data,'$.request.text'),json_extract(data,'$.request.observer'),stamp,text,coalesce(json_extract(data,'$.rejected'),'[]') FROM
 		(SELECT rowid,thread,chapter,data,json_extract(data,'$.stamp') stamp,json_extract(data,'$.text') text FROM ai_runs)
-		WHERE json_extract(data,'$.status') IN ('completed','archived') AND coalesce(json_array_length(data,'$.request.refs'),0)=0 ORDER BY rowid`,
+		WHERE json_extract(data,'$.status') IN ('completed','archived','rejected') AND coalesce(json_array_length(data,'$.request.refs'),0)=0 ORDER BY rowid`,
 	}
 	var buf bytes.Buffer
 	buf.Write(make([]byte, 65))
@@ -323,10 +323,10 @@ func restoreExtended(tx *sql.Tx, scan *bufio.Scanner) error {
 			rights, _ := json.Marshal(SourceGrant{Holder: g.Holder, Basis: g.Basis, Expires: g.Expires})
 			r.Fields = []any{r.Fields[0], newID(), string(rights), ""}
 		case "ai_runs":
-			if len(r.Fields) != 7 {
+			if len(r.Fields) != 7 && len(r.Fields) != 8 {
 				return errors.New("会话字段错误")
 			}
-			var f [7]string
+			var f [8]string
 			for i, v := range r.Fields {
 				s, ok := v.(string)
 				if !ok {
@@ -339,6 +339,17 @@ func restoreExtended(tx *sql.Tx, scan *bufio.Scanner) error {
 			}
 			request := AIRequest{ProjectID: book, Thread: threads[f[0]], ChapterID: f[1], Task: f[2], Text: f[3], Observer: f[4]}
 			run := AIRun{ID: newID(), Request: request, Stamp: f[5], Text: f[6], Status: "archived"}
+			if len(r.Fields) == 8 {
+				if json.Unmarshal([]byte(f[7]), &run.Rejected) != nil {
+					return errors.New("会话拒绝记录无效")
+				}
+				count := strings.Count(strings.TrimSpace(run.Text), "\n") + 1
+				for i, n := range run.Rejected {
+					if n < 0 || n >= count || i > 0 && n <= run.Rejected[i-1] {
+						return errors.New("会话拒绝段落无效")
+					}
+				}
+			}
 			data, _ := json.Marshal(run)
 			r.Fields = []any{run.ID, request.Thread, request.ChapterID, string(data), nil, nil, nil}
 		}

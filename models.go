@@ -114,6 +114,7 @@ func (a *App) SaveProvider(p Provider, key string) (Provider, error) {
 	}
 	p.HasKey = false
 	p.Tested = false
+	p.Structured, p.StructuredTime = false, ""
 	p.UsageVerified, p.TestMillis, p.TestTime = false, 0, ""
 	var prev Provider
 	if p.ID == "" {
@@ -372,6 +373,12 @@ func (a *App) modelContext(id string, d time.Duration) (context.Context, context
 	return ctx, func() { cancel(); a.models.Lock(); delete(a.models.active, id); a.models.Unlock(); a.models.wg.Done() }
 }
 func (a *App) TestProvider(id string) error {
+	return a.testProvider(id, false)
+}
+func (a *App) TestStructuredOutput(id string) error {
+	return a.testProvider(id, true)
+}
+func (a *App) testProvider(id string, structured bool) error {
 	a.models.Lock()
 	p, e := a.provider(id)
 	if e != nil {
@@ -384,7 +391,16 @@ func (a *App) TestProvider(id string) error {
 		return e
 	}
 	run := newID()
-	if e = a.reserve(run, "", "连接测试", p, 64, 32); e != nil {
+	task, prompt, input := "连接测试", "请只回复 OK", 64
+	if structured {
+		if p.Channel == "codex" {
+			a.models.Unlock()
+			return errors.New("当前 Codex CLI 通道仅检测文本生成")
+		}
+		task, prompt, input = "结构化测试", "请只返回 JSON 对象，字段 ok 为布尔值 true。", 512
+		p.probeSchema = true
+	}
+	if e = a.reserve(run, "", task, p, input, 32); e != nil {
 		a.models.Unlock()
 		return e
 	}
@@ -396,7 +412,14 @@ func (a *App) TestProvider(id string) error {
 		return err == nil && latest.Enabled && latest.Model == p.Model && latest.URL == p.URL && !a.offline()
 	}
 	start := time.Now()
-	in, out, err := streamModel(ctx, p, key, "请只回复 OK", 32, allowed, func(string) error { return nil })
+	var reply strings.Builder
+	in, out, err := streamModel(ctx, p, key, prompt, 32, allowed, func(chunk string) error { reply.WriteString(chunk); return ctx.Err() })
+	if err == nil && structured {
+		var result map[string]bool
+		if json.Unmarshal([]byte(reply.String()), &result) != nil || len(result) != 1 || !result["ok"] {
+			err = errors.New("模型返回内容不符合指定 JSON 结构")
+		}
+	}
 	elapsed := time.Since(start).Milliseconds()
 	if e = a.settle(run, p, in, out); e != nil {
 		return e
@@ -407,12 +430,16 @@ func (a *App) TestProvider(id string) error {
 	if e != nil {
 		return e
 	}
-	if latest.Model != p.Model || latest.URL != p.URL {
+	if !latest.Enabled || latest.Model != p.Model || latest.URL != p.URL {
 		return errors.New("配置已变更，请重新测试")
 	}
-	latest.Tested = err == nil
-	latest.UsageVerified = err == nil && in > 0 && out > 0
-	latest.TestMillis, latest.TestTime = elapsed, nowText()
+	if structured {
+		latest.Structured, latest.StructuredTime = err == nil, nowText()
+	} else {
+		latest.Tested = err == nil
+		latest.UsageVerified = err == nil && in > 0 && out > 0
+		latest.TestMillis, latest.TestTime = elapsed, nowText()
+	}
 	if e = a.storeProvider(latest); e != nil {
 		return e
 	}

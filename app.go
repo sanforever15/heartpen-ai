@@ -18,17 +18,18 @@ import (
 )
 
 type App struct {
-	lock     *os.File
-	readOnly bool
-	ctx      context.Context
-	root     string
-	db       *sql.DB
-	mu       sync.Mutex
-	books    map[string]*sql.DB
-	active   string
-	models   modelState
-	library  libraryJobs
-	impact   PurgeImpact
+	lock         *os.File
+	readOnly     bool
+	ctx          context.Context
+	root         string
+	db           *sql.DB
+	mu           sync.Mutex
+	books        map[string]*sql.DB
+	active       string
+	models       modelState
+	library      libraryJobs
+	impact       PurgeImpact
+	confirmation confirmation
 }
 type Project struct {
 	ID      string `json:"id"`
@@ -297,6 +298,9 @@ func (a *App) OpenProject(id string) (Project, error) {
 func (a *App) CloseProject() {
 	a.stopModels()
 	a.clearAnalysis("")
+	a.confirmation.Lock()
+	a.confirmation.token = ""
+	a.confirmation.Unlock()
 	a.mu.Lock()
 	a.active = ""
 	a.mu.Unlock()

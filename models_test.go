@@ -102,7 +102,7 @@ func TestModelAdoptionRights(t *testing.T) {
 	checkModel(t, e)
 	checkModel(t, apply("剧情推演"))
 	checkModel(t, apply("续写"))
-	checkModel(t, a.RevokeGrant(p.ID, "s", "v1"))
+	checkModel(t, revokeForTest(a, p.ID, "s", "v1"))
 	for _, task := range []string{"续写", "剧情推演"} {
 		if apply(task) == nil {
 			t.Error("撤权后不应采纳", task)

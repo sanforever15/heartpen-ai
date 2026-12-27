@@ -9,6 +9,57 @@ import (
 	"testing"
 )
 
+func TestModelCapabilities(t *testing.T) {
+	a, err := openApp(t.TempDir())
+	must(t, err)
+	defer a.close()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/models":
+			if r.Method != "GET" || r.ContentLength > 0 {
+				t.Error("查询列表带入请求内容")
+			}
+			io.WriteString(w, `{"data":[{"id":"m"},{"id":"m"},{"id":"n"}]}`)
+		case "/chat/completions":
+			body, _ := io.ReadAll(r.Body)
+			if !strings.Contains(string(body), `"json_schema"`) {
+				t.Error("未向模型请求结构化输出")
+			}
+			answer := `{\"ok\":true}`
+			if strings.Contains(string(body), `"model":"n"`) {
+				answer = `{\"ok\":true,\"extra\":1}`
+			}
+			io.WriteString(w, "data: {\"choices\":[{\"delta\":{\"content\":\""+answer+"\"}}]}\n\ndata: [DONE]\n\n")
+		default:
+			t.Error(r.URL.Path)
+		}
+	}))
+	defer server.Close()
+	p, err := a.SaveProvider(Provider{Channel: "local", URL: server.URL, Model: "m", Currency: "CNY", Enabled: true}, "")
+	must(t, err)
+	names, err := a.ListProviderModels(p.ID)
+	must(t, err)
+	if strings.Join(names, ",") != "m,n" {
+		t.Fatal(names)
+	}
+	must(t, a.TestStructuredOutput(p.ID))
+	p, err = a.provider(p.ID)
+	must(t, err)
+	if !p.Structured || p.Tested {
+		t.Fatal("结构化与文本独立验证")
+	}
+	p.Model = "n"
+	p, err = a.SaveProvider(p, "")
+	must(t, err)
+	if p.Structured || a.TestStructuredOutput(p.ID) == nil {
+		t.Fatal("模型变化或错误格式仍通过")
+	}
+	must(t, a.DisableProvider(p.ID, true))
+	if _, err = a.ListProviderModels(p.ID); err == nil {
+		t.Fatal("停用后仍可查询")
+	}
+}
+
 func TestModelBoundary(t *testing.T) {
 	for _, bad := range []string{"http://example.org", "https://key@example.org", "https://host?key=1", "http://127.0.0.1.example.org", "https://example.org"} {
 		p := Provider{Channel: "local", URL: bad, Model: "m", Currency: "USD"}

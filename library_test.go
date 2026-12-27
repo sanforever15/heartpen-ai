@@ -8,6 +8,60 @@ import (
 	"time"
 )
 
+func revokeForTest(a *App, book, source, rev string) error {
+	impact, err := a.PreviewRevokeGrant(book, source, rev)
+	if err != nil {
+		return err
+	}
+	return a.RevokeGrant(book, source, rev, impact.Token)
+}
+
+func TestGrantRequiresConfirmation(t *testing.T) {
+	a, p, _ := storyFixture(t, 1)
+	id, err := a.SaveBookmark(p, CatalogEntry{Title: "书目"})
+	must(t, err)
+	source, err := a.AttachSource(p, id, "书稿", "第一章 甲\n起航", SourceGrant{Holder: "作者", Basis: "自有", Local: true})
+	must(t, err)
+	entry, err := a.GetCatalogEntry(p, id)
+	must(t, err)
+	rev := entry.Sources[0].Revision
+	if err = a.RevokeGrant(p, source, rev, ""); err == nil {
+		t.Fatal("未确认即撤销授权")
+	}
+	impact, err := a.PreviewRevokeGrant(p, source, rev)
+	must(t, err)
+	if err = a.RevokeGrant(p, source+"错", rev, impact.Token); err == nil {
+		t.Fatal("错误对象仍可执行")
+	}
+	if err = a.RevokeGrant(p, source, rev, impact.Token); err == nil {
+		t.Fatal("错用后仍可执行")
+	}
+	impact, err = a.PreviewRevokeGrant(p, source, rev)
+	must(t, err)
+	a.confirmation.expires = time.Now().Add(-time.Second)
+	if err = a.RevokeGrant(p, source, rev, impact.Token); err == nil {
+		t.Fatal("过期凭据仍可执行")
+	}
+	impact, err = a.PreviewRevokeGrant(p, source, rev)
+	must(t, err)
+	db, err := a.libraryDB(p)
+	must(t, err)
+	_, err = db.Exec("INSERT INTO notes(id) VALUES('新增'); INSERT INTO note_sources VALUES('新增',?)", source)
+	must(t, err)
+	if err = a.RevokeGrant(p, source, rev, impact.Token); err == nil {
+		t.Fatal("影响数量改变后仍可执行")
+	}
+	impact, err = a.PreviewRevokeGrant(p, source, rev)
+	must(t, err)
+	if impact.Notes != 1 {
+		t.Fatal(impact)
+	}
+	must(t, a.RevokeGrant(p, source, rev, impact.Token))
+	if err = a.RevokeGrant(p, source, rev, impact.Token); err == nil {
+		t.Fatal("允许重复撤权")
+	}
+}
+
 func TestLibraryRights(t *testing.T) {
 	a, err := openApp(t.TempDir())
 	if err != nil {
@@ -89,7 +143,7 @@ func TestLibraryRights(t *testing.T) {
 	if _, err = a.SaveNote(b, run, "旧结果"); err == nil {
 		t.Fatal("过期结果不可入库")
 	}
-	if err = a.RevokeGrant(b, s, src.Revision); err == nil {
+	if err = revokeForTest(a, b, s, src.Revision); err == nil {
 		t.Fatal("旧修订不能撤销新授权")
 	}
 	provider, err := a.SaveProvider(Provider{Channel: "local", Name: "测试", URL: "http://127.0.0.1:1", Model: "示例", Currency: "CNY", Enabled: true}, "")
@@ -109,7 +163,7 @@ func TestLibraryRights(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = a.RevokeGrant(b, s, entry.Sources[0].Revision); err != nil {
+	if err = revokeForTest(a, b, s, entry.Sources[0].Revision); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = libraryContext(db, ids, g.Destination); err == nil {

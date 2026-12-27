@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react'
 import { Plus } from 'lucide-react'
 import { api } from '../desktop'
 import { useApp } from '../store'
-import { Badge, Drawer, Empty, Modal, PageHead, Tabs } from '../ui'
+import { Badge, Confirm, Drawer, Empty, Modal, PageHead, Tabs } from '../ui'
 
 const pages = {
   W01:'世界设定总览', W03:'世界历史', W04:'世界地图', W05:'力量体系',
@@ -32,6 +32,7 @@ function Story() {
   const [edit,setEdit] = useState<any>()
   const [proof,setProof] = useState<any>()
   const [merge,setMerge] = useState<any>()
+  const [undo,setUndo] = useState<any>()
   const [query,setQuery] = useState('')
   const [category,setCategory] = useState('')
   const [person,setPerson] = useState('')
@@ -140,7 +141,10 @@ function Story() {
       {e.kind==='人物'&&author&&<>
         {e.status!=='归档'&&<button className="btn sm" disabled={busy} onClick={()=>act(()=>api.ArchiveCharacter(book,c,e.id),'已归档，先前章节仍可查看')}>归档</button>}
         {people.length>1&&<button className="btn sm" onClick={()=>setMerge({into:e})}>合并</button>}
-        <button className="btn sm" onClick={()=>act(()=>api.UndoMerge(book,e.id),'合并已撤销')}>撤销合并</button>
+        <button className="btn sm" disabled={busy} onClick={async()=>{
+          try{setUndo({...await api.PreviewUndoMerge(book,e.id),into:e})}
+          catch(err){showToast(String(err))}
+        }}>撤销合并</button>
       </>}
       {author&&!e.left&&<button className="btn sm" onClick={()=>open('关系',{left:e.id})}>关联</button>}
     </div>
@@ -257,7 +261,11 @@ function Story() {
     </>}
     {edit&&<EntryForm entry={edit} nodes={nodes} current={data.current} busy={busy} close={()=>setEdit(null)} evidence={evidence} act={act}
       focus={graph?(center:string)=>{setQuery('');setFilter({...filter,center});setEdit(null)}:null}/>}
-    {merge&&<Modal title="合并人物" onClose={()=>setMerge(null)} footer={<button className="btn primary" disabled={!merge.from||busy} onClick={()=>act(()=>api.MergeCharacters(book,c,merge.from.id,merge.into.id,merge.alias,merge.detail),'已合并，可从目标人物撤销')}>确认合并</button>}>
+    {undo&&<Confirm title="撤销人物合并" body={<>将撤销从{position(undo.chapter)}开始的合并。「{undo.name}」从「{undo.into.name}」中分离，恢复原有档案与关联。请在两分钟内确认。</>} confirmText="确认撤销" onClose={()=>setUndo(null)}
+      onConfirm={()=>act(()=>api.UndoMerge(book,undo.into.id,undo.token),'合并已撤销')}/>}
+    {merge&&<Modal title="合并人物" onClose={()=>setMerge(null)} footer={<>
+      <button className="btn" data-autofocus onClick={()=>setMerge(null)}>取消</button>
+      <button className="btn primary" disabled={!merge.token||busy} onClick={()=>act(()=>api.MergeCharacters(book,c,merge.from.id,merge.into.id,merge.alias,merge.detail,merge.token),'已合并，可从目标人物撤销')}>确认合并</button></>}>
       <h4>保留 {merge.into.name}，从本章起转移关联</h4>
       <label className="label">合并来源<select className="select" value={merge.from?.id||''} onChange={async ev=>{
         try{
@@ -265,7 +273,7 @@ function Story() {
           setMerge({...m,alias:[m.into.alias,m.from.name,m.from.alias].filter(Boolean).join('、'),detail:m.into.detail})
         }catch(e){showToast(String(e))}
       }}><option value="" disabled>请选择</option>{choices(people.filter(e=>e.id!==merge.into.id))}</select></label>
-      {merge.from&&<><p>来源档案 · {merge.from.detail} · 涉及 {merge.links} 处关联</p>
+      {merge.from&&<><p>来源档案 · {merge.from.detail} · 涉及 {merge.links} 处关联。请在两分钟内确认。</p>
         <label className="label">合并后别名<input className="input" value={merge.alias} onChange={ev=>setMerge({...merge,alias:ev.target.value})}/></label>
         <label className="label">保留档案<textarea className="textarea" value={merge.detail} onChange={ev=>setMerge({...merge,detail:ev.target.value})}/></label>
       </>}

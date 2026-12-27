@@ -13,26 +13,30 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+	"time"
 	"unicode/utf16"
 )
 
 type Provider struct {
-	ID            string   `json:"id"`
-	Name          string   `json:"name"`
-	Channel       string   `json:"channel"`
-	URL           string   `json:"url"`
-	Model         string   `json:"model"`
-	Currency      string   `json:"currency"`
-	Input         *float64 `json:"input"`
-	Output        *float64 `json:"output"`
-	Enabled       bool     `json:"enabled"`
-	HasKey        bool     `json:"hasKey"`
-	Tested        bool     `json:"tested"`
-	CLI           string   `json:"cli,omitempty"`
-	Window        int      `json:"window"`
-	UsageVerified bool     `json:"usageVerified"`
-	TestMillis    int64    `json:"testMillis"`
-	TestTime      string   `json:"testTime"`
+	ID             string   `json:"id"`
+	Name           string   `json:"name"`
+	Channel        string   `json:"channel"`
+	URL            string   `json:"url"`
+	Model          string   `json:"model"`
+	Currency       string   `json:"currency"`
+	Input          *float64 `json:"input"`
+	Output         *float64 `json:"output"`
+	Enabled        bool     `json:"enabled"`
+	HasKey         bool     `json:"hasKey"`
+	Tested         bool     `json:"tested"`
+	CLI            string   `json:"cli,omitempty"`
+	Window         int      `json:"window"`
+	UsageVerified  bool     `json:"usageVerified"`
+	Structured     bool     `json:"structured"`
+	StructuredTime string   `json:"structuredTime"`
+	probeSchema    bool
+	TestMillis     int64  `json:"testMillis"`
+	TestTime       string `json:"testTime"`
 }
 
 func (p Provider) valid() error {
@@ -96,6 +100,67 @@ type modelFrame struct {
 	}
 }
 
+func (p Provider) authorize(req *http.Request, key string) {
+	if p.Channel == "claude" {
+		req.Header.Set("anthropic-version", "2023-06-01")
+		req.Header.Set("x-api-key", key)
+	} else if key != "" {
+		req.Header.Set("Authorization", "Bearer "+key)
+	}
+}
+
+func (a *App) ListProviderModels(id string) ([]string, error) {
+	a.models.Lock()
+	p, err := a.provider(id)
+	if err != nil {
+		a.models.Unlock()
+		return nil, err
+	}
+	if p.Channel == "codex" {
+		a.models.Unlock()
+		return nil, errors.New("Codex CLI 请手动填写模型")
+	}
+	key, err := a.aiKey(p)
+	if err != nil {
+		a.models.Unlock()
+		return nil, err
+	}
+	ctx, done := a.modelContext(newID(), 12*time.Second)
+	a.models.Unlock()
+	defer done()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.URL+"/models", nil)
+	if err != nil {
+		return nil, errors.New("模型列表地址无效")
+	}
+	p.authorize(req, key)
+	resp, err := (&http.Transport{DisableKeepAlives: true}).RoundTrip(req)
+	if err != nil {
+		return nil, errors.New("无法连接模型目录，请检查地址或稍后重试")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return nil, fmt.Errorf("模型目录返回 HTTP %d，请核对权限或手动填写模型", resp.StatusCode)
+	}
+	var reply struct{ Data []struct{ ID string } }
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, (1<<20)+1))
+	if err != nil || len(raw) > 1<<20 || json.Unmarshal(raw, &reply) != nil {
+		return nil, errors.New("模型列表响应无效或过大")
+	}
+	var names []string
+	seen := map[string]bool{}
+	for _, item := range reply.Data {
+		name := strings.TrimSpace(item.ID)
+		if name != "" && len(name) <= 200 && !seen[name] && !strings.ContainsAny(name, "\r\n\x00") {
+			names = append(names, name)
+			seen[name] = true
+		}
+	}
+	if len(names) == 0 {
+		return nil, errors.New("服务未列出可用模型，请手动填写")
+	}
+	return names, nil
+}
+
 func streamModel(ctx context.Context, p Provider, key, prompt string, limit int, allowed func() bool, emit func(string) error) (input, output int, err error) {
 	if p.Channel == "codex" {
 		if err := p.valid(); err != nil {
@@ -119,6 +184,14 @@ func streamModel(ctx context.Context, p Provider, key, prompt string, limit int,
 			body["stream_options"] = map[string]bool{"include_usage": true}
 		}
 	}
+	if p.probeSchema {
+		schema := json.RawMessage(`{"type":"object","properties":{"ok":{"type":"boolean"}},"required":["ok"],"additionalProperties":false}`)
+		if p.Channel == "claude" {
+			body["output_config"] = map[string]any{"format": map[string]any{"type": "json_schema", "schema": schema}}
+		} else {
+			body["response_format"] = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "check", "strict": true, "schema": schema}}
+		}
+	}
 	data, _ := json.Marshal(body)
 	req, err := http.NewRequestWithContext(ctx, "POST", p.URL+path, bytes.NewReader(data))
 	if err != nil {
@@ -126,12 +199,7 @@ func streamModel(ctx context.Context, p Provider, key, prompt string, limit int,
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "text/event-stream")
-	if p.Channel == "claude" {
-		req.Header.Set("anthropic-version", "2023-06-01")
-		req.Header.Set("x-api-key", key)
-	} else if key != "" {
-		req.Header.Set("Authorization", "Bearer "+key)
-	}
+	p.authorize(req, key)
 	// 禁止重定向、环境代理和自动重发计费请求。
 	req.GetBody = nil
 	transport := &http.Transport{DisableKeepAlives: true}

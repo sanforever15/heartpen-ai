@@ -231,6 +231,7 @@ func validateStoryEdges(tx *sql.Tx, order map[string]int, start string) error {
 }
 
 type StoryMerge struct {
+	Token string     `json:"token"`
 	From  StoryEntry `json:"from"`
 	Into  StoryEntry `json:"into"`
 	Links int        `json:"links"`
@@ -263,9 +264,19 @@ func (a *App) PreviewMerge(p, c, src, dst string) (StoryMerge, error) {
 	if err != nil {
 		return StoryMerge{}, err
 	}
-	return previewStoryMerge(db, c, src, dst)
+	tx, err := db.Begin()
+	if err != nil {
+		return StoryMerge{}, err
+	}
+	defer tx.Rollback()
+	m, err := previewStoryMerge(tx, c, src, dst)
+	if err != nil {
+		return m, err
+	}
+	m.Token, err = a.confirmation.issue(tx, "合并", p, c, src, dst)
+	return m, err
 }
-func (a *App) MergeCharacters(p, c, src, dst, alias, detail string) error {
+func (a *App) MergeCharacters(p, c, src, dst, alias, detail, token string) error {
 	db, err := a.project(p)
 	if err != nil {
 		return err
@@ -275,6 +286,9 @@ func (a *App) MergeCharacters(p, c, src, dst, alias, detail string) error {
 		return err
 	}
 	defer tx.Rollback()
+	if err = a.confirmation.consume(tx, token, "合并", p, c, src, dst); err != nil {
+		return err
+	}
 	m, err := previewStoryMerge(tx, c, src, dst)
 	if err != nil {
 		return err
@@ -303,17 +317,55 @@ func (a *App) MergeCharacters(p, c, src, dst, alias, detail string) error {
 	}
 	return tx.Commit()
 }
-func (a *App) UndoMerge(p, dst string) error {
+
+type UndoMergeImpact struct {
+	Token   string `json:"token"`
+	Chapter string `json:"chapter"`
+	Name    string `json:"name"`
+}
+
+func (a *App) PreviewUndoMerge(p, dst string) (impact UndoMergeImpact, err error) {
+	db, err := a.project(p)
+	if err != nil {
+		return
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return
+	}
+	defer tx.Rollback()
+	err = tx.QueryRow(`SELECT m.chapter,json_extract(e.body,'$.name') FROM story_merges m
+	JOIN story_entries e ON e.id=m.src JOIN sections s ON s.id=e.chapter
+	WHERE m.dst=? AND s.sort_key<=(SELECT sort_key FROM sections WHERE id=m.chapter)
+	ORDER BY s.sort_key DESC LIMIT 1`, dst).Scan(&impact.Chapter, &impact.Name)
+	if err == sql.ErrNoRows {
+		return impact, errors.New("此人物没有合并记录")
+	}
+	if err != nil {
+		return
+	}
+	impact.Token, err = a.confirmation.issue(tx, "撤销合并", p, dst)
+	return
+}
+func (a *App) UndoMerge(p, dst, token string) error {
 	db, err := a.project(p)
 	if err != nil {
 		return err
 	}
-	result, err := db.Exec("DELETE FROM story_merges WHERE dst=?", dst)
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err = a.confirmation.consume(tx, token, "撤销合并", p, dst); err != nil {
+		return err
+	}
+	result, err := tx.Exec("DELETE FROM story_merges WHERE dst=?", dst)
 	if err != nil {
 		return err
 	}
 	if n, _ := result.RowsAffected(); n == 0 {
 		return errors.New("此人物没有合并记录")
 	}
-	return nil
+	return tx.Commit()
 }

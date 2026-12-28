@@ -178,7 +178,7 @@ function Story() {
     </>}
     {page==='M02'&&(author?<Final chapter={data.current} busy={busy} act={act}/>:<Empty title="请切换到作者视角定稿"/>)}
     {page==='M04'&&<div className="grid">
-      <div className="callout info">{author?'离线核对来源、伏笔期限、技能习得、晴雨克制和同句行程。时间检查对照前章已确认事实与本章段首的“第几天”。用“【北境】第十天”标注独立时间线，倒叙由你判断。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
+      <div className="callout info">{author?'离线核对来源、势力归属、伏笔期限、技能习得、晴雨克制和同句行程。时间检查对照前章已确认事实与本章段首的“第几天”。用“【北境】第十天”标注独立时间线，倒叙由你判断。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
       {author&&data.issues.length===0&&<p className="muted">离线核对未发现上述问题。</p>}
       {data.issues.map((issue,i)=>{
         const refs=[issue.entry,...(issue.related||[])].map(id=>[...nodes,...edges].find(x=>x.id===id)).filter(Boolean)

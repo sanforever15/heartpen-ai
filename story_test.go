@@ -232,6 +232,202 @@ func TestMergeLaterVersion(t *testing.T) {
 	}
 }
 
+func TestMergeEditLinks(t *testing.T) {
+	a, p, c := storyFixture(t, 4)
+	src, err := a.SaveCharacter(p, StoryEntry{Name: "甲", From: c[0], Read: c[3]})
+	must(t, err)
+	dst, err := a.SaveCharacter(p, StoryEntry{Name: "乙", From: c[0], Read: c[0]})
+	must(t, err)
+	sect, err := a.SaveWorldEntry(p, StoryEntry{Kind: "宗门", Name: "星海", From: c[0], Read: c[0]})
+	must(t, err)
+	r, err := a.SaveRelation(p, StoryEntry{Left: src.ID, Right: sect.ID, Name: "归属", From: c[0], Read: c[0], Layer: "势力"})
+	must(t, err)
+	_, err = a.SaveEvent(p, StoryEntry{Name: "茶会", From: c[0], People: []string{src.ID}})
+	must(t, err)
+	m, err := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+	must(t, err)
+	must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "甲", "", m.Token))
+	r, err = a.GetRelation(p, c[2], "作者", r.ID)
+	must(t, err)
+	r.Detail = "受命守山"
+	_, err = a.SaveRelation(p, r)
+	must(t, err)
+	events, err := a.ListEvents(p, c[2], "作者")
+	must(t, err)
+	ev := events[0]
+	ev.From = c[2]
+	ev.Detail = "重逢"
+	_, err = a.SaveEvent(p, ev)
+	must(t, err)
+	early, err := a.GetRelation(p, c[0], "作者", r.ID)
+	must(t, err)
+	if early.Left != src.ID {
+		t.Error("第1章关系已改为乙，早于第2章合并生效时间")
+	}
+	req, err := a.prompt(AIRequest{ProjectID: p, ChapterID: c[0], Observer: "读者", Task: "构思", Text: "下一幕", Limit: 1024}, Provider{})
+	must(t, err)
+	if strings.Contains(req, "受命守山") {
+		t.Error("第1章读者提示词出现错误归属", req)
+	}
+	u, err := a.PreviewUndoMerge(p, dst.ID)
+	must(t, err)
+	must(t, a.UndoMerge(p, dst.ID, u.Token))
+	after, err := a.GetRelation(p, c[2], "作者", r.ID)
+	must(t, err)
+	if after.Left != src.ID || after.Detail != "受命守山" {
+		t.Error("撤销后归属仍属于乙")
+	}
+	events, err = a.ListEvents(p, c[2], "作者")
+	must(t, err)
+	if len(events) != 1 || len(events[0].People) != 1 || events[0].People[0] != src.ID || events[0].Detail != "重逢" {
+		t.Error("撤销后事件参与者仍为乙")
+	}
+}
+func TestMergeLaterTarget(t *testing.T) {
+	a, p, c := storyFixture(t, 2)
+	src, err := a.SaveCharacter(p, StoryEntry{Name: "甲", From: c[0]})
+	must(t, err)
+	dst, err := a.SaveCharacter(p, StoryEntry{Name: "乙", From: c[1]})
+	must(t, err)
+	other, err := a.SaveCharacter(p, StoryEntry{Name: "丙", From: c[0]})
+	must(t, err)
+	r, err := a.SaveRelation(p, StoryEntry{Name: "师徒", From: c[0], Left: other.ID, Right: src.ID})
+	must(t, err)
+	_, err = a.SaveEvent(p, StoryEntry{Name: "茶会", From: c[1], People: []string{src.ID, dst.ID}})
+	must(t, err)
+	m, err := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+	must(t, err)
+	must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "甲", "", m.Token))
+	r, err = a.GetRelation(p, c[1], "作者", r.ID)
+	must(t, err)
+	r.Detail = "传剑"
+	_, err = a.SaveRelation(p, r)
+	must(t, err)
+	events, err := a.ListEvents(p, c[1], "作者")
+	must(t, err)
+	if len(events[0].People) != 1 {
+		t.Fatal("合并后参与者重复")
+	}
+	events[0].People = append(events[0].People, other.ID)
+	_, err = a.SaveEvent(p, events[0])
+	must(t, err)
+	u, err := a.PreviewUndoMerge(p, dst.ID)
+	must(t, err)
+	must(t, a.UndoMerge(p, dst.ID, u.Token))
+	r, err = a.GetRelation(p, c[0], "作者", r.ID)
+	must(t, err)
+	events, err = a.ListEvents(p, c[1], "作者")
+	must(t, err)
+	if r.Right != src.ID || r.Detail != "传剑" || len(events[0].People) != 3 {
+		t.Fatal(r, events)
+	}
+}
+
+func TestMergeExistingAffiliations(t *testing.T) {
+	a, p, c := storyFixture(t, 2)
+	var people []string
+	for _, name := range []string{"甲", "乙"} {
+		person, err := a.SaveCharacter(p, StoryEntry{Name: name, From: c[0]})
+		must(t, err)
+		people = append(people, person.ID)
+		sect, err := a.SaveWorldEntry(p, StoryEntry{Name: name + "门", Kind: "宗门", From: c[0]})
+		must(t, err)
+		_, err = a.SaveRelation(p, StoryEntry{Name: "归属", Left: person.ID, Right: sect.ID, From: c[0], Layer: "势力"})
+		must(t, err)
+	}
+	m, err := a.PreviewMerge(p, c[1], people[0], people[1])
+	must(t, err)
+	err = a.MergeCharacters(p, c[1], people[0], people[1], "甲", "", m.Token)
+	if err == nil || !strings.Contains(err.Error(), "归属") {
+		t.Errorf("未拦截互斥归属 %v", err)
+	}
+	list, err := a.ListCharacters(p, c[1], "作者")
+	must(t, err)
+	if len(list) != 2 {
+		t.Error("合并失败没有回滚")
+	}
+}
+
+func affiliationFixture(t *testing.T) (*App, string, []string) {
+	t.Helper()
+	a, p, c := storyFixture(t, 3)
+	person, err := a.SaveCharacter(p, StoryEntry{Name: "顾", From: c[0], Read: c[0]})
+	must(t, err)
+	for i, name := range []string{"甲门", "乙门"} {
+		sect, err := a.SaveWorldEntry(p, StoryEntry{Kind: "宗门", Name: name, From: c[0], Read: c[0]})
+		must(t, err)
+		r := StoryEntry{Left: person.ID, Right: sect.ID, Name: "归属", Layer: "势力", Read: c[0], From: c[0], To: c[1]}
+		if i == 1 {
+			r.From = c[2]
+			r.To = ""
+		}
+		_, err = a.SaveRelation(p, r)
+		must(t, err)
+	}
+	return a, p, c
+}
+func TestMoveAffiliation(t *testing.T) {
+	a, p, c := affiliationFixture(t)
+	_, err := a.MoveSection(p, c[2], -1)
+	if err == nil || !strings.Contains(err.Error(), "归属") {
+		t.Errorf("漏检调序冲突 %v", err)
+	}
+	sections, err := a.ListSections(p)
+	must(t, err)
+	if sections[1].ID != c[1] {
+		t.Error("调序失败未回滚")
+	}
+	req, err := a.prompt(AIRequest{ProjectID: p, ChapterID: c[2], Observer: "读者", Task: "构思", Text: "下一幕", Limit: 1024}, Provider{})
+	must(t, err)
+	if strings.Count(req, "归属") != 1 || !strings.Contains(req, "顾 归属 乙门") {
+		t.Error(req)
+	}
+}
+
+func TestMoveRelationBounds(t *testing.T) {
+	a, p, c := affiliationFixture(t)
+	if _, err := a.MoveSection(p, c[1], -1); err == nil {
+		t.Error("允许关系结束章排在生效章之前")
+	}
+}
+
+func TestMoveBeforeCharacter(t *testing.T) {
+	a, p, c := storyFixture(t, 2)
+	src, err := a.SaveCharacter(p, StoryEntry{Name: "甲", From: c[0]})
+	must(t, err)
+	dst, err := a.SaveCharacter(p, StoryEntry{Name: "乙", From: c[0]})
+	must(t, err)
+	_, err = a.SaveRelation(p, StoryEntry{Left: src.ID, Right: dst.ID, Name: "结义", From: c[1]})
+	must(t, err)
+	if _, err = a.MoveSection(p, c[1], -1); err == nil {
+		t.Error("人物未登场就建立关系")
+	}
+}
+func TestReviewOldAffiliations(t *testing.T) {
+	a, p, c := affiliationFixture(t)
+	db, err := a.project(p)
+	must(t, err)
+	// 模拟旧版已保存的冲突目录。
+	_, err = db.Exec("UPDATE sections SET sort_key=5-sort_key WHERE sort_key IN (2,3)")
+	must(t, err)
+	issues, err := a.ReviewMemory(p, c[2], "作者")
+	must(t, err)
+	if len(issues) != 1 || issues[0].Entry == "" || len(issues[0].Related) != 1 || !strings.Contains(issues[0].Reason, "甲门") || !strings.Contains(issues[0].Reason, "乙门") {
+		t.Errorf("未提供两条冲突关系 %v", issues)
+	}
+	_, err = a.prompt(AIRequest{ProjectID: p, ChapterID: c[2], Observer: "读者", Task: "构思", Text: "下一幕", Limit: 1024}, Provider{})
+	if err == nil {
+		t.Error("旧库冲突进入请求")
+	}
+	_, err = a.MoveSection(p, c[2], 1)
+	must(t, err)
+	issues, err = a.ReviewMemory(p, c[2], "作者")
+	must(t, err)
+	if len(issues) != 0 {
+		t.Errorf("修正顺序后仍报冲突 %v", issues)
+	}
+}
+
 func TestMergeRequiresConfirmation(t *testing.T) {
 	a, p, c := storyFixture(t, 1)
 	from, err := a.SaveCharacter(p, StoryEntry{Name: "砚", From: c[0]})

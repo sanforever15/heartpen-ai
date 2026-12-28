@@ -111,7 +111,13 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 	for _, v := range all {
 		kinds[v.ID] = v.Kind
 	}
-	for _, id := range e.People {
+	record := *e
+	if record.LinkVersion != "" {
+		if err := originalLinks(tx, &record, kinds); err != nil {
+			return err
+		}
+	}
+	for _, id := range record.People {
 		if kinds[id] != "人物" {
 			return errors.New("参与者尚未登场")
 		}
@@ -126,8 +132,8 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 		}
 	}
 	if e.Kind == "关系" || e.Kind == "路线" {
-		left, right := kinds[e.Left], kinds[e.Right]
-		if left == "" || right == "" || e.Left == e.Right || left == "关系" || right == "关系" || left == "路线" || right == "路线" {
+		left, right := kinds[record.Left], kinds[record.Right]
+		if left == "" || right == "" || record.Left == record.Right || e.Left == e.Right || left == "关系" || right == "关系" || left == "路线" || right == "路线" {
 			return errors.New("请选择两个不同且已生效的端点")
 		}
 		if e.Kind == "路线" && (left != "地点" || right != "地点") {
@@ -161,7 +167,7 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 		}
 	}
 	e.Stale = false
-	record := *e
+	record.Stale, record.Revision = false, e.Revision
 	if e.Kind == "人物" {
 		// 各章的合并字段只存入合并记录，撤销时保留独立档案中的其他修改。
 		var from, body string
@@ -227,13 +233,59 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 	return nil
 }
 
+// 只还原因合并而显示为另一人的关联，保留作者手动更换的端点和增删的参与者。
+func originalLinks(tx *sql.Tx, record *StoryEntry, kinds map[string]string) error {
+	var raw string
+	var old StoryEntry
+	if err := tx.QueryRow("SELECT body FROM story_entries WHERE id=? AND chapter=?", record.ID, record.LinkVersion).Scan(&raw); err != nil {
+		return err
+	}
+	if err := json.Unmarshal([]byte(raw), &old); err != nil {
+		return err
+	}
+	record.LinkVersion = ""
+	record.People = slices.Clone(record.People)
+	rows, err := tx.Query(`SELECT m.src,m.dst,s.sort_key<=c.sort_key FROM story_merges m
+		JOIN sections s ON s.id=m.chapter JOIN sections c ON c.id=?`, record.From)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var src, dst string
+		var active bool
+		if err = rows.Scan(&src, &dst, &active); err != nil {
+			return err
+		}
+		if active && kinds[dst] == "人物" {
+			kinds[src] = "人物"
+		}
+		if old.Left == src && record.Left == dst {
+			record.Left = src
+		}
+		if old.Right == src && record.Right == dst {
+			record.Right = src
+		}
+		if i := slices.Index(record.People, dst); i >= 0 && slices.Contains(old.People, src) {
+			if slices.Contains(old.People, dst) {
+				record.People = append(record.People, src)
+			} else {
+				record.People[i] = src
+			}
+		}
+	}
+	return rows.Err()
+}
+
 func invalidateSummaries(tx *sql.Tx, chapter string) error {
 	_, err := tx.Exec(`UPDATE summaries SET stale=1 WHERE stale=0 AND chapter IN
  (SELECT id FROM sections WHERE sort_key>=(SELECT sort_key FROM sections WHERE id=?))`, chapter)
 	return err
 }
 func validateStoryEdges(tx *sql.Tx, order map[string]int, start string) error {
-	rows, err := tx.Query("SELECT DISTINCT chapter FROM story_entries WHERE json_extract(body,'$.kind') IN ('关系','路线')")
+	// 合并生效时，早先建立的两条关系也可能首次指向同一人。
+	rows, err := tx.Query(`SELECT chapter FROM story_entries WHERE json_extract(body,'$.kind') IN ('关系','路线')
+		UNION SELECT chapter FROM story_merges UNION SELECT ?`, start)
 	if err != nil {
 		return err
 	}
@@ -418,6 +470,13 @@ func (a *App) UndoMerge(p, dst, token string) error {
 	}
 	var chapter string
 	if err = tx.QueryRow("DELETE FROM story_merges WHERE dst=? RETURNING chapter", dst).Scan(&chapter); err != nil {
+		return err
+	}
+	order, err := storyOrder(tx)
+	if err != nil {
+		return err
+	}
+	if err = validateStoryEdges(tx, order, chapter); err != nil {
 		return err
 	}
 	if err = invalidateSummaries(tx, chapter); err != nil {

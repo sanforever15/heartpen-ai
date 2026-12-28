@@ -441,6 +441,9 @@ func snapshotText(tx storyReader, c, who string, includeCurrent bool, entries []
 			names[e.ID] = e.Name
 		}
 	}
+	if issues := affiliationIssues(entries, names); len(issues) > 0 {
+		return "", errors.New(issues[0].Reason + "，请先在智能记忆中核对归属")
+	}
 	for _, e := range entries {
 		if names[e.ID] == "" || e.Kind == "事实" && e.From != c {
 			continue
@@ -550,6 +553,23 @@ type StoryIssue struct {
 	Reason   string          `json:"reason"`
 }
 
+// 旧版作品可能已保存互斥归属。只在当前视角能看到的关系内核对。
+func affiliationIssues(entries []StoryEntry, names map[string]string) []StoryIssue {
+	var issues []StoryIssue
+	parents := map[string]StoryEntry{}
+	for _, e := range entries {
+		if e.Kind != "关系" || e.Name != "归属" && e.Name != "隶属" || names[e.ID] == "" || names[e.Left] == "" || names[e.Right] == "" {
+			continue
+		}
+		if first, ok := parents[e.Left]; ok {
+			issues = append(issues, StoryIssue{Entry: first.ID, Related: []string{e.ID}, Reason: fmt.Sprintf("归属冲突：%s 同时归属 %s 和 %s", names[e.Left], names[first.Right], names[e.Right])})
+		} else {
+			parents[e.Left] = e
+		}
+	}
+	return issues
+}
+
 func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 	issues := []StoryIssue{}
 	db, err := a.project(p)
@@ -603,6 +623,7 @@ func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 			}
 		}
 	}
+	issues = append(issues, affiliationIssues(list, names)...)
 	for _, b := range ch.Blocks {
 		key, day := storyDay(b.Text)
 		if day == 0 {

@@ -79,6 +79,8 @@ type StoryEntry struct {
 	Revision string            `json:"revision"`
 	Block    string            `json:"block"`
 	Stale    bool              `json:"stale"`
+
+	LinkVersion string `json:"linkVersion,omitempty"` // 作者编辑合并关联时指向原始版本，不入库。
 }
 type GraphFilter struct {
 	Center string   `json:"center"`
@@ -225,14 +227,18 @@ func storySnapshot(db storyReader, chapter, observer string) ([]StoryEntry, erro
 			continue
 		}
 		e := latest[id]
+		if observer == "作者" && (redirects[e.Left] != "" || redirects[e.Right] != "" || slices.ContainsFunc(e.People, func(id string) bool { return redirects[id] != "" })) {
+			e.LinkVersion = e.From
+		}
 		e.Left, e.Right = resolve(e.Left), resolve(e.Right)
 		if e.Left != "" && (!visible[e.Left] || !visible[e.Right]) {
 			continue
 		}
 		people := []string{}
 		for _, who := range e.People {
-			if visible[resolve(who)] {
-				people = append(people, resolve(who))
+			person := resolve(who)
+			if visible[person] && !slices.Contains(people, person) {
+				people = append(people, person)
 			}
 		}
 		e.People = people

@@ -251,6 +251,37 @@ func (a *App) MoveSection(id, cid string, direction int) ([]Section, error) {
 	if count, _ := r.RowsAffected(); count != 2 {
 		return nil, errors.New("已经在目录边界")
 	}
+	order, e := storyOrder(tx)
+	if e != nil {
+		return nil, e
+	}
+	first := min(n, n+direction)
+	var start string
+	for chapter, pos := range order {
+		if pos == first {
+			start = chapter
+			break
+		}
+	}
+	// 相邻交换可能令关系早于端点登场，或令结束章排到生效章之前。
+	var invalid bool
+	e = tx.QueryRow(`SELECT EXISTS(
+		SELECT 1 FROM story_entries r JOIN sections s ON s.id=r.chapter
+		LEFT JOIN sections last ON last.id=json_extract(r.body,'$.to')
+		WHERE s.sort_key BETWEEN ? AND ? AND json_extract(r.body,'$.kind') IN ('关系','路线')
+		AND (last.sort_key<s.sort_key OR 2<>(
+			SELECT count(DISTINCT e.id) FROM story_entries e JOIN sections t ON t.id=e.chapter
+			WHERE e.id IN (json_extract(r.body,'$.left'),json_extract(r.body,'$.right')) AND t.sort_key<=s.sort_key
+		)))`, first, first+1).Scan(&invalid)
+	if e != nil {
+		return nil, e
+	}
+	if invalid {
+		return nil, errors.New("调序会使关系早于端点登场或结束章早于生效章，请先调整关系")
+	}
+	if e = validateStoryEdges(tx, order, start); e != nil {
+		return nil, e
+	}
 	if e = tx.Commit(); e != nil {
 		return nil, e
 	}

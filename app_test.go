@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -160,6 +161,79 @@ func TestRestart(t *testing.T) {
 		t.Fatal("未备份恢复前的草稿")
 	}
 }
+func TestSaveReplayAfterReopen(t *testing.T) {
+	for _, manual := range []bool{false, true} {
+		t.Run(fmt.Sprint(manual), func(t *testing.T) {
+			root := t.TempDir()
+			a, e := openApp(root)
+			must(t, e)
+			p, e := a.CreateProject(Project{Title: "雾港", Mode: "长篇"})
+			must(t, e)
+			cid := p.LastID
+			save := func(b *App, op string, blocks []Block) (Chapter, error) {
+				if manual {
+					return b.CreateRevision(p.ID, cid, 0, blocks, op)
+				}
+				return b.SaveDraft(p.ID, cid, 0, blocks, op)
+			}
+			op := newID()
+			old := []Block{{"p", "甲"}}
+			first, e := save(a, op, old)
+			must(t, e)
+			_, e = a.SaveSection(p.ID, Section{ID: cid, Title: "新标题", Volume: "第二卷", Outline: "新章纲"})
+			must(t, e)
+			later, e := a.SaveDraft(p.ID, cid, first.Version, []Block{{"p", "乙"}}, newID())
+			must(t, e)
+			db, e := a.project(p.ID)
+			must(t, e)
+			later.Updated = "2030-01-01 12:00:00"
+			_, e = db.Exec("UPDATE drafts SET updated_at=? WHERE chapter_id=?", later.Updated, cid)
+			must(t, e)
+			before, e := a.ListRevisions(p.ID, cid)
+			must(t, e)
+			a.close()
+			b, e := openApp(root)
+			must(t, e)
+			defer b.close()
+			got, e := save(b, op, old)
+			must(t, e)
+			if !reflect.DeepEqual(got, first) {
+				t.Errorf("重试混入新章信息：%+v，原结果 %+v", got, first)
+			}
+			if _, e = save(b, op, []Block{{"p", "不同"}}); e == nil {
+				t.Fatal("旧操作号接受了不同内容")
+			}
+			actual, e := b.ReadChapter(p.ID, cid)
+			must(t, e)
+			after, e := b.ListRevisions(p.ID, cid)
+			must(t, e)
+			if !reflect.DeepEqual(actual, later) || !slices.Equal(before, after) {
+				t.Fatal("重试改变了现稿或修订")
+			}
+		})
+	}
+}
+
+func TestLegacySaveReplay(t *testing.T) {
+	a, p, c := storyFixture(t, 1)
+	op := newID()
+	blocks := []Block{{"p", "甲"}}
+	first, e := a.SaveDraft(p, c[0], 0, blocks, op)
+	must(t, e)
+	db, e := a.project(p)
+	must(t, e)
+	_, e = db.Exec("DELETE FROM story_receipts WHERE operation=?", op)
+	must(t, e)
+	if _, e = a.SaveDraft(p, c[0], 0, blocks, op); e == nil || !strings.Contains(e.Error(), "重新加载") {
+		t.Errorf("缺少回执应提示核对现稿，得到 %v", e)
+	}
+	got, e := a.ReadChapter(p, c[0])
+	must(t, e)
+	if !reflect.DeepEqual(got, first) {
+		t.Fatal("旧操作重试改变了现稿")
+	}
+}
+
 func TestLongNovel(t *testing.T) {
 	a, e := openApp(t.TempDir())
 	must(t, e)

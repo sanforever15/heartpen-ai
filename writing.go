@@ -353,9 +353,17 @@ func saveTx(tx *sql.Tx, cid string, base int, blocks []Block, op, source string)
 		if !bytes.Equal(previous, hash[:]) {
 			return c, errors.New("操作号重复使用")
 		}
-		c.Version = version
-		c.Blocks = blocks
-		return c, nil
+		var result string
+		var saved Chapter
+		e = tx.QueryRow("SELECT result FROM story_receipts WHERE operation=? AND request='章节保存'", op).Scan(&result)
+		if e != nil && e != sql.ErrNoRows {
+			return Chapter{}, e
+		}
+		if e == sql.ErrNoRows || json.Unmarshal([]byte(result), &saved) != nil || saved.ID != cid || saved.Version != version || saved.RevisionID != c.RevisionID || saved.Updated == "" || saved.Title == "" {
+			return Chapter{}, errors.New("保存回执缺失或异常，请重新加载并核对现稿")
+		}
+		saved.Blocks = blocks
+		return saved, nil
 	}
 	if e != sql.ErrNoRows {
 		return c, e
@@ -390,6 +398,16 @@ func saveTx(tx *sql.Tx, cid string, base int, blocks []Block, op, source string)
 		return c, e
 	}
 	_, e = tx.Exec("INSERT INTO operations VALUES(?,?,?,?)", op, hash[:], c.Version, c.RevisionID)
+	if e == nil && (source == "" || source == "手动保存") {
+		// 正文已绑定请求哈希，只保存首次响应的章节信息。定稿、恢复和改稿由调用方记录回执。
+		saved := c
+		saved.Blocks = nil
+		result, err := json.Marshal(saved)
+		if err != nil {
+			return c, err
+		}
+		_, e = tx.Exec("INSERT INTO story_receipts VALUES(?,'章节保存',?)", op, string(result))
+	}
 	return c, e
 }
 func (a *App) saveChapter(id, cid string, base int, blocks []Block, op, source string) (result Chapter, err error) {

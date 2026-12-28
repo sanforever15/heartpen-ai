@@ -252,6 +252,41 @@ func TestBackupMergeTiming(t *testing.T) {
 	must(t, e)
 }
 
+func TestBackupMergeEnd(t *testing.T) {
+	a, p, c := storyFixture(t, 3)
+	src, e := a.SaveCharacter(p, StoryEntry{Name: "甲", From: c[0], To: c[2]})
+	must(t, e)
+	dst, e := a.SaveCharacter(p, StoryEntry{Name: "乙", From: c[0]})
+	must(t, e)
+	m, e := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+	must(t, e)
+	must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "甲", "密令", m.Token))
+	db, e := a.project(p)
+	must(t, e)
+	_, e = db.Exec("UPDATE sections SET sort_key=5-sort_key WHERE sort_key IN(2,3)")
+	must(t, e)
+	if _, e = a.archive(p); e == nil {
+		t.Error("普通备份未拦截过期合并")
+	}
+	data, _, e := a.extendedArchive(p)
+	must(t, e)
+	if _, e = verifyRestore(data); e == nil {
+		t.Error("扩展试恢复未拦截过期合并")
+	}
+	if _, e = a.restore(data); e == nil {
+		t.Error("过期合并仍可恢复")
+	}
+	books, e := a.ListProjects()
+	must(t, e)
+	if len(books) != 1 {
+		t.Error("恢复失败仍添加作品")
+	}
+	_, e = a.MoveSection(p, c[1], -1)
+	must(t, e)
+	_, e = a.archive(p)
+	must(t, e)
+}
+
 func TestExtendedRecordDamage(t *testing.T) {
 	for _, change := range []string{"UPDATE sources SET body='[]'", "UPDATE catalog_entries SET title=''", "UPDATE grants SET rights=json_set(rights,'$.holder','')", "UPDATE ai_runs SET chapter='不存在'"} {
 		t.Run(change, func(t *testing.T) {

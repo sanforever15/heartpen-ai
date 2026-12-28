@@ -120,8 +120,12 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 		return err
 	}
 	kinds := map[string]string{}
+	var mergeStart string
 	for _, v := range all {
 		kinds[v.ID] = v.Kind
+		if v.ID == e.ID {
+			mergeStart = v.MergeStart
+		}
 	}
 	record := *e
 	record.MergeStart = ""
@@ -183,21 +187,20 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 	record.Stale, record.Revision = false, e.Revision
 	if e.Kind == "人物" {
 		// 各章的合并字段只存入合并记录，撤销时保留独立档案中的其他修改。
-		var from, body string
-		err = tx.QueryRow("SELECT chapter,body FROM story_merges WHERE dst=?", e.ID).Scan(&from, &body)
-		if err != nil && err != sql.ErrNoRows {
-			return err
+		if e.MergeStart != "" && e.MergeStart != mergeStart {
+			return errors.New("本章未应用这份合并档案，请重新打开人物档案")
 		}
-		if e.MergeStart != "" && (err != nil || from != e.MergeStart || order[e.From] < order[from]) {
-			return errors.New("合并档案不能写回合并前，请切换到早期章节重新打开独立档案")
-		}
-		if err == nil && order[e.From] >= order[from] {
+		if mergeStart != "" {
+			var body string
+			if err = tx.QueryRow("SELECT body FROM story_merges WHERE dst=?", e.ID).Scan(&body); err != nil {
+				return err
+			}
 			var profile mergeProfile
 			if err = json.Unmarshal([]byte(body), &profile); err != nil {
 				return err
 			}
 			fields := mergeFields{e.Alias, e.Detail}
-			if e.From == from {
+			if e.From == mergeStart {
 				profile.mergeFields = fields
 			} else {
 				if profile.Versions == nil {
@@ -245,6 +248,9 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 	}
 	if e.Kind == "关系" || e.Kind == "路线" {
 		return validateStoryEdges(tx, order, e.From)
+	}
+	if e.Kind == "人物" {
+		return checkMergeTiming(tx)
 	}
 	return nil
 }
@@ -448,22 +454,30 @@ type UndoMergeImpact struct {
 	Name    string `json:"name"`
 }
 
-// 调序与恢复使用同一时间规则。合并章不得早于双方登场，后续合并版本必须晚于合并章。
+// 与 storySnapshot 一致，先找生效点当时的最新档案，再判断结束章，不能回退到已被替代的旧版本。
 func checkMergeTiming(tx *sql.Tx) error {
 	var chapter int
-	err := tx.QueryRow(`SELECT s.sort_key FROM story_merges m JOIN sections s ON s.id=m.chapter
-	WHERE (SELECT count(DISTINCT e.id) FROM story_entries e JOIN sections t ON t.id=e.chapter
-		WHERE e.id IN (m.src,m.dst) AND t.sort_key<=s.sort_key AND e.body->>'kind'='人物')<>2
-	OR EXISTS(SELECT 1 FROM json_each(m.body,'$.versions') v LEFT JOIN sections t ON t.id=v.key
-		WHERE t.id IS NULL OR t.sort_key<=s.sort_key)
-	ORDER BY s.sort_key LIMIT 1`).Scan(&chapter)
+	err := tx.QueryRow(`WITH points AS (
+		SELECT src,dst,chapter,NULL AS version FROM story_merges
+		UNION ALL SELECT m.src,m.dst,m.chapter,v.key FROM story_merges m,json_each(m.body,'$.versions') v
+	)
+	SELECT coalesce(s.sort_key,start.sort_key) FROM points p JOIN sections start ON start.id=p.chapter
+	LEFT JOIN sections s ON s.id=coalesce(p.version,p.chapter)
+	WHERE s.id IS NULL OR (p.version IS NOT NULL AND (s.sort_key<=start.sort_key OR NOT EXISTS(
+		SELECT 1 FROM story_entries WHERE id=p.dst AND chapter=p.version)))
+	OR (SELECT count(*) FROM story_entries e LEFT JOIN sections finish ON finish.id=e.body->>'to'
+		WHERE e.id IN (p.src,p.dst) AND e.body->>'kind'='人物'
+		AND e.chapter=(SELECT v.chapter FROM story_entries v JOIN sections t ON t.id=v.chapter
+			WHERE v.id=e.id AND t.sort_key<=s.sort_key ORDER BY t.sort_key DESC LIMIT 1)
+		AND (coalesce(e.body->>'to','')='' OR finish.sort_key>=s.sort_key))<>2
+	ORDER BY 1 LIMIT 1`).Scan(&chapter)
 	if err == sql.ErrNoRows {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("第 %d 章人物合并时间异常，请核对双方登场章、合并章与后续版本的顺序", chapter)
+	return fmt.Errorf("第 %d 章人物合并时间异常，请核对双方登场章、结束章、合并章和后续版本", chapter)
 }
 
 func (a *App) PreviewUndoMerge(p, dst string) (impact UndoMergeImpact, err error) {

@@ -3,6 +3,8 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand/v2"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -469,6 +471,187 @@ func TestMoveMergeTiming(t *testing.T) {
 			must(t, a.UndoMerge(p, dst.ID, u.Token))
 			_, e = a.MoveSection(p, move, -1)
 			must(t, e)
+		})
+	}
+}
+
+func TestMergeEnd(t *testing.T) {
+	for _, tc := range []string{"来源", "目标", "后续版本"} {
+		t.Run(tc, func(t *testing.T) {
+			a, p, c := storyFixture(t, 4)
+			left, right := StoryEntry{Name: "甲", From: c[0]}, StoryEntry{Name: "乙", From: c[0]}
+			pos := 1
+			if tc == "后续版本" {
+				pos = 2
+			}
+			if tc == "目标" {
+				right.To = c[pos+1]
+			} else {
+				left.To = c[pos+1]
+			}
+			src, e := a.SaveCharacter(p, left)
+			must(t, e)
+			dst, e := a.SaveCharacter(p, right)
+			must(t, e)
+			m, e := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+			must(t, e)
+			must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "甲", "密令", m.Token))
+			if pos == 2 {
+				next, e := a.GetCharacter(p, c[1], "作者", dst.ID)
+				must(t, e)
+				next.From, next.Detail = c[2], "新密令"
+				_, e = a.SaveCharacter(p, next)
+				must(t, e)
+			}
+			if _, e = a.MoveSection(p, c[pos], 1); e == nil || !strings.Contains(e.Error(), "合并") {
+				t.Errorf("允许越过结束章 %v", e)
+			}
+			sections, e := a.ListSections(p)
+			must(t, e)
+			if sections[pos].ID != c[pos] {
+				t.Error("未回滚目录")
+			}
+			u, e := a.PreviewUndoMerge(p, dst.ID)
+			must(t, e)
+			must(t, a.UndoMerge(p, dst.ID, u.Token))
+			_, e = a.MoveSection(p, c[pos], 1)
+			must(t, e)
+		})
+	}
+}
+
+func TestMergeLatestInterval(t *testing.T) {
+	a, p, c := storyFixture(t, 4)
+	src, e := a.SaveCharacter(p, StoryEntry{Name: "甲", From: c[0]})
+	must(t, e)
+	dst, e := a.SaveCharacter(p, StoryEntry{Name: "乙", From: c[0]})
+	must(t, e)
+	src.From, src.To = c[1], c[2]
+	src, e = a.SaveCharacter(p, src)
+	must(t, e)
+	m, e := a.PreviewMerge(p, c[2], src.ID, dst.ID)
+	must(t, e)
+	must(t, a.MergeCharacters(p, c[2], src.ID, dst.ID, "甲", "密令", m.Token))
+	src.To = c[1]
+	if _, e = a.SaveCharacter(p, src); e == nil {
+		t.Error("允许把最新档案结束章改到合并之前")
+	}
+	merged, e := a.GetCharacter(p, c[2], "作者", dst.ID)
+	must(t, e)
+	if merged.Alias != "甲" {
+		t.Error("结束章应包含在有效期内")
+	}
+	merged.From = c[3]
+	if _, e = a.SaveCharacter(p, merged); e == nil {
+		t.Error("过期档案仍可写入合并版本")
+	}
+	independent, e := a.GetCharacter(p, c[3], "作者", dst.ID)
+	must(t, e)
+	independent.From, independent.Detail = c[3], "独自渡江"
+	_, e = a.SaveCharacter(p, independent)
+	must(t, e)
+	last, e := a.GetCharacter(p, c[3], "作者", dst.ID)
+	must(t, e)
+	if last.Alias != "" || last.Detail != "独自渡江" {
+		t.Fatal(last)
+	}
+}
+
+func TestStorySequence(t *testing.T) {
+	for seed := uint64(1); seed <= 4; seed++ {
+		t.Run(fmt.Sprint(seed), func(t *testing.T) {
+			rng := rand.New(rand.NewPCG(seed, 19))
+			a, p, order := storyFixture(t, 6)
+			src, e := a.SaveCharacter(p, StoryEntry{Name: "甲", From: order[0], To: order[4], Read: order[4]})
+			must(t, e)
+			dst, e := a.SaveCharacter(p, StoryEntry{Name: "乙", From: order[0], Read: order[0]})
+			must(t, e)
+			start := ""
+			drafts := map[string]Chapter{}
+			actions := []string{"调序", "调序", "合并或撤销", "合并或撤销", "改稿", "改稿", "普通备份", "扩展备份"}
+			for round := range 4 {
+				for step, index := range rng.Perm(len(actions)) {
+					action := actions[index]
+					t.Logf("第 %d 步 %s", round*len(actions)+step+1, action)
+					switch action {
+					case "调序":
+						i := 1 + rng.IntN(len(order)-2)
+						_, e = a.MoveSection(p, order[i], 1)
+						if order[i] == start && order[i+1] == src.To {
+							if e == nil || !strings.Contains(e.Error(), "合并") {
+								t.Fatalf("合并越过结束章：%v", e)
+							}
+						} else {
+							must(t, e)
+							order[i], order[i+1] = order[i+1], order[i]
+						}
+					case "合并或撤销":
+						if start == "" {
+							start = order[rng.IntN(slices.Index(order, src.To)+1)]
+							m, err := a.PreviewMerge(p, start, src.ID, dst.ID)
+							must(t, err)
+							must(t, a.MergeCharacters(p, start, src.ID, dst.ID, "甲", "密令", m.Token))
+						} else {
+							u, err := a.PreviewUndoMerge(p, dst.ID)
+							must(t, err)
+							must(t, a.UndoMerge(p, dst.ID, u.Token))
+							start = ""
+						}
+					case "改稿":
+						id := order[rng.IntN(len(order))]
+						base, op := drafts[id].Version, newID()
+						blocks := []Block{{"p", fmt.Sprintf("第%d轮第%d步", round, step)}}
+						for range 2 {
+							got, err := a.SaveDraft(p, id, base, blocks, op)
+							must(t, err)
+							if got.Version != base+1 || !slices.Equal(got.Blocks, blocks) {
+								t.Fatal("保存或重试结果异常", got)
+							}
+						}
+						drafts[id] = Chapter{Version: base + 1, Blocks: blocks}
+					default:
+						var data []byte
+						if action == "普通备份" {
+							data, e = a.archive(p)
+						} else {
+							data, _, e = a.extendedArchive(p)
+						}
+						must(t, e)
+						book, err := a.restore(data)
+						must(t, err)
+						if book.ID == p {
+							t.Fatal("恢复覆盖了原作品")
+						}
+						p = book.ID
+					}
+					list, err := a.ListSections(p)
+					must(t, err)
+					if len(list) != len(order) {
+						t.Fatal("目录长度改变")
+					}
+					end := slices.Index(order, src.To)
+					for i, id := range order {
+						got, err := a.readChapter(p, id)
+						must(t, err)
+						want := drafts[id]
+						if list[i].ID != id || got.Version != want.Version || want.Version > 0 && !slices.Equal(got.Blocks, want.Blocks) {
+							t.Fatalf("第 %d 章目录或正文异常", i+1)
+						}
+						for _, who := range []string{"作者", "读者"} {
+							visible := i <= end && (who == "作者" || i == end)
+							merged := visible && start != "" && i >= slices.Index(order, start)
+							g, err := a.QueryGraph(p, id, who, GraphFilter{})
+							must(t, err)
+							target, err := storyFind(g.Nodes, dst.ID)
+							must(t, err)
+							_, absent := storyFind(g.Nodes, src.ID)
+							if (absent == nil) != (visible && !merged) || (target.Alias == "甲") != merged || (target.Detail == "密令") != merged {
+								t.Fatalf("第 %d 章%s图谱异常 %+v", i+1, who, g.Nodes)
+							}
+						}
+					}
+				}
+			}
 		})
 	}
 }

@@ -10,6 +10,7 @@ export function Candidates({ plot }: { plot: boolean }) {
   const [selected, choose] = useState<number[]>([])
   const [ok, confirm] = useState(false)
   const [impact, setImpact] = useState<any>()
+  const [scope, setScope] = useState('')
   const [busy, setBusy] = useState(false)
   const r = list.find(row => row.id === draft.review) || list[0]
   const title = plot ? '剧情推演' : '改稿审阅'
@@ -49,12 +50,19 @@ export function Candidates({ plot }: { plot: boolean }) {
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
-  async function commit(undo = false) {
+  async function commit(undo = false, accepted = '') {
     setBusy(true)
     try {
       await flush()
       if (undo) await api.UndoChangeAt(book, impact.id, impact.version, impact.snapshot, impact.op)
-      else await api.ApplyChange(book, r.id, chapter.version, selected, crypto.randomUUID())
+      else {
+        if (!accepted) {
+          const changed = await api.PreviewChangeScope(book, r.id)
+          if (changed) { setScope(changed); return }
+        }
+        await api.ApplyChangeAt(book, r.id, chapter.version, selected, crypto.randomUUID(), accepted)
+      }
+      setScope('')
       setImpact(undefined)
       await reload()
       load()
@@ -63,6 +71,7 @@ export function Candidates({ plot }: { plot: boolean }) {
       showToast(plot ? '已追加到待审章纲' : undo ? '已创建反向修订' : '已创建采纳修订')
       if (plot) go('C04')
     } catch (e) {
+      setScope('')
       if (undo && String(e).includes('REV_CONFLICT')) {
         setImpact(undefined)
         await reload().catch(fail)
@@ -104,6 +113,12 @@ export function Candidates({ plot }: { plot: boolean }) {
         <span className="sm muted">拒绝后仅供查阅，此轮不再作为历史发送。</span>
       </div>}
     </section>
+    {scope && <Modal title="创作上下文已变化" onClose={() => setScope('')}
+      footer={<><button className="btn" onClick={() => setScope('')}>返回核对</button>
+        <button className="btn primary" disabled={busy} onClick={() => commit(false, scope)}>仍然采纳所选内容</button></>}>
+      <p className="callout warn">生成后，相关规划、人物、设定或前情已有变化。请核对以下内容是否仍符合当前剧情。</p>
+      <p style={pre}>{lines.filter((_, i) => selected.includes(i)).join('\n')}</p>
+    </Modal>}
     {impact?.id === r.id && <Modal title={'撤销采纳 · 当前稿 v' + impact.version} onClose={() => setImpact(undefined)}
       footer={impact.conflict ? <button className="btn" onClick={() => go('C05')}>查看版本历史</button>
         : <button className="btn primary" disabled={busy || chapter.version !== impact.version} onClick={() => commit(true)}>确认撤销并保留历史</button>}>

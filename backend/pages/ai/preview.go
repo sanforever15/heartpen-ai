@@ -19,7 +19,7 @@ func Prompt(a *AI, q models.AIRequest, p models.Provider) (string, error) {
 
 func lastParagraph(blocks []store.Block) string {
 	for i := len(blocks) - 1; i >= 0; i-- {
-		if text := strings.TrimSpace(blocks[i].Text); text != "" {
+		if text := strings.TrimSpace(blocks[i].Text); models.HasVisibleText(text) {
 			return text
 		}
 	}
@@ -63,53 +63,7 @@ func (a *AI) compose(q models.AIRequest, p models.Provider, info *models.AIPrevi
 	} else if q.Task == "润色" || q.Task == "改写" {
 		return "", errors.New("请在写作台选择需要修改的内容")
 	}
-	if q.Task == "续写" && q.Selection == nil {
-		data["章末"] = lastParagraph(c.Blocks)
-	}
 	memory := q.Task == "前情摘要" || q.Task == "一致性检查"
-	if q.Observer == "作者" && !memory && !q.SkipPlan {
-		if c.Outline != "" {
-			data["章纲"] = c.Outline
-		}
-		if ok, err := creation.HasPlans(db); err != nil {
-			return "", err
-		} else if ok {
-			keys := map[string]string{"总纲": "总纲", "卷/" + c.Volume: "卷纲", "场景/" + c.ID: "场景规划"}
-			rows, err := db.Query("SELECT scope,body FROM writing_plans WHERE scope IN ('总纲',?,?)", "卷/"+c.Volume, "场景/"+c.ID)
-			if err != nil {
-				return "", err
-			}
-			for rows.Next() {
-				var key, body string
-				if err = rows.Scan(&key, &body); err != nil {
-					rows.Close()
-					return "", err
-				}
-				data[keys[key]] = body
-			}
-			if err = rows.Err(); err != nil {
-				return "", err
-			}
-		}
-		if q.Task == "续写" && q.Selection == nil && data["章末"] == "" {
-			var raw string
-			err = db.QueryRow(`SELECT r.blocks_json FROM sections s JOIN story_finals f ON s.id=f.chapter AND f.stale=0
-				JOIN revisions r ON r.id=f.revision AND r.chapter_id=s.id
-				WHERE s.sort_key=(SELECT sort_key-1 FROM sections WHERE id=?)`, c.ID).Scan(&raw)
-			if err != nil && err != sql.ErrNoRows {
-				return "", err
-			}
-			if err == nil {
-				blocks, err := store.DecodeBlocks(raw, nil)
-				if err != nil {
-					return "", err
-				}
-				if end := []rune(lastParagraph(blocks)); len(end) > 0 {
-					data["上一章结尾"] = string(end[max(0, len(end)-500):])
-				}
-			}
-		}
-	}
 	if memory {
 		if q.Selection != nil || len(q.Refs) > 0 {
 			return "", errors.New("SCOPE_DENIED 智能记忆任务不接受选区或素材卡")
@@ -119,6 +73,8 @@ func (a *AI) compose(q models.AIRequest, p models.Provider, info *models.AIPrevi
 			fmt.Fprintf(&body, "第%d段 %s\n", i+1, b.Text)
 		}
 		data["本章全文"] = body.String()
+	} else if err := addPlans(db, q, c, data); err != nil {
+		return "", err
 	}
 	if q.Recall != "" && (q.Observer != "作者" || memory || len([]rune(q.Recall)) > 64 || strings.TrimSpace(q.Recall) == "") {
 		return "", errors.New("SCOPE_DENIED 仅作者可在写作时指定 1 至 64 字的原文检索词")
@@ -135,6 +91,56 @@ func (a *AI) compose(q models.AIRequest, p models.Provider, info *models.AIPrevi
 		data["参考资料"] = refs
 	}
 	return a.fitContext(q, p, info, data, story, entries)
+}
+
+func addPlans(db store.StoryReader, q models.AIRequest, c creation.Chapter, data map[string]string) error {
+	if q.Task == "续写" && q.Selection == nil {
+		data["章末"] = lastParagraph(c.Blocks)
+	}
+	if q.Observer == "作者" && !q.SkipPlan {
+		if c.Outline != "" {
+			data["章纲"] = c.Outline
+		}
+		if ok, err := creation.HasPlans(db); err != nil {
+			return err
+		} else if ok {
+			keys := map[string]string{"总纲": "总纲", "卷/" + c.Volume: "卷纲", "场景/" + c.ID: "场景规划"}
+			rows, err := db.Query("SELECT scope,body FROM writing_plans WHERE scope IN ('总纲',?,?)", "卷/"+c.Volume, "场景/"+c.ID)
+			if err != nil {
+				return err
+			}
+			for rows.Next() {
+				var key, body string
+				if err = rows.Scan(&key, &body); err != nil {
+					rows.Close()
+					return err
+				}
+				data[keys[key]] = body
+			}
+			if err = rows.Err(); err != nil {
+				return err
+			}
+		}
+		if q.Task == "续写" && q.Selection == nil && data["章末"] == "" {
+			var raw string
+			err := db.QueryRow(`SELECT r.blocks_json FROM sections s JOIN story_finals f ON s.id=f.chapter AND f.stale=0
+				JOIN revisions r ON r.id=f.revision AND r.chapter_id=s.id
+				WHERE s.sort_key=(SELECT sort_key-1 FROM sections WHERE id=?)`, c.ID).Scan(&raw)
+			if err != nil && err != sql.ErrNoRows {
+				return err
+			}
+			if err == nil {
+				blocks, err := store.DecodeBlocks(raw, nil)
+				if err != nil {
+					return err
+				}
+				if end := []rune(lastParagraph(blocks)); len(end) > 0 {
+					data["上一章结尾"] = string(end[max(0, len(end)-500):])
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (a *AI) PreviewContext(q models.AIRequest) (models.AIPreview, error) {

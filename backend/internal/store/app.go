@@ -140,6 +140,14 @@ func (a *State) Project(id string) (*sql.DB, error) {
 	return db, e
 }
 
+// 非正文编辑只更新书架时间，保留上次阅读位置。
+func CommitEdit(tx *sql.Tx) error {
+	if _, err := tx.Exec("UPDATE project_meta SET edited=?", NowText()); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
 func BeginEdit(db *sql.DB) (*sql.Tx, error) {
 	tx, err := db.Begin()
 	if err != nil {

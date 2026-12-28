@@ -152,6 +152,59 @@ func TestHeadingInProse(t *testing.T) {
 	}
 }
 
+func TestShelfEditTime(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 2)
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	const old = "2000-01-01 00:00:00"
+	for _, field := range []string{"目录", "规划", "人物", "调序", "读取", "失败"} {
+		_, err = db.Exec("UPDATE project_meta SET edited=?,last_id=?", old, c[0])
+		testutil.Must(t, err)
+		switch field {
+		case "目录":
+			_, err = a.SaveSection(p, creation.Section{ID: c[1], Title: "新标题", Outline: "新章纲"})
+		case "规划":
+			err = a.SavePlan(p, "总纲", "夜航")
+		case "人物":
+			_, err = a.SaveCharacter(p, store.StoryEntry{Name: "行者", From: c[1]})
+		case "调序":
+			_, err = a.MoveSection(p, c[1], -1)
+		case "读取":
+			_, err = a.ListSections(p)
+		case "失败":
+			if _, e := a.SaveSection(p, creation.Section{Title: "新章", Before: "不存在"}); e == nil {
+				t.Fatal("插入应失败")
+			}
+		}
+		testutil.Must(t, err)
+		book, err := a.OpenProject(p)
+		testutil.Must(t, err)
+		if (book.Edited == old) != (field == "读取" || field == "失败") || book.LastID != c[0] {
+			t.Error(field, book.Edited, book.LastID)
+		}
+	}
+}
+
+func TestBookHeading(t *testing.T) {
+	for _, head := range []string{"\n　\n", "\ufeff\r\n# 雾港\r\n\r\n"} {
+		s, b, err := creation.SplitText(head+"## 第一章\n风\n### 往事\n## 第二章\n雨", true)
+		testutil.Must(t, err)
+		if len(s) != 2 || s[0].Title != "第一章" || s[1].Title != "第二章" || len(b[0]) != 2 || b[0][1].Text != "### 往事" {
+			t.Error(s, b)
+		}
+	}
+	s, b, err := creation.SplitText("# 第一章\n## 场景一\n夜\n# 第二章\n雨", true)
+	testutil.Must(t, err)
+	if len(s) != 2 || b[0][0].Text != "## 场景一" {
+		t.Fatal("一级章节误识别为书名", s, b)
+	}
+	s, _, err = creation.SplitText("# 第一章\n## 场景一\n夜\n## 场景二\n雨", true)
+	testutil.Must(t, err)
+	if len(s) != 1 || s[0].Title != "第一章" {
+		t.Fatal("丢失单章手稿的章名", s)
+	}
+}
+
 func TestMarkdownRoundTrip(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 2)
 	blocks := []store.Block{{ID: "a", Text: "他读出了纸条上的字。"}, {ID: "b"}, {ID: "c", Text: "第二章：你真的要走吗？"}, {ID: "scene", Text: "### 三年前"}, {ID: "d"}}

@@ -124,7 +124,7 @@ func (a *Memory) SaveSummary(p string, s StorySummary) error {
 			return err
 		}
 	}
-	return tx.Commit()
+	return store.CommitEdit(tx)
 }
 
 func rebuildStory(tx *sql.Tx, c, revision string, blocks []store.Block) error {
@@ -195,5 +195,5 @@ func (a *Memory) RebuildSummary(p, c string) error {
 	if err = rebuildStory(tx, c, rev, blocks); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return store.CommitEdit(tx)
 }

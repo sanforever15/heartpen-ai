@@ -29,7 +29,7 @@ func splitLibrary(text string) ([]string, [][]string) {
 	var titles []string
 	var chapters [][]string
 	text = strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r", "\n")
-	level := store.MarkdownLevel(text)
+	text, level := store.ChapterText(text)
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {

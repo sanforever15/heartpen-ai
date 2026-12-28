@@ -12,6 +12,7 @@ import (
 	"heartpen-ai/internal/store"
 	"heartpen-ai/pages/creation"
 	"heartpen-ai/pages/library"
+	"heartpen-ai/pages/memory"
 	"heartpen-ai/pages/models"
 )
 
@@ -378,6 +379,56 @@ func (a *AI) RejectCandidate(project, id string, selected []int) error {
 	return tx.Commit()
 }
 
+// 只核对生成时选用的上下文，正文版本与素材授权仍单独检查。
+func changedScope(tx *sql.Tx, r AIRun, c creation.Chapter) (string, error) {
+	if r.Scope == "" {
+		return "", nil // 早期候选没有上下文记录。
+	}
+	q := r.Request
+	data := map[string]string{}
+	if err := addPlans(tx, q, c, data); err != nil {
+		return "", err
+	}
+	story, entries, err := readContext(tx, c.ID, q.Observer, true, q.Recall)
+	if err != nil {
+		return "", err
+	}
+	_, facts, err := memory.RelatedFacts(entries, c.ID, "")
+	if err != nil {
+		return "", err
+	}
+	scope := memory.ContextScope(story, facts, data)
+	if scope == r.Scope {
+		return "", nil
+	}
+	return scope, nil
+}
+
+func (a *AI) PreviewChangeScope(project, id string) (string, error) {
+	r, err := a.GetRun(project, id)
+	if err != nil {
+		return "", err
+	}
+	db, err := a.Store.Project(project)
+	if err != nil {
+		return "", err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return "", err
+	}
+	defer tx.Rollback()
+	c, err := creation.ChapterRow(tx, r.Request.ChapterID)
+	if err != nil {
+		return "", err
+	}
+	return changedScope(tx, r, c)
+}
+
+func (a *AI) ApplyChangeAt(project, id string, base int, selected []int, op, scope string) (creation.Chapter, error) {
+	return a.reviewChange(project, id, base, selected, op, false, scope)
+}
+
 func (a *AI) ApplyChange(project, id string, base int, selected []int, op string) (creation.Chapter, error) {
 	return a.reviewChange(project, id, base, selected, op, false, "")
 }
@@ -435,6 +486,9 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 		if _, err = tx.Exec("INSERT INTO story_receipts VALUES(?,?,?)", op, string(payload), string(body)); err != nil {
 			return err
 		}
+		if r.Request.Task == "剧情推演" {
+			return store.CommitEdit(tx)
+		}
 		return tx.Commit()
 	}
 	c, e = creation.ChapterRow(tx, r.Request.ChapterID)
@@ -473,6 +527,13 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 		}
 		if base != c.Version {
 			return c, errors.New("REV_CONFLICT 章节已更新，请重新对比")
+		}
+		scope, err := changedScope(tx, r, c)
+		if err != nil {
+			return c, err
+		}
+		if scope != snapshot {
+			return c, errors.New("CONTEXT_CHANGED 创作上下文已变化，请重新核对候选稿")
 		}
 		// 正文与章纲都可能随作品导出，须在同一事务中核验每张卡的全部来源。
 		for _, ref := range r.Request.Refs {

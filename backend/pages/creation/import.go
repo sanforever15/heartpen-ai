@@ -22,7 +22,7 @@ func SplitText(text string, split bool) ([]Section, [][]store.Block, error) {
 	text = strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n"), "\r", "\n")
 	level := 0
 	if split {
-		level = store.MarkdownLevel(text)
+		text, level = store.ChapterText(text)
 	}
 	for line := range strings.SplitSeq(text, "\n") {
 		title := split && store.ChapterTitle(line, level) != ""

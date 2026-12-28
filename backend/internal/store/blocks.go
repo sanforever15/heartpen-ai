@@ -13,15 +13,38 @@ import (
 var chapterNumber = regexp.MustCompile(`(?i)^(?:第[〇零一二三四五六七八九十百千万两0-9０-９]+[章节回卷部]|chapter[\s　]+[0-9０-９]+)(?:$|[\s　:：—–-])`)
 var markdownHeading = regexp.MustCompile(`^#{1,6}[ \t]+`)
 
-// 以首个标题的井号数量确定章级，保留章内小标题。普通编号开头仍兼容混排。
-func MarkdownLevel(text string) int {
+// 只跳过标题前的空白。单独的一级书名后紧跟多个二级章节时，按二级分章。
+func ChapterText(text string) (string, int) {
+	trimmed := strings.TrimLeftFunc(text, unicode.IsSpace)
+	first, rest, _ := strings.Cut(trimmed, "\n")
+	if ChapterTitle(first, 0) != "" {
+		text = trimmed
+	}
+	if title := ChapterTitle(first, 1); title != "" && !chapterNumber.MatchString(title) {
+		rest = strings.TrimLeftFunc(rest, unicode.IsSpace)
+		next, _, _ := strings.Cut(rest, "\n")
+		if ChapterTitle(next, 2) != "" {
+			count := 0
+			for line := range strings.SplitSeq(rest, "\n") {
+				if ChapterTitle(line, 1) != "" {
+					return text, 1
+				}
+				if ChapterTitle(line, 2) != "" {
+					count++
+				}
+			}
+			if count >= 2 {
+				return rest, 2
+			}
+		}
+	}
 	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if ChapterTitle(line, 0) != "" {
-			return len(line) - len(strings.TrimLeft(line, "#"))
+			return text, len(line) - len(strings.TrimLeft(line, "#"))
 		}
 	}
-	return 0
+	return text, 0
 }
 
 func ChapterTitle(line string, level int) string {

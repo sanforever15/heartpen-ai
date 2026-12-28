@@ -32,6 +32,10 @@ func (a *AI) contextSnapshot(p, c, who string, includeCurrent bool, recall strin
 		return "", nil, err
 	}
 	defer tx.Rollback()
+	return readContext(tx, c, who, includeCurrent, recall)
+}
+
+func readContext(tx store.StoryReader, c, who string, includeCurrent bool, recall string) (string, []store.StoryEntry, error) {
 	entries, err := store.StorySnapshot(tx, c, who)
 	if err != nil {
 		return "", nil, err

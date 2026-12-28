@@ -87,7 +87,7 @@ func (a *Creation) SavePlan(p, key, body string) error {
 	if e != nil {
 		return e
 	}
-	return tx.Commit()
+	return store.CommitEdit(tx)
 }
 
 func (a *Creation) PreviewSplit(p, cid string) (Chapter, error) {
@@ -175,7 +175,7 @@ func (a *Creation) SaveSection(id string, s Section) (Section, error) {
 	if e != nil {
 		return s, e
 	}
-	return s, tx.Commit()
+	return s, store.CommitEdit(tx)
 }
 
 func (a *Creation) ListSections(id string) ([]Section, error) {
@@ -238,7 +238,7 @@ func (a *Creation) MoveSection(id, cid string, direction int) ([]Section, error)
 	if e = store.CheckStoryChanges(tx, prior); e != nil {
 		return nil, e
 	}
-	if e = tx.Commit(); e != nil {
+	if e = store.CommitEdit(tx); e != nil {
 		return nil, e
 	}
 	return a.ListSections(id)

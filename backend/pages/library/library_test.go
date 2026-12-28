@@ -44,7 +44,7 @@ func TestMarkdownSourceProse(t *testing.T) {
 	id, err := a.SaveBookmark(p, library.CatalogEntry{Title: "手稿"})
 	testutil.Must(t, err)
 	const line = "第二章：你真的要走吗？"
-	text := "\ufeff## 第一章\r\n他读出了纸条上的字。\r\n" + line + "\r\n第２章：靠岸\r\n### 三年前\r\n## 尾声\r\nChapter 3: A Song"
+	text := "\ufeff# 雾港\r\n\r\n## 第一章\r\n他读出了纸条上的字。\r\n" + line + "\r\n第２章：靠岸\r\n### 三年前\r\n## 尾声\r\nChapter 3: A Song"
 	_, err = a.AttachSource(p, id, "原稿", text, library.SourceGrant{Holder: "作者", Basis: "自写", Local: true, Training: true})
 	testutil.Must(t, err)
 	entry, err := a.GetCatalogEntry(p, id)

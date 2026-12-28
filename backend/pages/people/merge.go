@@ -112,7 +112,7 @@ func (a *People) MergeCharacters(p, c, src, dst, alias, detail, token string) er
 	if err = store.InvalidateSummaries(tx, c); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return store.CommitEdit(tx)
 }
 
 type UndoMergeImpact struct {
@@ -173,5 +173,5 @@ func (a *People) UndoMerge(p, dst, token string) error {
 	if err = store.InvalidateSummaries(tx, chapter); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return store.CommitEdit(tx)
 }

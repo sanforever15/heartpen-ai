@@ -41,7 +41,7 @@ func (a *State) SaveStory(p string, e StoryEntry, kind string) (StoryEntry, erro
 	if err = InvalidateSummaries(tx, e.From); err != nil {
 		return e, err
 	}
-	return e, tx.Commit()
+	return e, CommitEdit(tx)
 }
 
 func WriteStory(tx *sql.Tx, e *StoryEntry) error {

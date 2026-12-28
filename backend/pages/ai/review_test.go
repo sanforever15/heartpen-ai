@@ -156,6 +156,46 @@ func TestRejectCandidate(t *testing.T) {
 	}
 }
 
+func TestReviewScope(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 1)
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	key := "场景/" + ids[0]
+	testutil.Must(t, a.SavePlan(p, key, "雪山"))
+	pr, err := a.SaveProvider(models.Provider{Channel: "local", URL: "http://127.0.0.1:18521/v1", Model: "test", Enabled: true, Currency: "CNY"}, "")
+	testutil.Must(t, err)
+	v, err := a.PreviewContext(models.AIRequest{ProjectID: p, ChapterID: ids[0], Task: "续写", ProviderID: pr.ID, Observer: "作者", Limit: 100})
+	testutil.Must(t, err)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Text: "风雪扑面。", Request: v.Request, Scope: v.Scope}
+	raw, err := json.Marshal(r)
+	testutil.Must(t, err)
+	_, err = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, ids[0], string(raw))
+	testutil.Must(t, err)
+	scope, err := a.PreviewChangeScope(p, r.ID)
+	testutil.Must(t, err)
+	if scope != "" {
+		t.Fatal("规划未变化时误报")
+	}
+	testutil.Must(t, a.SavePlan(p, key, "海底"))
+	if _, err = a.ApplyChange(p, r.ID, 0, []int{0}, store.NewID()); err == nil {
+		t.Fatal("规划变化后未确认就采纳了旧稿")
+	}
+	scope, err = a.PreviewChangeScope(p, r.ID)
+	testutil.Must(t, err)
+	_, err = a.SaveCharacter(p, store.StoryEntry{Name: "行者", From: ids[0]})
+	testutil.Must(t, err)
+	if _, err = a.ApplyChangeAt(p, r.ID, 0, []int{0}, store.NewID(), scope); err == nil {
+		t.Fatal("人物变化后仍接受旧确认")
+	}
+	scope, err = a.PreviewChangeScope(p, r.ID)
+	testutil.Must(t, err)
+	got, err := a.ApplyChangeAt(p, r.ID, 0, []int{0}, store.NewID(), scope)
+	testutil.Must(t, err)
+	if got.Version != 1 || got.Blocks[len(got.Blocks)-1].Text != r.Text {
+		t.Fatal(got)
+	}
+}
+
 func TestReviewRetryIdentity(t *testing.T) {
 	a, p, ids := testutil.StoryFixture(t, 1)
 	db, err := a.Store.Project(p)

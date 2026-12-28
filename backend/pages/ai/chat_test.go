@@ -117,6 +117,30 @@ func TestDialogueScope(t *testing.T) {
 	}
 }
 
+func TestVisibleContinuation(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 2)
+	for i, id := range ids {
+		ch, err := a.SaveDraft(p, id, 0, []store.Block{{ID: "a", Text: "密信在砚台里。"}, {ID: "b", Text: "\u200b\ufeff"}}, store.NewID())
+		testutil.Must(t, err)
+		q := models.AIRequest{ProjectID: p, ChapterID: id, Version: ch.Version, Task: "续写", Observer: "作者", Limit: 100}
+		text, err := ai.Prompt(a.AI, q, models.Provider{})
+		testutil.Must(t, err)
+		if !strings.Contains(text, `"章末":"密信在砚台里。"`) {
+			t.Error("当前章末未跳过不可见段", text)
+		}
+		if i == 0 {
+			_, err = a.FinalizeChapter(p, memory.StoryFinal{Chapter: id, Version: ch.Version, Operation: store.NewID()})
+			testutil.Must(t, err)
+			q.ChapterID, q.Version = ids[1], 0
+			text, err = ai.Prompt(a.AI, q, models.Provider{})
+			testutil.Must(t, err)
+			if !strings.Contains(text, `"上一章结尾":"密信在砚台里。"`) {
+				t.Error("上一章结尾未跳过不可见段", text)
+			}
+		}
+	}
+}
+
 func TestPriorManuscript(t *testing.T) {
 	a, p, ids := testutil.StoryFixture(t, 4)
 	first := testutil.MemoryFinal(t, a, p, ids[0], strings.Repeat("夜", 600)+"朱砂印藏在匣底")

@@ -246,14 +246,14 @@ func undoPlan(tx *sql.Tx, c Chapter, r AIRun, before string) (UndoImpact, error)
 	if len(out.Changes) == 0 || out.Conflict != "" {
 		return out, nil
 	}
-	// 与 story_changed 的失效范围一致，数量相同也要检测内容及锁定状态的改变。
+	// 草稿证据和定稿依赖可能同时命中一份摘要，按行计数并核对内容与锁定状态。
 	rows, err := tx.Query(`SELECT 0,chapter,id,json_array(chapter,id,revision,body) FROM story_entries
 	WHERE stale=0 AND revision IN(SELECT id FROM revisions WHERE chapter_id=?)
 	UNION ALL
 	SELECT 1,chapter,observer,json_array(chapter,observer,revision,body,locked,updated)
-	FROM summaries WHERE stale=0 AND (chapter=? OR (chapter,observer) IN(
+	FROM summaries WHERE stale=0 AND (chapter=? OR `+evidenceSummaryScope+` OR (chapter,observer) IN(
 	SELECT d.chapter,d.observer FROM story_dependencies d JOIN story_finals f ON f.revision=d.revision WHERE f.chapter=?))
-	ORDER BY 1,2,3`, c.ID, c.ID, c.ID)
+	ORDER BY 1,2,3`, c.ID, c.ID, c.ID, c.ID)
 	if err != nil {
 		return UndoImpact{}, err
 	}

@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"slices"
+	"strings"
 	"testing"
 )
 
@@ -129,6 +130,58 @@ func TestReviewRetryIdentity(t *testing.T) {
 			t.Error(task, "同一操作号修改基础版本仍报告成功")
 		}
 	}
+}
+
+func TestUndoDraftEvidence(t *testing.T) {
+	a, p, ids := storyFixture(t, 3)
+	db, e := a.runDB(p)
+	must(t, e)
+	c, e := a.SaveDraft(p, ids[0], 0, []Block{{"a", "渡船"}}, newID())
+	must(t, e)
+	r := AIRun{ID: newID(), Status: "completed", Text: "青鸾守城", Request: AIRequest{ProjectID: p, ChapterID: c.ID, Version: c.Version, Observer: "作者", Task: "改写", Selection: &AISelection{First: "a", Last: "a", To: 2, Text: "渡船"}}}
+	raw, e := json.Marshal(r)
+	must(t, e)
+	_, e = db.Exec("INSERT INTO ai_runs(id,data) VALUES(?,?)", r.ID, string(raw))
+	must(t, e)
+	c, e = a.ApplyChange(p, r.ID, c.Version, []int{0}, newID())
+	must(t, e)
+	_, e = a.SaveCharacter(p, StoryEntry{Name: "青鸾", From: c.ID, Block: c.Blocks[0].ID})
+	must(t, e)
+	next := memoryFinal(t, a, p, ids[1], "城门")
+	must(t, a.SaveSummary(p, StorySummary{Chapter: ids[1], Observer: "读者", Revision: next.RevisionID, Text: "灯下"}))
+	memoryFinal(t, a, p, ids[2], "远山")
+	plan, e := a.PreviewUndoChange(p, r.ID)
+	must(t, e)
+	if plan.Entries != 1 || plan.Summaries != 3 {
+		t.Errorf("预览应包含一条记录和三份摘要，实际 %d、%d", plan.Entries, plan.Summaries)
+	}
+	must(t, a.SaveSummary(p, StorySummary{Chapter: ids[1], Observer: "作者", Revision: next.RevisionID, Text: "青鸾守城", Locked: true}))
+	_, e = a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, newID())
+	s, err := a.GetSummary(p, ids[1], "作者")
+	must(t, err)
+	if e == nil || !strings.Contains(e.Error(), "REV_CONFLICT") || s.Stale {
+		t.Fatal("后章锁定摘要变化后应拒绝旧预览", e, s)
+	}
+	plan, e = a.PreviewUndoChange(p, r.ID)
+	must(t, e)
+	restored, e := a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, newID())
+	must(t, e)
+	if restored.Blocks[0].Text != "渡船" {
+		t.Fatal("未恢复原稿")
+	}
+	for _, item := range [][2]string{{ids[1], "作者"}, {ids[1], "读者"}, {ids[2], "作者"}} {
+		summary, e := a.GetSummary(p, item[0], item[1])
+		must(t, e)
+		if !summary.Stale {
+			t.Fatal("撤销后仍在使用旧摘要", summary)
+		}
+	}
+	s, e = a.GetSummary(p, ids[1], "作者")
+	must(t, e)
+	if !s.Locked || s.Text != "青鸾守城" {
+		t.Fatal("锁定摘要被覆盖", s)
+	}
+
 }
 
 func TestUndoAfterEdit(t *testing.T) {

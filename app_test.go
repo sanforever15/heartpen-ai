@@ -131,6 +131,8 @@ func TestRestart(t *testing.T) {
 	must(t, e)
 	s, e := a.SaveSection(p.ID, Section{Title: "第二章"})
 	must(t, e)
+	p.Mode, p.Title = "中长篇", "雾港新稿"
+	must(t, a.UpdateProject(p))
 	_, e = a.ReadChapter(p.ID, s.ID)
 	must(t, e)
 	a.close()
@@ -139,7 +141,7 @@ func TestRestart(t *testing.T) {
 	defer a.close()
 	opened, e := a.OpenProject(p.ID)
 	must(t, e)
-	if opened.LastID != s.ID {
+	if opened.LastID != s.ID || opened.Mode != "中长篇" || opened.Title != "雾港新稿" {
 		t.Fatal(opened)
 	}
 	current, e := a.ReadChapter(p.ID, c.ID)

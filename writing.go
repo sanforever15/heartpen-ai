@@ -252,6 +252,9 @@ func (a *App) MoveSection(id, cid string, direction int) ([]Section, error) {
 	if count, _ := r.RowsAffected(); count != 2 {
 		return nil, errors.New("已经在目录边界")
 	}
+	if e = checkMergeTiming(tx); e != nil {
+		return nil, e
+	}
 	order, e := storyOrder(tx)
 	if e != nil {
 		return nil, e
@@ -322,6 +325,12 @@ func (a *App) ReadChapter(id, cid string) (Chapter, error) {
 	return c, e
 }
 
+// 保存和 AI 撤销预览都在证据失效前，按最早关联设定的生效章确定摘要范围。
+const evidenceSummaryScope = `chapter IN (
+	SELECT id FROM sections WHERE sort_key >= (
+		SELECT min(s.sort_key) FROM story_entries e JOIN sections s ON s.id=e.chapter
+		JOIN revisions r ON r.id=e.revision WHERE r.chapter_id=? AND e.stale=0))`
+
 // 操作号与请求内容绑定，超时重试时不重复写入或生成历史。
 func saveTx(tx *sql.Tx, cid string, base int, blocks []Block, op, source string) (Chapter, error) {
 	c, e := chapterRow(tx, cid)
@@ -354,12 +363,8 @@ func saveTx(tx *sql.Tx, cid string, base int, blocks []Block, op, source string)
 	if c.Version != base {
 		return c, errors.New("REV_CONFLICT 章节已更新，请先另存本地内容并重新加载")
 	}
-	// 草稿也能绑定原文证据。正文变更触发证据失效前，先记录受影响的摘要。
 	if !slices.Equal(c.Blocks, blocks) {
-		_, e = tx.Exec(`UPDATE summaries SET stale=1 WHERE stale=0 AND chapter IN (
-			SELECT id FROM sections WHERE sort_key >= (
-				SELECT min(s.sort_key) FROM story_entries e JOIN sections s ON s.id=e.chapter
-				JOIN revisions r ON r.id=e.revision WHERE r.chapter_id=? AND e.stale=0))`, cid)
+		_, e = tx.Exec("UPDATE summaries SET stale=1 WHERE stale=0 AND "+evidenceSummaryScope, cid)
 		if e != nil {
 			return c, e
 		}

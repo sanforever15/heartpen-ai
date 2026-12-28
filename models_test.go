@@ -137,6 +137,27 @@ func TestModelPreflight(t *testing.T) {
 	}
 }
 
+func TestTaskAssignment(t *testing.T) {
+	a, p, c := storyFixture(t, 1)
+	provider, e := a.SaveProvider(Provider{Channel: "local", URL: "http://127.0.0.1:18521/v1", Model: "heartpen-qwen", Enabled: true, Currency: "CNY"}, "")
+	must(t, e)
+	v, e := a.PreviewContext(AIRequest{ProjectID: p, ChapterID: c[0], ProviderID: provider.ID, Observer: "作者", Task: "构思", Text: "开篇", Limit: 128})
+	must(t, e)
+	must(t, a.SetTaskModel("构思", provider.ID))
+	if _, e = a.StartRun(v.ID, v.Token, newID()); e == nil || !strings.Contains(e.Error(), "PREVIEW_EXPIRED") {
+		t.Fatal("变更分配后未拒绝旧预览", e)
+	}
+	tasks, e := a.TaskModels()
+	must(t, e)
+	if tasks["构思"] != provider.ID {
+		t.Fatal(tasks)
+	}
+	must(t, a.DisableProvider(provider.ID, true))
+	if a.SetTaskModel("续写", provider.ID) == nil {
+		t.Error("允许分配已禁用的模型")
+	}
+}
+
 func TestModelReviewMulti(t *testing.T) {
 	r := AIRun{Status: "completed", Text: "甲\n乙", Request: AIRequest{Task: "改写", Selection: &AISelection{First: "a", Last: "b", From: 1, To: 2, Text: "改\n这里"}}}
 	c := Chapter{Blocks: []Block{{"a", "未改"}, {"b", "这里。"}}}

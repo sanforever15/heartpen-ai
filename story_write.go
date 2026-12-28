@@ -448,6 +448,24 @@ type UndoMergeImpact struct {
 	Name    string `json:"name"`
 }
 
+// 调序与恢复使用同一时间规则。合并章不得早于双方登场，后续合并版本必须晚于合并章。
+func checkMergeTiming(tx *sql.Tx) error {
+	var chapter int
+	err := tx.QueryRow(`SELECT s.sort_key FROM story_merges m JOIN sections s ON s.id=m.chapter
+	WHERE (SELECT count(DISTINCT e.id) FROM story_entries e JOIN sections t ON t.id=e.chapter
+		WHERE e.id IN (m.src,m.dst) AND t.sort_key<=s.sort_key AND e.body->>'kind'='人物')<>2
+	OR EXISTS(SELECT 1 FROM json_each(m.body,'$.versions') v LEFT JOIN sections t ON t.id=v.key
+		WHERE t.id IS NULL OR t.sort_key<=s.sort_key)
+	ORDER BY s.sort_key LIMIT 1`).Scan(&chapter)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("第 %d 章人物合并时间异常，请核对双方登场章、合并章与后续版本的顺序", chapter)
+}
+
 func (a *App) PreviewUndoMerge(p, dst string) (impact UndoMergeImpact, err error) {
 	db, err := a.project(p)
 	if err != nil {
@@ -458,10 +476,11 @@ func (a *App) PreviewUndoMerge(p, dst string) (impact UndoMergeImpact, err error
 		return
 	}
 	defer tx.Rollback()
+	// 旧版可能把合并章移到登场前。此时取首次登场的姓名，仍允许作者撤销。
 	err = tx.QueryRow(`SELECT m.chapter,json_extract(e.body,'$.name') FROM story_merges m
 	JOIN story_entries e ON e.id=m.src JOIN sections s ON s.id=e.chapter
-	WHERE m.dst=? AND s.sort_key<=(SELECT sort_key FROM sections WHERE id=m.chapter)
-	ORDER BY s.sort_key DESC LIMIT 1`, dst).Scan(&impact.Chapter, &impact.Name)
+	JOIN sections start ON start.id=m.chapter WHERE m.dst=?
+	ORDER BY CASE WHEN s.sort_key<=start.sort_key THEN s.sort_key END DESC,s.sort_key LIMIT 1`, dst).Scan(&impact.Chapter, &impact.Name)
 	if err == sql.ErrNoRows {
 		return impact, errors.New("此人物没有合并记录")
 	}

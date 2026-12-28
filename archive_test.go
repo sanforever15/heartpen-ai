@@ -212,6 +212,46 @@ func TestBackupStoryDamage(t *testing.T) {
 	}
 }
 
+func TestBackupMergeTiming(t *testing.T) {
+	a, p, c := storyFixture(t, 2)
+	src, e := a.SaveCharacter(p, StoryEntry{Name: "甲", From: c[0]})
+	must(t, e)
+	dst, e := a.SaveCharacter(p, StoryEntry{Name: "乙", From: c[0]})
+	must(t, e)
+	m, e := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+	must(t, e)
+	must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "甲", "密令", m.Token))
+	db, e := a.project(p)
+	must(t, e)
+	// 模拟旧版已把合并章移到首次登场前。
+	_, e = db.Exec("UPDATE sections SET sort_key=3-sort_key")
+	must(t, e)
+	if _, e = a.archive(p); e == nil {
+		t.Error("普通备份未拒绝倒置的合并时间")
+	}
+	data, _, e := a.extendedArchive(p)
+	must(t, e)
+	if _, e = verifyRestore(data); e == nil {
+		t.Error("试恢复未拦截异常合并")
+	}
+	if _, e = a.restore(data); e == nil {
+		t.Error("异常的扩展备份仍可正式恢复")
+	}
+	books, e := a.ListProjects()
+	must(t, e)
+	if len(books) != 1 {
+		t.Error("恢复失败仍添加作品")
+	}
+	u, e := a.PreviewUndoMerge(p, dst.ID)
+	must(t, e)
+	if u.Name != "甲" {
+		t.Fatal(u)
+	}
+	must(t, a.UndoMerge(p, dst.ID, u.Token))
+	_, e = a.archive(p)
+	must(t, e)
+}
+
 func TestExtendedRecordDamage(t *testing.T) {
 	for _, change := range []string{"UPDATE sources SET body='[]'", "UPDATE catalog_entries SET title=''", "UPDATE grants SET rights=json_set(rights,'$.holder','')", "UPDATE ai_runs SET chapter='不存在'"} {
 		t.Run(change, func(t *testing.T) {

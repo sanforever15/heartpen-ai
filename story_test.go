@@ -123,6 +123,15 @@ func TestStoryDraftEvidence(t *testing.T) {
 	if err != nil || events[0].People[0] != second.ID {
 		t.Fatal(events, err)
 	}
+	_, err = a.ArchiveCharacter(p, c[1], second.ID)
+	must(t, err)
+	early, err := a.GetCharacter(p, c[0], "作者", second.ID)
+	must(t, err)
+	later, err := a.GetCharacter(p, c[1], "作者", second.ID)
+	must(t, err)
+	if early.Status != "已确认" || later.Status != "归档" {
+		t.Fatal(early, later)
+	}
 }
 
 func TestMergeDisclosure(t *testing.T) {
@@ -420,6 +429,50 @@ func affiliationFixture(t *testing.T) (*App, string, []string) {
 	}
 	return a, p, c
 }
+func TestMoveMergeTiming(t *testing.T) {
+	for _, later := range []string{"来源", "目标", "合并版本"} {
+		t.Run(later, func(t *testing.T) {
+			a, p, c := storyFixture(t, 4)
+			left, right := c[0], c[0]
+			if later == "来源" {
+				left = c[1]
+			}
+			if later == "目标" {
+				right = c[1]
+			}
+			src, e := a.SaveCharacter(p, StoryEntry{Name: "夜行者", From: left})
+			must(t, e)
+			dst, e := a.SaveCharacter(p, StoryEntry{Name: "渡客", From: right})
+			must(t, e)
+			m, e := a.PreviewMerge(p, c[2], src.ID, dst.ID)
+			must(t, e)
+			must(t, a.MergeCharacters(p, c[2], src.ID, dst.ID, "夜行者", "密令", m.Token))
+			move := c[2]
+			if later == "合并版本" {
+				next, e := a.GetCharacter(p, c[3], "作者", dst.ID)
+				must(t, e)
+				next.From, next.Detail = c[3], "新密令"
+				_, e = a.SaveCharacter(p, next)
+				must(t, e)
+				move = c[3]
+			}
+			if _, e = a.MoveSection(p, move, -1); e == nil || !strings.Contains(e.Error(), "合并") {
+				t.Error("未拦截错误的合并时间", e)
+			}
+			sections, e := a.ListSections(p)
+			must(t, e)
+			if sections[2].ID != c[2] {
+				t.Error("目录没有回滚")
+			}
+			u, e := a.PreviewUndoMerge(p, dst.ID)
+			must(t, e)
+			must(t, a.UndoMerge(p, dst.ID, u.Token))
+			_, e = a.MoveSection(p, move, -1)
+			must(t, e)
+		})
+	}
+}
+
 func TestMoveAffiliation(t *testing.T) {
 	a, p, c := affiliationFixture(t)
 	_, err := a.MoveSection(p, c[2], -1)

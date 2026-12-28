@@ -77,14 +77,12 @@ func checkArchiveRecords(tx *sql.Tx) error {
 			return errors.New("人物合并记录异常")
 		}
 		merged[src], merged[dst] = true, true
-		for c := range m.Versions {
-			if order[c] == 0 {
-				return errors.New("合并版本引用了不存在的章节")
-			}
-		}
 		return nil
 	})
 	if err != nil {
+		return err
+	}
+	if err = checkMergeTiming(tx); err != nil {
 		return err
 	}
 	var issue string

@@ -21,7 +21,7 @@ func TestSourceChapterProse(t *testing.T) {
 	title, err := a.SaveBookmark(p, library.CatalogEntry{Title: "分章测试"})
 	testutil.Must(t, err)
 	const prose = "第二章的故事还没写完。"
-	text := "\ufeff## 第一章 风起\r\n" + prose + "\n第２章：靠岸\n回来了。"
+	text := "\ufeff第一章 风起\r\n" + prose + "\n第２章：靠岸\n回来了。"
 	_, err = a.AttachSource(p, title, "手稿", text, library.SourceGrant{Holder: "作者", Basis: "自写", Local: true, Training: true})
 	testutil.Must(t, err)
 	entry, err := a.GetCatalogEntry(p, title)
@@ -36,6 +36,26 @@ func TestSourceChapterProse(t *testing.T) {
 	testutil.Must(t, err)
 	if info.Count != 2 || info.Sample != prose {
 		t.Fatal(info)
+	}
+}
+
+func TestMarkdownSourceProse(t *testing.T) {
+	a, p, _ := testutil.StoryFixture(t, 1)
+	id, err := a.SaveBookmark(p, library.CatalogEntry{Title: "手稿"})
+	testutil.Must(t, err)
+	const line = "第二章：你真的要走吗？"
+	text := "\ufeff## 第一章\r\n他读出了纸条上的字。\r\n" + line + "\r\n第２章：靠岸\r\n## 尾声\r\nChapter 3: A Song"
+	_, err = a.AttachSource(p, id, "原稿", text, library.SourceGrant{Holder: "作者", Basis: "自写", Local: true, Training: true})
+	testutil.Must(t, err)
+	entry, err := a.GetCatalogEntry(p, id)
+	testutil.Must(t, err)
+	src := entry.Sources[0]
+	rows, err := a.PreviewSections(text, true)
+	testutil.Must(t, err)
+	info, err := a.PreviewTraining(p, src.ID, src.Revision)
+	testutil.Must(t, err)
+	if len(rows) != 2 || len(src.Chapters) != 2 || src.Chapters[1] != "尾声" || info.Count != 2 || info.Sample != "他读出了纸条上的字。\n"+line+"\n第２章：靠岸" {
+		t.Fatal(rows, src.Chapters, info)
 	}
 }
 

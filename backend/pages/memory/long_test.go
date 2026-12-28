@@ -50,6 +50,61 @@ func TestObserverLifetime(t *testing.T) {
 	}
 }
 
+func TestLegacyKnowledge(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 3)
+	who, err := a.SaveCharacter(p, store.StoryEntry{Name: "行者", From: c[0], To: c[0]})
+	testutil.Must(t, err)
+	who.From, who.To = c[2], ""
+	_, err = a.SaveCharacter(p, who)
+	testutil.Must(t, err)
+	rule, err := a.SaveWorldEntry(p, store.StoryEntry{Kind: "规则", Name: "隐城规则", From: c[0]})
+	testutil.Must(t, err)
+	// 模拟旧版允许在人物退场期间得知设定。
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	_, err = db.Exec("UPDATE story_entries SET body=json_set(body,'$.known',json_object(?,?)) WHERE id=?", who.ID, c[1], rule.ID)
+	testutil.Must(t, err)
+	normal, err := shared.BuildArchive(a.Shared, p)
+	testutil.Must(t, err)
+	extended, _, err := shared.ExtendedArchive(a.Shared, p)
+	testutil.Must(t, err)
+	for _, data := range [][]byte{normal, extended} {
+		book, err := shared.Restore(a.Shared, data)
+		testutil.Must(t, err)
+		list, err := a.ListWorldEntries(book.ID, c[2], "作者")
+		testutil.Must(t, err)
+		if len(list) != 1 || list[0].Known[who.ID] != c[1] {
+			t.Fatal("恢复丢失原始知情记录", list)
+		}
+		issues, err := a.ReviewMemory(book.ID, c[2], "作者")
+		testutil.Must(t, err)
+		if len(issues) != 1 || issues[0].Entry != rule.ID || !strings.Contains(issues[0].Reason, "第 2 章") {
+			t.Fatal("未标明待核对设定和得知章节", issues)
+		}
+		q := models.AIRequest{ProjectID: book.ID, ChapterID: c[2], Observer: who.ID, Task: "构思", Text: "下一步", Limit: 256}
+		text, err := ai.Prompt(a.AI, q, models.Provider{})
+		testutil.Must(t, err)
+		if strings.Contains(text, rule.Name) {
+			t.Fatal("退场期间获知的设定进入人物提示词", text)
+		}
+		list[0].Known[who.ID] = c[0]
+		_, err = a.SaveWorldEntry(book.ID, list[0])
+		testutil.Must(t, err)
+		issues, err = a.ReviewMemory(book.ID, c[2], "作者")
+		testutil.Must(t, err)
+		text, err = ai.Prompt(a.AI, q, models.Provider{})
+		testutil.Must(t, err)
+		if len(issues) != 0 || !strings.Contains(text, rule.Name) {
+			t.Fatal("更正后未恢复正常知情", issues, text)
+		}
+	}
+	_, err = db.Exec("UPDATE story_entries SET body=json_set(body,'$.known',json_object(?,?)) WHERE id=?", who.ID, "不存在", rule.ID)
+	testutil.Must(t, err)
+	if _, err = shared.BuildArchive(a.Shared, p); err == nil {
+		t.Fatal("允许备份引用不存在的得知章节")
+	}
+}
+
 func TestSummaryObserverBackup(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 2)
 	person, err := a.SaveCharacter(p, store.StoryEntry{Name: "渡客", From: c[0]})

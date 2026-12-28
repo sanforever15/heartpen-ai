@@ -154,7 +154,7 @@ func TestHeadingInProse(t *testing.T) {
 
 func TestMarkdownRoundTrip(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 2)
-	blocks := []store.Block{{ID: "a", Text: "风起。"}, {ID: "b"}, {ID: "c", Text: "船到。"}, {ID: "d"}}
+	blocks := []store.Block{{ID: "a", Text: "他读出了纸条上的字。"}, {ID: "b"}, {ID: "c", Text: "第二章：你真的要走吗？"}, {ID: "d"}}
 	_, err := a.SaveDraft(p, c[0], 0, blocks, store.NewID())
 	testutil.Must(t, err)
 	original, err := creation.RangeText(a.Creation, p, c[0], c[1], true)

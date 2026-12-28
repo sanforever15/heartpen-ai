@@ -35,6 +35,34 @@ func TestAIChangeRestore(t *testing.T) {
 	}
 }
 
+func TestBlankParagraphProtection(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 1)
+	old, err := a.SaveDraft(p, c[0], 0, []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "重要原文"}, {ID: "c", Text: "丙"}}, store.NewID())
+	testutil.Must(t, err)
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Text: "改甲\r\n　 \t\r\n改丙", Request: models.AIRequest{ProjectID: p, ChapterID: old.ID, Observer: "作者", Task: "改写", Version: old.Version, Selection: &models.AISelection{First: "a", Last: "c", To: 1, Text: "甲\n重要原文\n丙"}}}
+	raw, err := json.Marshal(r)
+	testutil.Must(t, err)
+	_, err = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, old.ID, string(raw))
+	testutil.Must(t, err)
+	for _, selected := range [][]int{{1}, {0, 1, 2}} {
+		if _, err := a.ApplyChange(p, r.ID, old.Version, selected, store.NewID()); err == nil {
+			t.Fatal("允许用空白覆盖原段", selected)
+		}
+	}
+	current, err := a.ReadChapter(p, c[0])
+	testutil.Must(t, err)
+	if current.Version != old.Version || !slices.Equal(current.Blocks, old.Blocks) {
+		t.Fatal("拒绝后原稿发生变化", current)
+	}
+	got, err := a.ApplyChange(p, r.ID, old.Version, []int{0, 2}, store.NewID())
+	testutil.Must(t, err)
+	if got.Blocks[0].Text != "改甲" || got.Blocks[1] != old.Blocks[1] || got.Blocks[2].Text != "改丙" {
+		t.Fatal(got.Blocks)
+	}
+}
+
 func TestAIChangeIdentity(t *testing.T) {
 	orig := []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "乙"}, {ID: "c", Text: "丙"}}
 	for text, want := range map[string][]string{"乙\n甲\n丙": {"b", "a", "c"}, "新一\n新二\n丙": {"", "", "c"}, "乙\n丙": {"b", "c"}, "序\n甲\n甲\n乙改\n丙": {"", "", "", "", "c"}} {

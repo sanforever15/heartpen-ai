@@ -85,7 +85,7 @@ func checkArchiveRecords(tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	if err = store.CheckStoryChanges(tx, nil); err != nil {
+	if err = store.CheckArchivedStory(tx); err != nil {
 		return err
 	}
 	var issue string

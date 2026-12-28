@@ -149,6 +149,18 @@ func StorySnapshot(db StoryReader, chapter, observer string) ([]StoryEntry, erro
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
+	// 旧作品只在本次人物快照中排除无效知情，保留原记录供作者校正。
+	if observer != "作者" && observer != "读者" {
+		gaps, err := KnowledgeGaps(db, observer)
+		if err != nil {
+			return nil, err
+		}
+		for _, gap := range gaps {
+			if e := latest[gap.Entry]; e.From == gap.From && e.Known[observer] == gap.When {
+				delete(e.Known, observer)
+			}
+		}
+	}
 	// 两份档案均可见时才展示合并别名并重定向关联。
 	visible := map[string]bool{}
 	for id, e := range latest {

@@ -93,14 +93,72 @@ func CheckStoryChanges(tx *sql.Tx, prior map[string]error) error {
 	return nil
 }
 
-// 与 storySnapshot 一致，先找当时最新的档案，再判断结束章。
 func StoryIssues(tx *sql.Tx) (map[string]error, error) {
+	issues, err := archiveIssues(tx)
+	if err != nil {
+		return nil, err
+	}
+	gaps, err := KnowledgeGaps(tx, "")
+	for _, g := range gaps {
+		key := fmt.Sprintf("知情%q", []string{g.Entry, g.From, g.Person, g.When})
+		issues[key] = fmt.Errorf("第 %d 章得知章节不在知情人的有效期内，请核对人物登场与结束章", g.Position)
+	}
+	return issues, err
+}
+
+// 备份已核对人物与章节存在。旧版允许退场期间知情，保留原记录供作者修正。
+func CheckArchivedStory(tx *sql.Tx) error {
+	issues, err := archiveIssues(tx)
+	if err != nil {
+		return err
+	}
+	for _, issue := range issues {
+		return issue
+	}
+	return nil
+}
+
+// 先找当时最新的档案，再判断结束章，避免沿用已被覆盖的旧版本。
+const invalidReference = `NOT EXISTS (
+	SELECT 1 FROM story_entries h LEFT JOIN sections finish ON finish.id=h.body->>'to'
+	WHERE h.id=r.target AND (r.person=0 OR h.body->>'kind'='人物') AND h.chapter=(
+		SELECT v.chapter FROM story_entries v JOIN sections c ON c.id=v.chapter
+		WHERE v.id=r.target AND c.sort_key<=s.sort_key ORDER BY c.sort_key DESC LIMIT 1)
+	AND (coalesce(h.body->>'to','')='' OR finish.sort_key>=s.sort_key))`
+
+type KnowledgeGap struct {
+	Entry, From, Person, When string
+	Position                  int
+}
+
+func KnowledgeGaps(db StoryReader, observer string) ([]KnowledgeGap, error) {
+	rows, err := db.Query(`WITH refs(id,start,target,chapter,person) AS (
+		SELECT e.id,e.chapter,k.key,k.value,1 FROM story_entries e,json_each(e.body,'$.known') k
+		WHERE k.key IS NOT NULL AND (?='' OR k.key=?)
+	)
+	SELECT r.id,r.start,r.target,r.chapter,s.sort_key FROM refs r JOIN sections s ON s.id=r.chapter
+	WHERE `+invalidReference, observer, observer)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var gaps []KnowledgeGap
+	for rows.Next() {
+		var g KnowledgeGap
+		if err = rows.Scan(&g.Entry, &g.From, &g.Person, &g.When, &g.Position); err != nil {
+			return nil, err
+		}
+		gaps = append(gaps, g)
+	}
+	return gaps, rows.Err()
+}
+
+func archiveIssues(tx *sql.Tx) (map[string]error, error) {
 	rows, err := tx.Query(`WITH points AS (
 		SELECT src,dst,chapter,NULL AS version FROM story_merges
 		UNION ALL SELECT m.src,m.dst,m.chapter,v.key FROM story_merges m,json_each(m.body,'$.versions') v
 	), refs(id,chapter,target,person) AS (
 		SELECT e.id,e.chapter,p.value,1 FROM story_entries e,json_each(e.body,'$.people') p WHERE p.value IS NOT NULL
-		UNION ALL SELECT json_array(e.id,e.chapter),k.value,k.key,2 FROM story_entries e,json_each(e.body,'$.known') k WHERE k.key IS NOT NULL
 		UNION ALL SELECT id,chapter,body->>'left',0 FROM story_entries WHERE body->>'kind' IN ('关系','路线')
 		UNION ALL SELECT id,chapter,body->>'right',0 FROM story_entries WHERE body->>'kind' IN ('关系','路线')
 		UNION ALL SELECT dst,coalesce(version,chapter),src,1 FROM points
@@ -129,16 +187,10 @@ func StoryIssues(tx *sql.Tx) (map[string]error, error) {
 	WHERE last.sort_key<s.sort_key
 	UNION ALL
 	SELECT json_array('引用',r.id,r.chapter,r.target),s.sort_key,
-	CASE WHEN r.person=2 THEN '得知章节不在知情人的有效期内，请核对人物登场与结束章'
-	WHEN r.person=1 AND (e.id IS NULL OR e.body->>'kind'='人物') THEN '人物合并时间异常，请核对双方档案'
+	CASE WHEN r.person=1 AND (e.id IS NULL OR e.body->>'kind'='人物') THEN '人物合并时间异常，请核对双方档案'
 	ELSE '《'||(e.body->>'name')||'》引用的档案不在有效期内' END
 	FROM refs r JOIN sections s ON s.id=r.chapter LEFT JOIN story_entries e ON e.id=r.id AND e.chapter=r.chapter
-	WHERE NOT EXISTS (
-		SELECT 1 FROM story_entries h LEFT JOIN sections finish ON finish.id=h.body->>'to'
-		WHERE h.id=r.target AND (r.person=0 OR h.body->>'kind'='人物') AND h.chapter=(
-			SELECT v.chapter FROM story_entries v JOIN sections c ON c.id=v.chapter
-			WHERE v.id=r.target AND c.sort_key<=s.sort_key ORDER BY c.sort_key DESC LIMIT 1)
-		AND (coalesce(h.body->>'to','')='' OR finish.sort_key>=s.sort_key))`)
+	WHERE ` + invalidReference)
 	if err != nil {
 		return nil, err
 	}

@@ -28,12 +28,14 @@ func (g SourceGrant) valid() bool {
 func splitLibrary(text string) ([]string, [][]string) {
 	var titles []string
 	var chapters [][]string
-	for line := range strings.SplitSeq(strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r", "\n"), "\n") {
+	text = strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r", "\n")
+	markdown := store.MarkdownChapters(text)
+	for line := range strings.SplitSeq(text, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-		if title := store.ChapterTitle(line); title != "" {
+		if title := store.ChapterTitle(line, markdown); title != "" {
 			titles = append(titles, title)
 			chapters = append(chapters, []string{})
 			continue

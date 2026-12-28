@@ -69,6 +69,14 @@ func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block
 	if len(lines) != j-i+1 && len(keep) != len(lines) {
 		return nil, errors.New("候选与原文段数不同，请整组选取")
 	}
+	if len(lines) == j-i+1 {
+		original := strings.Split(q.Selection.Text, "\n")
+		for n := range keep {
+			if strings.TrimSpace(lines[n]) == "" && (n >= len(original) || strings.TrimSpace(original[n]) != "") {
+				return nil, fmt.Errorf("第 %d 段候选为空白，请取消勾选以保留原文", n+1)
+			}
+		}
+	}
 	lines[0] = b[i].Text[:from] + lines[0]
 	lines[len(lines)-1] += b[j].Text[to:]
 	if len(keep) == len(lines) {

@@ -13,13 +13,22 @@ import (
 var chapterNumber = regexp.MustCompile(`(?i)^(?:第[〇零一二三四五六七八九十百千万两0-9０-９]+[章节回卷部]|chapter[\s　]+[0-9０-９]+)(?:$|[\s　:：—–-])`)
 var markdownHeading = regexp.MustCompile(`^#{1,6}[ \t]+`)
 
-// 编号与标题之间须有分隔符，避免把“第二章的故事”或“第二回合”切成新章。
-func ChapterTitle(line string) string {
+// 首个标题采用 Markdown 时，后续未标记的章节编号属于正文。
+func MarkdownChapters(text string) bool {
+	for line := range strings.SplitSeq(text, "\n") {
+		if ChapterTitle(line, false) != "" {
+			return strings.HasPrefix(strings.TrimSpace(line), "#")
+		}
+	}
+	return false
+}
+
+func ChapterTitle(line string, markdownOnly bool) string {
 	line = strings.TrimSpace(line)
 	if prefix := markdownHeading.FindString(line); prefix != "" && len(line)-len(prefix) <= 1024 {
 		return strings.TrimPrefix(line, prefix)
 	}
-	if len(line) <= 512 && chapterNumber.MatchString(line) && !strings.HasSuffix(line, "。") {
+	if !markdownOnly && len(line) <= 512 && chapterNumber.MatchString(line) && !strings.HasSuffix(line, "。") {
 		return line
 	}
 	return ""

@@ -17,7 +17,11 @@ export function Candidates({ plot }: { plot: boolean }) {
   const stale = q?.version !== chapter.version
   const lines = r?.text.trim().split(/\r?\n/) || []
   const remaining = lines.map((_,i)=>i).filter(i=>!r.rejected?.includes(i))
-  const grouped = ['改写','润色'].includes(q?.task) && lines.length!==q?.selection?.text.split('\n').length
+  const original = q?.selection?.text.split('\n') || []
+  const editing = ['改写','润色'].includes(q?.task)
+  const grouped = editing && lines.length !== original.length
+  const blank = (i:number) => editing && !grouped && !lines[i]?.trim() && !!original[i]?.trim()
+  const blocked = selected.some(blank)
   const fail = e => showToast(String(e))
   function load() {
     api.ListCandidates(book, chapter.id).then(rows => setList(rows.filter(row =>
@@ -86,12 +90,13 @@ export function Candidates({ plot }: { plot: boolean }) {
         {!plot && !r.applied && <button className="btn sm" onClick={() => choose(selected.length === remaining.length ? [] : remaining)}>全选 / 清空</button>}
       </div>
       {lines.map((text, i) => <label key={i} className="fact mt-sm" style={pre}>
-        <input type={plot ? 'radio' : 'checkbox'} disabled={!!r.applied || r.inOutline || r.rejected?.includes(i)} checked={selected.includes(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />{r.rejected?.includes(i)?<del>已拒绝 · {text}</del>:text}
+        <input type={plot ? 'radio' : 'checkbox'} disabled={!!r.applied || r.inOutline || r.rejected?.includes(i)} checked={selected.includes(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />{r.rejected?.includes(i)?<del>已拒绝 · {text}</del>:blank(i)?'空白候选，无法覆盖原文':text}
       </label>)}
       {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>
         {!r.undone && <button className="btn" disabled={busy} onClick={previewUndo}>预览撤销</button>}
       </div> : <div className="row gap wrap">
-        <button className="btn primary" disabled={busy || !selected.length || grouped && selected.length!==lines.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : '采纳所选段落'}</button>
+        <button className="btn primary" disabled={busy || blocked || !selected.length || grouped && selected.length!==lines.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : '采纳所选段落'}</button>
+        {blocked && <span role="status">请取消勾选空白候选，保留对应原文。</span>}
         {!grouped && <button className="btn" disabled={busy || !selected.length} onClick={()=>reject(selected)}>拒绝所选</button>}
         {grouped && <span className="sm muted">原文与候选段数不同，只能整组处理。</span>}
         <button className="btn" disabled={busy} onClick={()=>reject(remaining)}>拒绝整稿</button>

@@ -171,6 +171,16 @@ func (a *Memory) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 			}
 		}
 	}
+	gaps, err := store.KnowledgeGaps(tx, "")
+	if err != nil {
+		return nil, err
+	}
+	for _, gap := range gaps {
+		if e := entries[gap.Entry]; e.From == gap.From && order[e.From] <= order[c] {
+			issues = append(issues, StoryIssue{Entry: e.ID, Related: []string{gap.Person},
+				Reason: fmt.Sprintf("《%s》的得知时间（第 %d 章）不在知情人%s的登场期间，请核对得知章节", e.Name, gap.Position, names[gap.Person])})
+		}
+	}
 	if len(routes) > 0 {
 		for _, b := range ch.Blocks {
 			for _, sentence := range strings.FieldsFunc(b.Text, func(r rune) bool { return strings.ContainsRune("。！？；\n", r) }) {

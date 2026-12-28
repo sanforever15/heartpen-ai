@@ -13,15 +13,15 @@ if ($Thumbprint -or $TimestampServer) {
         Select-Object -First 1
     if (!$cert) { throw '未找到指定的有效代码签名证书及私钥，已停止构建。' }
 }
-pnpm -C 前端 exec tsc --noEmit
+pnpm -C frontend exec tsc --noEmit
 if ($LASTEXITCODE) { throw '前端类型检查失败' }
-pnpm -C 前端 build
+pnpm -C frontend build
 if ($LASTEXITCODE) { throw '前端构建失败' }
 New-Item -ItemType Directory -Path build/bin -Force | Out-Null
-go -C 后端 build -trimpath -tags desktop,production -ldflags '-s -w -H windowsgui' -o ../build/bin/心笔AI.exe .
+go -C backend build -trimpath -tags desktop,production -ldflags '-s -w -H windowsgui' -o ../build/bin/心笔AI.exe .
 if ($LASTEXITCODE) { throw '桌面构建失败' }
-$files = @('build/bin/心笔AI.exe','build/bin/安装.ps1','build/bin/准备向量模型.ps1','build/bin/启动本地写作.ps1')
-Copy-Item -LiteralPath 安装/安装.ps1,安装/准备向量模型.ps1,安装/启动本地写作.ps1 -Destination build/bin -Force
+$files = @('build/bin/心笔AI.exe','build/bin/install.ps1','build/bin/setup-vector-model.ps1','build/bin/start-local-model.ps1')
+Copy-Item -LiteralPath scripts/install.ps1,scripts/setup-vector-model.ps1,scripts/start-local-model.ps1 -Destination build/bin -Force
 if ($Thumbprint) {
     foreach ($file in $files) {
         Set-AuthenticodeSignature -LiteralPath $file -Certificate $cert -HashAlgorithm SHA256 -TimestampServer $TimestampServer | Out-Null
@@ -31,9 +31,9 @@ if ($Thumbprint) {
         }
     }
 } else { Write-Warning '正在生成未签名的测试包。' }
-(Get-FileHash -LiteralPath build/bin/心笔AI.exe).Hash | Set-Content build/bin/程序校验值.txt -Encoding ASCII
+(Get-FileHash -LiteralPath build/bin/心笔AI.exe).Hash | Set-Content build/bin/heartpen-ai.sha256 -Encoding ASCII
 $licenses = 'build/bin/第三方许可.txt'
-$modules = go -C 后端 list -deps -tags desktop,production -f '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}@{{.Module.Version}}|{{.Module.Dir}}|{{.Dir}}{{end}}{{end}}' .
+$modules = go -C backend list -deps -tags desktop,production -f '{{if .Module}}{{if not .Module.Main}}{{.Module.Path}}@{{.Module.Version}}|{{.Module.Dir}}|{{.Dir}}{{end}}{{end}}' .
 if ($LASTEXITCODE) { throw '无法枚举 Go 模块' }
 $items = @("Go@$(go env GOVERSION)|$(go env GOROOT)")
 foreach ($module in $modules) {
@@ -47,9 +47,9 @@ foreach ($module in $modules) {
         $dir = Split-Path -LiteralPath $dir
     }
 }
-$scheduler = node -p "require.resolve('scheduler', {paths:[require.resolve('react-dom', {paths:['./前端']})]})" | Split-Path
+$scheduler = node -p "require.resolve('scheduler', {paths:[require.resolve('react-dom', {paths:['./frontend']})]})" | Split-Path
 if ($LASTEXITCODE -or !$scheduler) { throw '未找到 React 调度器' }
-foreach ($dir in '前端/node_modules/react','前端/node_modules/react-dom','前端/node_modules/lucide-react',$scheduler) {
+foreach ($dir in 'frontend/node_modules/react','frontend/node_modules/react-dom','frontend/node_modules/lucide-react',$scheduler) {
     $pkg = Get-Content -LiteralPath (Join-Path $dir 'package.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     $items += "$($pkg.name)@$($pkg.version)|$dir"
 }
@@ -64,18 +64,18 @@ $notices = foreach ($item in ($items | Sort-Object -Unique)) {
     }
 }
 $notices | Set-Content $licenses -Encoding UTF8
-$manifest = 'build/bin/配套文件校验.json'
+$manifest = 'build/bin/checksums.json'
 $hashes = [ordered]@{}
-foreach ($file in $licenses,'build/bin/准备向量模型.ps1','build/bin/启动本地写作.ps1') {
+foreach ($file in $licenses,'build/bin/setup-vector-model.ps1','build/bin/start-local-model.ps1') {
     $hashes[(Split-Path $file -Leaf)] = (Get-FileHash -LiteralPath $file).Hash
 }
 [IO.File]::WriteAllText((Join-Path $repo $manifest),($hashes | ConvertTo-Json))
-$files += 'build/bin/程序校验值.txt',$licenses,$manifest
-$package = if ($Thumbprint) { 'build/心笔AI-Windows-已签名.zip' } else { 'build/心笔AI-Windows.zip' }
+$files += 'build/bin/heartpen-ai.sha256',$licenses,$manifest
+$package = if ($Thumbprint) { 'build/heartpen-ai-windows-signed.zip' } else { 'build/heartpen-ai-windows.zip' }
 Compress-Archive -LiteralPath $files -DestinationPath $package -Force
 if ($Acceptance) {
-    go -C 后端 test -c -tags desktop,production,smoke -o ../build/窗口测试.exe .
+    go -C backend test -c -tags desktop,production,smoke -o ../build/desktop-smoke.test.exe .
     if ($LASTEXITCODE) { throw '桌面验收程序编译失败' }
-    Compress-Archive -LiteralPath $package,build/窗口测试.exe,安装/桌面验收.ps1 -DestinationPath build/心笔AI-内部验收.zip -Force
+    Compress-Archive -LiteralPath $package,build/desktop-smoke.test.exe,scripts/test-desktop.ps1 -DestinationPath build/heartpen-ai-acceptance.zip -Force
 }
 Write-Output '构建完成，产物位于 build 目录。'

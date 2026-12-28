@@ -3,15 +3,15 @@ param([string]$PreviousPackage, [ValidatePattern('^[a-fA-F0-9]{40}$')][string]$T
 $ErrorActionPreference = 'Stop'
 $work = Join-Path ([IO.Path]::GetTempPath()) ('心笔验收-' + [guid]::NewGuid())
 $source = Join-Path $work '安装包'
-$test = Join-Path $PSScriptRoot '窗口测试.exe'
-$package = if ($Thumbprint) { '心笔AI-Windows-已签名.zip' } else { '心笔AI-Windows.zip' }
+$test = Join-Path $PSScriptRoot 'desktop-smoke.test.exe'
+$package = if ($Thumbprint) { 'heartpen-ai-windows-signed.zip' } else { 'heartpen-ai-windows.zip' }
 $oldPath,$oldData,$oldReader = $env:Path,$env:LOCALAPPDATA,$env:HEARTPEN_TEST_READER
 $oldAppData = $env:APPDATA
 try {
     Expand-Archive -LiteralPath (Join-Path $PSScriptRoot $package) -DestinationPath $source
     $env:LOCALAPPDATA = $work
     $env:Path = "$env:SystemRoot\System32;$env:SystemRoot"
-    $install = Join-Path $source '安装.ps1'
+    $install = Join-Path $source 'install.ps1'
     $notices = Get-Content -LiteralPath (Join-Path $source '第三方许可.txt') -Raw -Encoding UTF8
     foreach ($notice in 'webviewloader/LICENSE','windows/winc/LICENSE','go-common-file-dialog/LICENSE','typescriptify/LICENSE.txt','LICENSE-3RD-PARTY.md','LICENSE-SQLITE','LICENSE-MMAP-GO') {
         if (!$notices.Contains("/$notice】")) { throw "未找到随包许可 $notice" }
@@ -19,7 +19,7 @@ try {
     $exe = Join-Path $work 'Programs\心笔AI\心笔AI.exe'
     $current = (Get-FileHash -LiteralPath (Join-Path $source '心笔AI.exe')).Hash
     if ($Thumbprint) {
-        foreach ($name in '安装.ps1','启动本地写作.ps1','准备向量模型.ps1','心笔AI.exe') {
+        foreach ($name in 'install.ps1','start-local-model.ps1','setup-vector-model.ps1','心笔AI.exe') {
             $sig = Get-AuthenticodeSignature -LiteralPath (Join-Path $source $name)
             if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Thumbprint -ne $Thumbprint -or !$sig.TimeStamperCertificate) {
                 throw "签名或时间戳无效 $name"

@@ -5,7 +5,7 @@ $exe = Join-Path $root '心笔AI.exe'
 $previous = Join-Path $root '上一版.exe'
 $known = Join-Path $root '格式3程序校验值.txt'
 $source = Join-Path $PSScriptRoot '心笔AI.exe'
-$extras = '第三方许可.txt','准备向量模型.ps1','启动本地写作.ps1'
+$extras = '第三方许可.txt','setup-vector-model.ps1','start-local-model.ps1'
 if ($Rollback) {
     $source = $previous
     if (!(Test-Path -LiteralPath $source)) { throw '没有可用的上一版。' }
@@ -15,10 +15,10 @@ if ($Rollback) {
             throw '检测到已有数据库，无法确认上一版支持格式 3。已保留当前程序和作品，请使用兼容版本。'
         }
     }
-} elseif ((Get-FileHash -LiteralPath $source).Hash -ne (Get-Content -LiteralPath (Join-Path $PSScriptRoot '程序校验值.txt') -Raw).Trim()) {
+} elseif ((Get-FileHash -LiteralPath $source).Hash -ne (Get-Content -LiteralPath (Join-Path $PSScriptRoot 'heartpen-ai.sha256') -Raw).Trim()) {
     throw '程序校验失败，请重新获取压缩包。'
 } else {
-    $hashes = Get-Content -LiteralPath (Join-Path $PSScriptRoot '配套文件校验.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+    $hashes = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'checksums.json') -Raw -Encoding UTF8 | ConvertFrom-Json
     foreach ($file in $extras) {
         $path = Join-Path $PSScriptRoot $file
         if (!(Test-Path -LiteralPath $path -PathType Leaf) -or (Get-FileHash -LiteralPath $path).Hash -ne $hashes.$file) {

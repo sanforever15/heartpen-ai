@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd 前端
+cd frontend
 exec pnpm install

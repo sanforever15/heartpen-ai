@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-cd 前端
+cd frontend
 
 pnpm exec vite build --outDir dist-deploy --emptyOutDir
 [[ -d "dist-deploy" ]] || {

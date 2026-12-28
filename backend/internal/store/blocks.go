@@ -1,0 +1,89 @@
+package store
+
+import (
+	"encoding/json"
+	"errors"
+	"strings"
+	"unicode"
+	"unicode/utf16"
+	"unicode/utf8"
+)
+
+type Block struct {
+	ID   string `json:"id"`
+	Text string `json:"text"`
+}
+
+func EncodeBlocks(blocks []Block) (string, int, error) {
+	words, err := validateBlocks(blocks)
+	if err != nil {
+		return "", 0, err
+	}
+	data, err := json.Marshal(blocks)
+	return string(data), words, err
+}
+
+func validateBlocks(blocks []Block) (int, error) {
+	words := 0
+	seen := map[string]bool{}
+	if len(blocks) < 1 || len(blocks) > 100000 {
+		return 0, errors.New("INVALID_INPUT 段落数量无效，请分章")
+	}
+	size := 0
+	for _, b := range blocks {
+		size += len(b.Text)
+		if strings.TrimSpace(b.ID) == "" || len(b.ID) > 128 || seen[b.ID] || size > 16<<20 {
+			return 0, errors.New("INVALID_INPUT 段落标识无效、重复或单章超过 16 MB")
+		}
+		seen[b.ID] = true
+		for _, r := range b.Text {
+			if !unicode.IsSpace(r) {
+				words++
+			}
+		}
+	}
+	return words, nil
+}
+
+func DecodeBlocks(raw string, words *int) ([]Block, error) {
+	// 空字符串是合法的空白段落，缺失字段和 null 则不能当成空白。
+	var stored []struct {
+		ID   string  `json:"id"`
+		Text *string `json:"text"`
+	}
+	if !utf8.ValidString(raw) || json.Unmarshal([]byte(raw), &stored) != nil {
+		return nil, errors.New("正文格式错误")
+	}
+	blocks := make([]Block, len(stored))
+	for i, b := range stored {
+		if b.Text == nil {
+			return nil, errors.New("段落缺少文本")
+		}
+		blocks[i] = Block{b.ID, *b.Text}
+	}
+	n, err := validateBlocks(blocks)
+	if err != nil {
+		return nil, err
+	}
+	if words != nil && n != *words {
+		return nil, errors.New("正文字数与记录不符")
+	}
+	return blocks, nil
+}
+
+// 浏览器的 UTF-16 偏移不得切开代理对。
+func ByteAt(s string, n int) int {
+	for i, r := range s {
+		if n == 0 {
+			return i
+		}
+		n -= utf16.RuneLen(r)
+		if n < 0 {
+			return -1
+		}
+	}
+	if n == 0 {
+		return len(s)
+	}
+	return -1
+}

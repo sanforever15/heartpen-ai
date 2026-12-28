@@ -9,14 +9,14 @@
 | 目录 | 内容 | 常用入口 |
 |---|---|---|
 | [frontend/](frontend/) | React 页面、样式、依赖和保存测试 | [页面](frontend/src/pages/) · [应用入口](frontend/src/App.tsx) |
-| [backend/](backend/) | Go 桌面程序、业务逻辑、测试及可选 Python 计算进程 | [桌面入口](backend/main.go) · [Python 进程](backend/python/) |
+| [backend/](backend/) | Go 桌面程序、业务逻辑、测试及可选 Python 计算进程 | [页面](backend/pages/) · [桌面入口](backend/main.go) · [Python 进程](backend/python/) |
 | [scripts/](scripts/) | 构建、安装、模型准备和桌面验收脚本 | [构建脚本](scripts/build.ps1) · [安装脚本](scripts/install.ps1) |
 | [docs/](docs/) | 设计方案、架构图、页面清单和验收记录 | [开发方案](docs/后端开发方案.md) · [验收矩阵](docs/后端验收矩阵.md) |
 | `build/` | 本机生成的程序、压缩包和测试环境，不提交到仓库 | `build/bin/心笔AI.exe` |
 
 工程目录、源码、测试、脚本及代码标识符采用含义明确的英文名称，遵循各语言和工具的命名惯例。文档名称、正文和界面文案使用中文。根目录保留 `README.md` 和 `version.md`。
 
-按页面查代码可直接打开[页面与后端对照](docs/后端开发方案.md#页面与后端对照)。例如 C04 大纲与目录对应 [Outline.tsx](frontend/src/pages/creation/Outline.tsx) 和 [creation_outline.go](backend/creation_outline.go)。前端各模块的 `Demo.tsx` 供浏览器演示使用，桌面版入口在 `App.tsx` 的 `DESKTOP_VIEWS` 中。
+前后端使用相同的模块目录名，页面对应的 Go 测试与实现放在一起。可直接打开[页面与后端对照](docs/后端开发方案.md#页面与后端对照)。例如 C04 大纲与目录对应 [Outline.tsx](frontend/src/pages/creation/Outline.tsx) 和 [outline.go](backend/pages/creation/outline.go)。前端各模块的 `Demo.tsx` 供浏览器演示使用，桌面版入口在 `App.tsx` 的 `DESKTOP_VIEWS` 中。
 
 下方开发命令均从仓库根目录执行。Vite 将网页写入 `backend/dist/`，Go 编译时将其嵌入桌面程序。此目录会在前端构建时清空。
 
@@ -109,7 +109,7 @@ Remove-Item Env:HEARTPEN_TEST_READER
 
 可选专项测试在运行 Go 测试前设置环境变量。`HEARTPEN_TEST_CODEX` 指定上述程序的绝对路径，仅连接本地模拟服务。`HEARTPEN_TEST_BGE=1` 读取 `build/bin/向量模型` 并在本机推理。`HEARTPEN_TEST_CATALOG=1` 会联网查询公开书目《红楼梦》和《简·爱》。默认测试不请求付费模型。
 
-启动本地千问后，在单独的 PowerShell 窗口设置 `$env:HEARTPEN_TEST_PROVIDER='local'`，运行 `go -C backend test -count=1 -v -run '^TestWritingProvider$' .`。测试使用临时作品和固定短句，核对生成、原稿保护、采纳、撤销及用量回执。测试后关闭该终端。
+启动本地千问后，在单独的 PowerShell 窗口设置 `$env:HEARTPEN_TEST_PROVIDER='local'`，运行 `go -C backend test -count=1 -v -run '^TestWritingProvider$' ./pages/models`。测试使用临时作品和固定短句，核对生成、原稿保护、采纳、撤销及用量回执。测试后关闭该终端。
 
 云端验收默认关闭。仅在获准消费的独立测试环境中选择 `openai`、`claude` 或 `codex` 作为 `HEARTPEN_TEST_PROVIDER`，设置 `HEARTPEN_TEST_MODEL`，从安全渠道注入 `HEARTPEN_TEST_API_KEY`，明确设置 `HEARTPEN_TEST_PAID=1` 后单独运行上述测试。Codex 还需指定 `HEARTPEN_TEST_CODEX`。每次运行发起一轮生成，输出上限 96 个词元。请勿把密钥写入仓库或命令历史。
 

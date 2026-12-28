@@ -5,88 +5,94 @@ package main
 import (
 	"context"
 	"fmt"
-	"github.com/wailsapp/wails/v2"
-	"github.com/wailsapp/wails/v2/pkg/options/windows"
-	"github.com/wailsapp/wails/v2/pkg/runtime"
-	com "golang.org/x/sys/windows"
 	"os"
 	"path/filepath"
 	osruntime "runtime"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/wailsapp/wails/v2"
+	"github.com/wailsapp/wails/v2/pkg/options/windows"
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	com "golang.org/x/sys/windows"
+	"heartpen-ai/internal/desktop"
+	"heartpen-ai/internal/store"
+	"heartpen-ai/internal/testutil"
+	"heartpen-ai/pages/creation"
+	"heartpen-ai/pages/library"
 )
 
 func TestDesktop(t *testing.T) {
 	osruntime.LockOSThread()
 	defer osruntime.UnlockOSThread()
-	must(t, com.CoInitializeEx(0, com.COINIT_APARTMENTTHREADED))
+	testutil.Must(t, com.CoInitializeEx(0, com.COINIT_APARTMENTTHREADED))
 	defer com.CoUninitialize()
 	root := t.TempDir()
-	a, e := openApp(root)
-	must(t, e)
+	a, e := desktop.Open(root)
+	testutil.Must(t, e)
 	second := os.Getenv("HEARTPEN_TEST_READER") == "1"
 	recovery := os.Getenv("HEARTPEN_TEST_READER") == "2"
 	graph := !second && os.Getenv("HEARTPEN_TEST_GRAPH") == "1"
 	novel := !second && os.Getenv("HEARTPEN_TEST_NOVEL") != ""
 	if graph || novel {
 		title := "图谱验收"
-		sections := []Section{{Title: "第一章"}}
-		text := [][]Block{{{newID(), ""}}}
+		sections := []creation.Section{{Title: "第一章"}}
+		text := [][]store.Block{{{ID: store.NewID(), Text: ""}}}
 		if novel {
 			title = "长篇验收" + os.Getenv("HEARTPEN_TEST_NOVEL")
-			sections = make([]Section, 500)
-			text = make([][]Block, 500)
+			sections = make([]creation.Section, 500)
+			text = make([][]store.Block, 500)
 			for i := range sections {
 				sections[i].Title = fmt.Sprintf("第%d章", i+1)
-				text[i] = []Block{{newID(), strings.Repeat("雾港", 1000)}}
+				text[i] = []store.Block{{ID: store.NewID(), Text: strings.Repeat("雾港", 1000)}}
 			}
 		}
-		b, err := a.newStory(Project{Title: title, Mode: "长篇"}, sections, text)
-		must(t, err)
-		db, err := a.libraryDB(b.ID)
-		must(t, err)
+		b, err := creation.NewStory(a.Creation, creation.Project{Title: title, Mode: "长篇"}, sections, text)
+		testutil.Must(t, err)
+		db, err := library.LibraryDB(a.Library, b.ID)
+		testutil.Must(t, err)
 		if novel {
 			_, err = db.Exec(`INSERT INTO catalog_entries VALUES('b','验收','','','本地',0);
 			INSERT INTO sources VALUES('s','b','样本','[]','[]');
 			INSERT INTO grants VALUES('s','r','{"local":true,"expires":""}','');
 			INSERT INTO notes SELECT id,title,blocks_json,'段落' FROM drafts JOIN sections ON sections.id=drafts.chapter_id;
 			INSERT INTO note_sources SELECT id,'s' FROM notes;`)
-			must(t, err)
+			testutil.Must(t, err)
 		}
 		_, err = db.Exec(`WITH RECURSIVE n(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM n WHERE x<2000)
 		INSERT INTO story_entries(id,chapter,body)
 		SELECT 'n'||x,?1,json_object('id','n'||x,'name','弟子'||x,'kind','人物','from',?1,'status','已确认') FROM n`, b.LastID)
-		must(t, err)
+		testutil.Must(t, err)
 		_, err = db.Exec(`WITH RECURSIVE n(x) AS (VALUES(0) UNION ALL SELECT x+1 FROM n WHERE x<9999)
 		INSERT INTO story_entries(id,chapter,body)
 		SELECT 'e'||x,?1,json_object('id','e'||x,'name','同门'||x,'kind','关系','from',?1,'status','已确认',
 		'left','n'||(x%1000+1),'right','n'||(1001+(x+x/1000)%1000),'layer','人际') FROM n`, b.LastID)
-		must(t, err)
+		testutil.Must(t, err)
 	}
 	if second || recovery {
-		b, e := a.CreateProject(Project{Title: "双窗口", Mode: "短篇"})
-		must(t, e)
-		_, e = a.SaveDraft(b.ID, b.LastID, 0, []Block{{"p", "只读验证"}}, newID())
-		must(t, e)
+		b, e := a.CreateProject(creation.Project{Title: "双窗口", Mode: "短篇"})
+		testutil.Must(t, e)
+		_, e = a.SaveDraft(b.ID, b.LastID, 0, []store.Block{{ID: "p", Text: "只读验证"}}, store.NewID())
+		testutil.Must(t, e)
 		if recovery {
-			a.close()
-			must(t, os.WriteFile(filepath.Join(root, "应用.db"), []byte("损坏样本"), 0600))
+			desktop.Close(a)
+			testutil.Must(t, os.WriteFile(filepath.Join(root, "应用.db"), []byte("损坏样本"), 0600))
 		} else {
-			defer a.close()
+			defer desktop.Close(a)
 		}
-		a = openDesktop(root)
-		if !a.readOnly || (a.recovery != "") != recovery {
+		a = desktop.OpenDesktop(root)
+		if !a.Store.ReadOnly || (a.Store.Recovery != "") != recovery {
 			t.Fatal("只读入口错误")
 		}
 	}
 	if novel {
-		a.close()
-		a, e = openApp(root)
-		must(t, e)
+		desktop.Close(a)
+		a, e = desktop.Open(root)
+		testutil.Must(t, e)
 	}
 	start := time.Now()
-	opts := a.window()
+	opts := (&App{a}).window()
 	opts.StartHidden = true
 	opts.SingleInstanceLock = nil
 	opts.Windows = &windows.Options{WebviewUserDataPath: t.TempDir()}
@@ -309,12 +315,12 @@ func TestDesktop(t *testing.T) {
  }catch(e){window.runtime.EventsEmit('smoke:result',String(e))}
 })()`)
 	}
-	timer := time.AfterFunc(45*time.Second, func() { t.Error("桌面端超时"); runtime.EventsEmit(a.ctx, "editor:closed") })
+	timer := time.AfterFunc(45*time.Second, func() { t.Error("桌面端超时"); runtime.EventsEmit(a.Store.Ctx, "editor:closed") })
 	defer timer.Stop()
-	must(t, wails.Run(opts))
+	testutil.Must(t, wails.Run(opts))
 	// WebView2 在窗口退出后异步释放测试配置目录。
 	time.Sleep(500 * time.Millisecond)
-	a.close()
+	desktop.Close(a)
 	select {
 	case msg := <-result:
 		if msg != "通过" {
@@ -326,22 +332,22 @@ func TestDesktop(t *testing.T) {
 	if second || recovery || graph || novel {
 		return
 	}
-	a, e = openApp(root)
-	must(t, e)
-	defer a.close()
+	a, e = desktop.Open(root)
+	testutil.Must(t, e)
+	defer desktop.Close(a)
 	ps, e := a.ListProjects()
-	must(t, e)
+	testutil.Must(t, e)
 	if len(ps) != 1 {
 		t.Fatal(ps)
 	}
 	list, e := a.ListSections(ps[0].ID)
-	must(t, e)
+	testutil.Must(t, e)
 	if len(list) != 2 {
 		t.Fatal(list)
 	}
 	for i, title := range []string{"退出时输入🌧", "新的段落"} {
 		c, e := a.ReadChapter(ps[0].ID, list[i].ID)
-		must(t, e)
+		testutil.Must(t, e)
 		if c.Blocks[0].Text != title {
 			t.Fatal(c)
 		}

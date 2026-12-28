@@ -1,0 +1,262 @@
+package ai
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"time"
+
+	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"heartpen-ai/internal/store"
+	"heartpen-ai/pages/creation"
+	"heartpen-ai/pages/models"
+)
+
+type AI struct {
+	Store    *store.State
+	Creation *creation.Creation
+	Models   *models.Models
+}
+
+type AIRun struct {
+	Rejected    []int            `json:"rejected,omitempty"`
+	InOutline   bool             `json:"inOutline"`
+	ID          string           `json:"id"`
+	Request     models.AIRequest `json:"request"`
+	Destination string           `json:"destination"`
+	Stamp       string           `json:"stamp"`
+	Text        string           `json:"text"`
+	Status      string           `json:"status"`
+	Error       string           `json:"error"`
+	Seq         int              `json:"seq"`
+	Applied     int              `json:"applied"`
+	Undone      bool             `json:"undone"`
+	Scope       string           `json:"scope"`
+}
+
+func (a *AI) StartRun(id, token, op string) (string, error) {
+	a.Models.Jobs.Lock()
+	defer a.Models.Jobs.Unlock()
+	if e := models.InitModels(a.Models); e != nil {
+		return "", e
+	}
+	if op == "" || len(op) > 128 || len(id) != 32 || len(token) != 32 {
+		return "", errors.New("操作号或确认凭据无效")
+	}
+	// 重载后按操作号去重，计费不明时禁止自动重发。
+	var old, run string
+	e := a.Store.DB.QueryRow("SELECT preview,run FROM model_ops WHERE op=?", op).Scan(&old, &run)
+	if e == nil {
+		if old != id+token {
+			return "", errors.New("操作号已使用")
+		}
+		return run, nil
+	}
+	if e != sql.ErrNoRows {
+		return "", e
+	}
+	v, ok := a.Models.Jobs.Previews[id]
+	expired := errors.New("PREVIEW_EXPIRED 预览已过期，请重新核对")
+	if !ok || v.Token != token || time.Now().After(v.Expires) {
+		return "", expired
+	}
+	q := v.Request
+	db, e := a.Store.Project(q.ProjectID)
+	if e != nil {
+		return "", e
+	}
+	p, e := models.LookupProvider(a.Models, q.ProviderID)
+	if e != nil {
+		return "", e
+	}
+	key, e := models.AIKey(a.Models, p)
+	if e != nil {
+		return "", e
+	}
+	prompt, e := Prompt(a, q, p)
+	if e != nil {
+		return "", e
+	}
+	if prompt != v.Prompt || v.Destination != p.URL+" · "+p.Model {
+		return "", expired
+	}
+	r := AIRun{ID: store.NewID(), Request: q, Destination: v.Destination, Stamp: store.NowText(), Status: "running", Seq: 1, Scope: v.Scope}
+	if e = models.Reserve(a.Models, r.ID, q.ProjectID, q.Task, p, v.Input, q.Limit); e != nil {
+		return "", e
+	}
+	data, _ := json.Marshal(r)
+	_, e = db.Exec("INSERT INTO ai_runs(id,thread,chapter,data) VALUES(?,?,?,?)", r.ID, q.Thread, q.ChapterID, string(data))
+	if e == nil {
+		_, e = a.Store.DB.Exec("INSERT INTO model_ops VALUES(?,?,?)", op, id+token, r.ID)
+	}
+	if e != nil {
+		db.Exec("DELETE FROM ai_runs WHERE id=?", r.ID)
+		a.Store.DB.Exec("DELETE FROM model_usage WHERE id=?", r.ID)
+		return "", e
+	}
+	delete(a.Models.Jobs.Previews, id)
+	ctx, done := models.ModelContext(a.Models, r.ID, 4*time.Minute)
+	go func() { defer done(); Generate(a, ctx, db, r, p, key, prompt) }()
+	return r.ID, nil
+}
+
+func Generate(a *AI, ctx context.Context, db *sql.DB, r AIRun, p models.Provider, key, prompt string) {
+	emit := func(kind string, data any) {
+		if a.Store.Ctx != nil && a.Store.Ctx.Value("events") != nil {
+			runtime.EventsEmit(a.Store.Ctx, "run:event", map[string]any{"projectId": r.Request.ProjectID, "runId": r.ID, "seq": r.Seq, "type": kind, "payload": data})
+		}
+	}
+	persist := func() error {
+		b, _ := json.Marshal(r)
+		_, e := db.Exec("UPDATE ai_runs SET data=? WHERE id=?", string(b), r.ID)
+		return e
+	}
+	emit("started", nil)
+	// 出站前再次核验排队期间可能发生变化的授权。
+	a.Models.Jobs.Lock()
+	fresh, check := Prompt(a, r.Request, p)
+	if check != nil || fresh != prompt || ctx.Err() != nil {
+		r.Seq++
+		r.Status, r.Error = "failed", "预览或授权已变化，已阻止发送"
+		if ctx.Err() != nil {
+			r.Status, r.Error = "cancelled", "已停止，未发送"
+		}
+		if _, err := a.Store.DB.Exec("DELETE FROM model_usage WHERE id=?", r.ID); err != nil {
+			r.Error += "，预留费用待核对"
+		}
+		if persist() != nil {
+			r.Error += "，状态保存失败"
+		}
+		a.Models.Jobs.Unlock()
+		emit(r.Status, map[string]string{"error": r.Error})
+		return
+	}
+	a.Models.Jobs.Unlock()
+	var checkpoint time.Time
+	// CLI 初始化后再核验一次，避免启动期间发生的撤权或修改被忽略。
+	allowed := func() bool {
+		a.Models.Jobs.Lock()
+		defer a.Models.Jobs.Unlock()
+		latest, e := models.LookupProvider(a.Models, p.ID)
+		if e != nil || !latest.Enabled || latest.URL != p.URL || latest.Model != p.Model || a.Store.Offline() {
+			return false
+		}
+		text, e := Prompt(a, r.Request, latest)
+		return e == nil && text == prompt
+	}
+	in, out, e := models.StreamModel(ctx, p, key, prompt, r.Request.Limit, allowed, func(chunk string) error {
+		a.Models.Jobs.Lock()
+		defer a.Models.Jobs.Unlock()
+		if ctx.Err() != nil {
+			return ctx.Err()
+		}
+		r.Text += chunk
+		r.Seq++
+		if time.Since(checkpoint) >= 150*time.Millisecond {
+			if e := persist(); e != nil {
+				return e
+			}
+			checkpoint = time.Now()
+		}
+		emit("delta", map[string]string{"text": chunk})
+		return nil
+	})
+	a.Models.Jobs.Lock()
+	defer a.Models.Jobs.Unlock()
+	if err := models.Settle(a.Models, r.ID, p, in, out); err != nil {
+		r.Error = "无法结算，请核对用量"
+	}
+	r.Seq++
+	emit("usage", map[string]int{"input": in, "output": out})
+	r.Seq++
+	switch {
+	case ctx.Err() == context.Canceled:
+		r.Status = "cancelled"
+		r.Error = "已停止，未完成稿仅供查看"
+	case ctx.Err() != nil:
+		r.Status = "failed"
+		r.Error = "生成超时，重发可能重复计费"
+	case e != nil:
+		r.Status = "failed"
+		r.Error = e.Error()
+	default:
+		r.Status = "completed"
+	}
+	if persist() != nil {
+		r.Status = "failed"
+		r.Error = "结果保存失败，请检查磁盘"
+	}
+	emit(r.Status, map[string]string{"error": r.Error})
+}
+
+func (a *AI) CancelRun(project, id string) error {
+	a.Models.Jobs.Lock()
+	defer a.Models.Jobs.Unlock()
+	db, e := a.Store.Project(project)
+	if e != nil {
+		return e
+	}
+	var ok int
+	if e = db.QueryRow("SELECT 1 FROM ai_runs WHERE id=?", id).Scan(&ok); e != nil {
+		return e
+	}
+	if cancel := a.Models.Jobs.Active[id]; cancel != nil {
+		cancel()
+	}
+	return nil
+}
+
+func (a *AI) runs(project, where string, args ...any) ([]AIRun, error) {
+	a.Models.Jobs.Lock()
+	defer a.Models.Jobs.Unlock()
+	db, e := a.Store.Project(project)
+	if e != nil {
+		return nil, e
+	}
+	rows, e := db.Query("SELECT data FROM ai_runs "+where, args...)
+	if e != nil {
+		return nil, e
+	}
+	defer rows.Close()
+	result := []AIRun{}
+	for rows.Next() {
+		var data string
+		var r AIRun
+		if e = rows.Scan(&data); e != nil {
+			return nil, e
+		}
+		if e = json.Unmarshal([]byte(data), &r); e != nil {
+			return nil, e
+		}
+		if r.Status == "running" && a.Models.Jobs.Active[r.ID] == nil {
+			r.Status = "failed"
+			r.Error = "上次生成中断，请核对费用，重发可能重复计费"
+		}
+		result = append(result, r)
+	}
+	return result, rows.Err()
+}
+
+func (a *AI) GetRun(project, id string) (AIRun, error) {
+	list, e := a.runs(project, "WHERE id=?", id)
+	if e != nil {
+		return AIRun{}, e
+	}
+	if len(list) == 0 {
+		return AIRun{}, sql.ErrNoRows
+	}
+	return list[0], nil
+}
+
+func (a *AI) ListThreads(project string) ([]AIRun, error) {
+	return a.runs(project, "WHERE rowid IN (SELECT max(rowid) FROM ai_runs GROUP BY thread) ORDER BY rowid DESC")
+}
+
+func (a *AI) ReadThread(project, thread string) ([]AIRun, error) {
+	return a.runs(project, "WHERE thread=? ORDER BY rowid", thread)
+}
+
+func (a *AI) ListCandidates(project, chapter string) ([]AIRun, error) {
+	return a.runs(project, "WHERE chapter=? AND json_extract(data,'$.status')='completed' ORDER BY rowid DESC", chapter)
+}

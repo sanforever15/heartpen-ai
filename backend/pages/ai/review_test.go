@@ -1,0 +1,313 @@
+package ai_test
+
+import (
+	"encoding/json"
+	"slices"
+	"strings"
+	"testing"
+
+	"heartpen-ai/internal/store"
+	"heartpen-ai/internal/testutil"
+	"heartpen-ai/pages/ai"
+	"heartpen-ai/pages/creation"
+	"heartpen-ai/pages/memory"
+	"heartpen-ai/pages/models"
+	"heartpen-ai/pages/shared"
+)
+
+func TestAIChangeRestore(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 1)
+	old, e := a.CreateRevision(p, c[0], 0, []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "乙"}, {ID: "c", Text: "丙"}}, store.NewID())
+	testutil.Must(t, e)
+	db, e := a.Store.Project(p)
+	testutil.Must(t, e)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Text: "序\n甲\n乙改\n丙", Request: models.AIRequest{ProjectID: p, ChapterID: old.ID, Observer: "作者", Task: "改写", Version: old.Version, Selection: &models.AISelection{First: "a", Last: "c", To: 1, Text: "甲\n乙\n丙"}}}
+	raw, e := json.Marshal(r)
+	testutil.Must(t, e)
+	_, e = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, old.ID, string(raw))
+	testutil.Must(t, e)
+	now, e := a.ApplyChange(p, r.ID, old.Version, []int{0, 1, 2, 3}, store.NewID())
+	testutil.Must(t, e)
+	got, e := a.RestoreRevision(p, c[0], now.Version, old.RevisionID, []int{1}, store.NewID())
+	testutil.Must(t, e)
+	if got.Blocks[0].Text != "序" || !slices.Equal(got.Blocks[1:], old.Blocks) {
+		t.Fatal(got.Blocks)
+	}
+}
+
+func TestAIChangeIdentity(t *testing.T) {
+	orig := []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "乙"}, {ID: "c", Text: "丙"}}
+	for text, want := range map[string][]string{"乙\n甲\n丙": {"b", "a", "c"}, "新一\n新二\n丙": {"", "", "c"}, "乙\n丙": {"b", "c"}, "序\n甲\n甲\n乙改\n丙": {"", "", "", "", "c"}} {
+		r := ai.AIRun{Status: "completed", Text: text, Request: models.AIRequest{Task: "润色", Selection: &models.AISelection{First: "a", Last: "c", To: 1, Text: "甲\n乙\n丙"}}}
+		var indices []int
+		for i := range want {
+			indices = append(indices, i)
+		}
+		got, e := ai.CandidateBlocks(r, creation.Chapter{Blocks: slices.Clone(orig)}, indices)
+		testutil.Must(t, e)
+		for i, id := range want {
+			if id != "" && got[i].ID != id || id == "" && slices.Contains([]string{"a", "b", "c"}, got[i].ID) {
+				t.Errorf("%s 段落错位 %v", text, got)
+			}
+		}
+		back := ai.InverseEdit(orig, got, got)
+		if back.Conflict != "" || !slices.Equal(back.Blocks, orig) {
+			t.Errorf("无法撤销 %s %v", text, back)
+		}
+	}
+}
+
+func TestRejectCandidate(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 1)
+	db, e := a.Store.Project(p)
+	testutil.Must(t, e)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Text: "甲\n乙", Request: models.AIRequest{ProjectID: p, ChapterID: ids[0], Observer: "作者", Task: "续写"}}
+	raw, e := json.Marshal(r)
+	testutil.Must(t, e)
+	_, e = db.Exec("INSERT INTO ai_runs(id,thread,chapter,data) VALUES(?,?,?,?)", r.ID, store.NewID(), ids[0], string(raw))
+	testutil.Must(t, e)
+	if e = a.RejectCandidate(p, r.ID, []int{0, 2}); e == nil {
+		t.Fatal("接受无效段落")
+	}
+	testutil.Must(t, a.RejectCandidate(p, r.ID, []int{0}))
+	testutil.Must(t, a.RejectCandidate(p, r.ID, []int{0}))
+	if _, e = a.ApplyChange(p, r.ID, 0, []int{0}, store.NewID()); e == nil {
+		t.Fatal("仍可采纳拒绝段")
+	}
+	rows, e := a.ListCandidates(p, ids[0])
+	testutil.Must(t, e)
+	if len(rows) != 1 || !slices.Equal(rows[0].Rejected, []int{0}) {
+		t.Fatal(rows)
+	}
+	testutil.Must(t, a.RejectCandidate(p, r.ID, []int{1}))
+	rows, e = a.ListCandidates(p, ids[0])
+	testutil.Must(t, e)
+	if len(rows) != 0 {
+		t.Fatal("整稿拒绝后仍为待选稿")
+	}
+	backup, _, e := shared.ExtendedArchive(a.Shared, p)
+	testutil.Must(t, e)
+	copy, e := shared.Restore(a.Shared, backup)
+	testutil.Must(t, e)
+	history, e := a.ListThreads(copy.ID)
+	testutil.Must(t, e)
+	if len(history) != 1 || history[0].Status != "archived" || !slices.Equal(history[0].Rejected, []int{0, 1}) {
+		t.Error("恢复时遗失拒绝记录")
+	}
+	r.ID = store.NewID()
+	r.Request.Task = "改写"
+	r.Request.Selection = &models.AISelection{Text: "一段"}
+	raw, e = json.Marshal(r)
+	testutil.Must(t, e)
+	_, e = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, ids[0], string(raw))
+	testutil.Must(t, e)
+	if e = a.RejectCandidate(p, r.ID, []int{0}); e == nil {
+		t.Fatal("不能逐段采纳时不应允许部分拒绝")
+	}
+	c, e := a.ReadChapter(p, ids[0])
+	testutil.Must(t, e)
+	if c.Version != 0 || c.Blocks[0].Text != "" {
+		t.Fatal("影响了手稿")
+	}
+}
+
+func TestReviewRetryIdentity(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 1)
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	c, err := a.SaveDraft(p, ids[0], 0, []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "乙"}}, store.NewID())
+	testutil.Must(t, err)
+	for _, task := range []string{"剧情推演", "改写"} {
+		r := ai.AIRun{ID: store.NewID(), Status: "completed", Text: "新甲\n新乙", Request: models.AIRequest{ProjectID: p, ChapterID: c.ID, Version: c.Version, Observer: "作者", Task: task, Selection: &models.AISelection{First: "a", Last: "b", To: 1, Text: "甲\n乙"}}}
+		raw, err := json.Marshal(r)
+		testutil.Must(t, err)
+		_, err = db.Exec("INSERT INTO ai_runs(id,data) VALUES(?,?)", r.ID, string(raw))
+		testutil.Must(t, err)
+		op := store.NewID()
+		first, err := a.ApplyChange(p, r.ID, c.Version, []int{0}, op)
+		testutil.Must(t, err)
+		retry, err := a.ApplyChange(p, r.ID, c.Version, []int{0}, op)
+		testutil.Must(t, err)
+		if first.Version != retry.Version || first.Outline != retry.Outline {
+			t.Fatal("重试重复写入")
+		}
+		if _, err = a.ApplyChange(p, r.ID, c.Version, []int{1}, op); err == nil {
+			t.Error(task, "同一操作号改选其他段仍报告成功")
+		}
+		if _, err = a.ApplyChange(p, r.ID, c.Version+1, []int{0}, op); err == nil {
+			t.Error(task, "同一操作号修改基础版本仍报告成功")
+		}
+	}
+}
+
+func TestUndoDraftEvidence(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 3)
+	db, e := a.Store.Project(p)
+	testutil.Must(t, e)
+	c, e := a.SaveDraft(p, ids[0], 0, []store.Block{{ID: "a", Text: "渡船"}}, store.NewID())
+	testutil.Must(t, e)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Text: "青鸾守城", Request: models.AIRequest{ProjectID: p, ChapterID: c.ID, Version: c.Version, Observer: "作者", Task: "改写", Selection: &models.AISelection{First: "a", Last: "a", To: 2, Text: "渡船"}}}
+	raw, e := json.Marshal(r)
+	testutil.Must(t, e)
+	_, e = db.Exec("INSERT INTO ai_runs(id,data) VALUES(?,?)", r.ID, string(raw))
+	testutil.Must(t, e)
+	c, e = a.ApplyChange(p, r.ID, c.Version, []int{0}, store.NewID())
+	testutil.Must(t, e)
+	_, e = a.SaveCharacter(p, store.StoryEntry{Name: "青鸾", From: c.ID, Block: c.Blocks[0].ID})
+	testutil.Must(t, e)
+	next := testutil.MemoryFinal(t, a, p, ids[1], "城门")
+	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: ids[1], Observer: "读者", Revision: next.RevisionID, Text: "灯下"}))
+	testutil.MemoryFinal(t, a, p, ids[2], "远山")
+	plan, e := a.PreviewUndoChange(p, r.ID)
+	testutil.Must(t, e)
+	if plan.Entries != 1 || plan.Summaries != 3 {
+		t.Errorf("预览应包含一条记录和三份摘要，实际 %d、%d", plan.Entries, plan.Summaries)
+	}
+	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: ids[1], Observer: "作者", Revision: next.RevisionID, Text: "青鸾守城", Locked: true}))
+	_, e = a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, store.NewID())
+	s, err := a.GetSummary(p, ids[1], "作者")
+	testutil.Must(t, err)
+	if e == nil || !strings.Contains(e.Error(), "REV_CONFLICT") || s.Stale {
+		t.Fatal("后章锁定摘要变化后应拒绝旧预览", e, s)
+	}
+	plan, e = a.PreviewUndoChange(p, r.ID)
+	testutil.Must(t, e)
+	restored, e := a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, store.NewID())
+	testutil.Must(t, e)
+	if restored.Blocks[0].Text != "渡船" {
+		t.Fatal("未恢复原稿")
+	}
+	for _, item := range [][2]string{{ids[1], "作者"}, {ids[1], "读者"}, {ids[2], "作者"}} {
+		summary, e := a.GetSummary(p, item[0], item[1])
+		testutil.Must(t, e)
+		if !summary.Stale {
+			t.Fatal("撤销后仍在使用旧摘要", summary)
+		}
+	}
+	s, e = a.GetSummary(p, ids[1], "作者")
+	testutil.Must(t, e)
+	if !s.Locked || s.Text != "青鸾守城" {
+		t.Fatal("锁定摘要被覆盖", s)
+	}
+
+}
+
+func TestUndoAfterEdit(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 1)
+	db, e := a.Store.Project(p)
+	testutil.Must(t, e)
+	c, e := a.SaveDraft(p, ids[0], 0, []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "乙"}, {ID: "c", Text: "丙"}}, store.NewID())
+	testutil.Must(t, e)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Text: "新甲\n新乙\n新丙", Request: models.AIRequest{ProjectID: p, ChapterID: c.ID, Version: c.Version, Observer: "作者", Task: "改写", Selection: &models.AISelection{First: "a", Last: "c", To: 1, Text: "甲\n乙\n丙"}}}
+	raw, e := json.Marshal(r)
+	testutil.Must(t, e)
+	_, e = db.Exec("INSERT INTO ai_runs(id,data) VALUES(?,?)", r.ID, string(raw))
+	testutil.Must(t, e)
+	c, e = a.ApplyChange(p, r.ID, c.Version, []int{0, 2}, store.NewID())
+	testutil.Must(t, e)
+	c.Blocks[1].Text = "手改"
+	c, e = a.SaveDraft(p, c.ID, c.Version, c.Blocks, store.NewID())
+	testutil.Must(t, e)
+	plan, e := a.PreviewUndoChange(p, r.ID)
+	testutil.Must(t, e)
+	if plan.Version != c.Version || plan.Conflict != "" || len(plan.Changes) != 2 || plan.Changes[1].Number != 3 || plan.Changes[0].Restore[0].Text != "甲" {
+		t.Fatal(plan)
+	}
+	if _, e = a.UndoChange(p, r.ID, store.NewID()); e == nil {
+		t.Fatal("已有手改时旧接口不可跳过确认")
+	}
+	c.Blocks[2].Text = "手改丙"
+	c, e = a.SaveDraft(p, c.ID, c.Version, c.Blocks, store.NewID())
+	testutil.Must(t, e)
+	conflict, e := a.PreviewUndoChange(p, r.ID)
+	testutil.Must(t, e)
+	if conflict.Conflict == "" {
+		t.Fatal("未标出手改冲突")
+	}
+	if _, e = a.UndoChangeAt(p, r.ID, c.Version, conflict.Snapshot, store.NewID()); e == nil {
+		t.Fatal("撤销覆盖冲突")
+	}
+	c, e = a.ReadChapter(p, c.ID)
+	testutil.Must(t, e)
+	if c.Blocks[0].Text != "新甲" || c.Blocks[2].Text != "手改丙" {
+		t.Fatal("冲突导致部分撤销")
+	}
+	c.Blocks[2].Text = "新丙"
+	c, e = a.SaveDraft(p, c.ID, c.Version, c.Blocks, store.NewID())
+	testutil.Must(t, e)
+	if _, e = a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, store.NewID()); e == nil {
+		t.Fatal("未拒绝过期预览")
+	}
+	c, e = a.FinalizeChapter(p, memory.StoryFinal{Chapter: c.ID, Version: c.Version, Operation: store.NewID(), Facts: []store.StoryEntry{{Name: "新甲", Block: "a"}}})
+	testutil.Must(t, e)
+	plan, e = a.PreviewUndoChange(p, r.ID)
+	testutil.Must(t, e)
+	if plan.Entries != 1 || plan.Summaries < 1 {
+		t.Fatal("缺少定稿影响", plan)
+	}
+	_, e = db.Exec("UPDATE ai_runs SET data=json_set(data,'$.request.observer','读者') WHERE id=?", r.ID)
+	testutil.Must(t, e)
+	hidden, e := a.PreviewUndoChange(p, r.ID)
+	testutil.Must(t, e)
+	if hidden.Entries != 0 || hidden.Summaries != 0 {
+		t.Fatal("受限视角泄露未披露的记录数量")
+	}
+	_, e = db.Exec("UPDATE ai_runs SET data=json_set(data,'$.request.observer','作者') WHERE id=?", r.ID)
+	testutil.Must(t, e)
+	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: c.ID, Revision: c.RevisionID, Observer: "作者", Text: "预览后锁定的摘要", Locked: true}))
+	if _, e = a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, store.NewID()); e == nil {
+		t.Fatal("正文不变但摘要已修改，撤销未重新确认")
+	}
+	plan, e = a.PreviewUndoChange(p, r.ID)
+	testutil.Must(t, e)
+	_, e = db.Exec("UPDATE story_entries SET body=json_set(body,'$.name','改后事实') WHERE revision=?", c.RevisionID)
+	testutil.Must(t, e)
+	if _, e = a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, store.NewID()); e == nil {
+		t.Fatal("关联事实发生变化仍允许撤销")
+	}
+	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: c.ID, Revision: c.RevisionID, Observer: "作者", Text: "重新确认", Locked: true}))
+	plan, e = a.PreviewUndoChange(p, r.ID)
+	testutil.Must(t, e)
+	op := store.NewID()
+	got, e := a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, op)
+	testutil.Must(t, e)
+	if !slices.Equal(got.Blocks, []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "手改"}, {ID: "c", Text: "丙"}}) {
+		t.Fatal(got)
+	}
+	retry, e := a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, op)
+	testutil.Must(t, e)
+	if retry.Version != got.Version || got.Version != c.Version+1 {
+		t.Fatal("撤销未保持幂等")
+	}
+	history, e := a.ListRevisions(p, c.ID)
+	testutil.Must(t, e)
+	if len(history) < 3 || history[0].Source != "撤销 AI 采纳" || history[1].Version != c.Version {
+		t.Fatal(history)
+	}
+	s, e := a.GetSummary(p, c.ID, "作者")
+	testutil.Must(t, e)
+	if !s.Stale {
+		t.Fatal("未使旧摘要过期")
+	}
+}
+
+func TestUndoStructure(t *testing.T) {
+	a, b, c, d := store.Block{ID: "a", Text: "甲"}, store.Block{ID: "b", Text: "乙"}, store.Block{ID: "c", Text: "丙"}, store.Block{ID: "d", Text: "手改"}
+	before := []store.Block{a, b}
+	added := []store.Block{a, b, c}
+	if plan := ai.InverseEdit(before, added, []store.Block{a, b, c, d}); plan.Conflict != "" || !slices.Equal(plan.Blocks, []store.Block{a, b, d}) {
+		t.Fatal(plan)
+	}
+	if plan := ai.InverseEdit(before, added, []store.Block{a, b, {ID: "d", Text: "丙"}}); plan.Conflict == "" {
+		t.Fatal("文字相同但段落标识不同")
+	}
+	if plan := ai.InverseEdit(added, before, []store.Block{d, a, b}); plan.Conflict != "" || !slices.Equal(plan.Blocks, []store.Block{d, a, b, c}) {
+		t.Fatal(plan)
+	}
+	if plan := ai.InverseEdit(added, before, []store.Block{a, b, d}); plan.Conflict == "" {
+		t.Fatal("原合段位置已有新内容")
+	}
+	if plan := ai.InverseEdit(before, added, []store.Block{c}); plan.Conflict == "" {
+		t.Fatal("撤销不能使正文没有任何段落")
+	}
+}

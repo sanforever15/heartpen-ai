@@ -101,6 +101,15 @@ func (s *AISelection) locate(blocks []Block) (int, int, int, int, error) {
 func (a *App) prompt(q AIRequest, p Provider) (string, error) {
 	return a.compose(q, p, &AIPreview{})
 }
+func lastParagraph(blocks []Block) string {
+	for i := len(blocks) - 1; i >= 0; i-- {
+		if text := strings.TrimSpace(blocks[i].Text); text != "" {
+			return text
+		}
+	}
+	return ""
+}
+
 func (a *App) compose(q AIRequest, p Provider, info *AIPreview) (string, error) {
 	db, err := a.project(q.ProjectID)
 	if err != nil {
@@ -138,13 +147,8 @@ func (a *App) compose(q AIRequest, p Provider, info *AIPreview) (string, error) 
 	} else if q.Task == "润色" || q.Task == "改写" {
 		return "", errors.New("请在写作台选择需要修改的内容")
 	}
-	if q.Task == "续写" && q.Selection == nil && len(c.Blocks) > 0 {
-		for i := len(c.Blocks) - 1; i >= 0; i-- {
-			if strings.TrimSpace(c.Blocks[i].Text) != "" {
-				data["章末"] = c.Blocks[i].Text
-				break
-			}
-		}
+	if q.Task == "续写" && q.Selection == nil {
+		data["章末"] = lastParagraph(c.Blocks)
 	}
 	memory := q.Task == "前情摘要" || q.Task == "一致性检查"
 	if q.Observer == "作者" && !memory && !q.SkipPlan {
@@ -172,15 +176,21 @@ func (a *App) compose(q AIRequest, p Provider, info *AIPreview) (string, error) 
 			}
 		}
 		if q.Task == "续写" && q.Selection == nil && data["章末"] == "" {
-			var end string
-			err = db.QueryRow(`SELECT substr(b.value->>'text',-500) FROM sections s JOIN story_finals f ON s.id=f.chapter AND f.stale=0
-				JOIN revisions r ON r.id=f.revision,json_each(r.blocks_json) b
-				WHERE s.sort_key=(SELECT sort_key-1 FROM sections WHERE id=?) AND trim(b.value->>'text')<>'' ORDER BY b.key DESC LIMIT 1`, c.ID).Scan(&end)
+			var raw string
+			err = db.QueryRow(`SELECT r.blocks_json FROM sections s JOIN story_finals f ON s.id=f.chapter AND f.stale=0
+				JOIN revisions r ON r.id=f.revision AND r.chapter_id=s.id
+				WHERE s.sort_key=(SELECT sort_key-1 FROM sections WHERE id=?)`, c.ID).Scan(&raw)
 			if err != nil && err != sql.ErrNoRows {
 				return "", err
 			}
-			if end != "" {
-				data["上一章结尾"] = end
+			if err == nil {
+				blocks, err := decodeBlocks(raw, nil)
+				if err != nil {
+					return "", err
+				}
+				if end := []rune(lastParagraph(blocks)); len(end) > 0 {
+					data["上一章结尾"] = string(end[max(0, len(end)-500):])
+				}
 			}
 		}
 	}

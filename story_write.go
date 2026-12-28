@@ -107,7 +107,8 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 	if order[e.From] == 0 || e.To != "" && order[e.To] < order[e.From] || e.Read != "" && order[e.Read] == 0 || e.Due != "" && order[e.Due] == 0 {
 		return errors.New("章节范围无效")
 	}
-	if e.ID == "" {
+	updating := e.ID != ""
+	if !updating {
 		e.ID = newID()
 	} else {
 		var kind string
@@ -246,11 +247,14 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
  ON CONFLICT(id,chapter) DO UPDATE SET body=excluded.body,revision=excluded.revision,stale=0`, e.ID, e.From, string(raw), e.Revision); err != nil {
 		return err
 	}
+	// 修改已有档案会影响后章引用。合并编辑要按还原后的原始编号校验。
+	if updating {
+		if err = checkStoryTiming(tx); err != nil {
+			return err
+		}
+	}
 	if e.Kind == "关系" || e.Kind == "路线" {
 		return validateStoryEdges(tx, order, e.From)
-	}
-	if e.Kind == "人物" {
-		return checkStoryTiming(tx)
 	}
 	return nil
 }
@@ -459,24 +463,31 @@ func checkStoryTiming(tx *sql.Tx) error {
 		return err
 	}
 	var pos int
-	var name string
-	err := tx.QueryRow(`SELECT s.sort_key,e.body->>'name' FROM story_entries e JOIN sections s ON s.id=e.chapter
+	var name, kind string
+	err := tx.QueryRow(`SELECT s.sort_key,e.body->>'name',e.body->>'kind' FROM story_entries e JOIN sections s ON s.id=e.chapter
 	LEFT JOIN sections last ON last.id=e.body->>'to'
 	WHERE last.sort_key<s.sort_key OR EXISTS (
-		SELECT 1 FROM json_each(e.body,'$.people') p WHERE p.value IS NOT NULL AND NOT EXISTS (
+		SELECT 1 FROM (
+			SELECT value AS id,1 AS person FROM json_each(e.body,'$.people') WHERE value IS NOT NULL
+			UNION ALL SELECT e.body->>'left',0 WHERE e.body->>'kind' IN ('关系','路线')
+			UNION ALL SELECT e.body->>'right',0 WHERE e.body->>'kind' IN ('关系','路线')
+		) ref WHERE NOT EXISTS (
 			SELECT 1 FROM story_entries h LEFT JOIN sections finish ON finish.id=h.body->>'to'
-			WHERE h.id=p.value AND h.body->>'kind'='人物' AND h.chapter=(
+			WHERE h.id=ref.id AND (ref.person=0 OR h.body->>'kind'='人物') AND h.chapter=(
 				SELECT v.chapter FROM story_entries v JOIN sections c ON c.id=v.chapter
-				WHERE v.id=p.value AND c.sort_key<=s.sort_key ORDER BY c.sort_key DESC LIMIT 1)
+				WHERE v.id=ref.id AND c.sort_key<=s.sort_key ORDER BY c.sort_key DESC LIMIT 1)
 			AND (coalesce(h.body->>'to','')='' OR finish.sort_key>=s.sort_key)))
-	ORDER BY s.sort_key LIMIT 1`).Scan(&pos, &name)
+	ORDER BY s.sort_key LIMIT 1`).Scan(&pos, &name, &kind)
 	if err == sql.ErrNoRows {
 		return nil
 	}
 	if err != nil {
 		return err
 	}
-	return fmt.Errorf("第 %d 章《%s》的结束章早于生效章，或参与人当时不在有效期内", pos, name)
+	if kind == "关系" || kind == "路线" {
+		return fmt.Errorf("第 %d 章%s《%s》时间异常，请核对起止章节和两端档案的有效期", pos, kind, name)
+	}
+	return fmt.Errorf("第 %d 章《%s》时间异常，请核对起止章节和原参与人的有效期", pos, name)
 }
 
 // 与 storySnapshot 一致，先找生效点当时的最新档案，再判断结束章，不能回退到已被替代的旧版本。

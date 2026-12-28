@@ -67,7 +67,11 @@ func TestDialogueScope(t *testing.T) {
 func TestPriorManuscript(t *testing.T) {
 	a, p, ids := storyFixture(t, 4)
 	first := memoryFinal(t, a, p, ids[0], strings.Repeat("夜", 600)+"朱砂印藏在匣底")
-	memoryFinal(t, a, p, ids[1], "昨日无事")
+	end := strings.Repeat("夜", 499) + "🌧"
+	previous, err := a.SaveDraft(p, ids[1], 0, []Block{{"p", "舍弃前缀" + end}, {"space", "　\t\u00a0"}, {"blank", ""}}, newID())
+	must(t, err)
+	previous, err = a.FinalizeChapter(p, StoryFinal{Chapter: ids[1], Version: previous.Version, Operation: newID()})
+	must(t, err)
 	memoryFinal(t, a, p, ids[3], "朱砂印未来秘密")
 	provider, err := a.SaveProvider(Provider{Channel: "local", URL: "http://127.0.0.1:18521/v1", Model: "heartpen-qwen", Enabled: true, Currency: "CNY"}, "")
 	must(t, err)
@@ -76,6 +80,20 @@ func TestPriorManuscript(t *testing.T) {
 	must(t, err)
 	_, err = db.Exec("DELETE FROM summaries")
 	must(t, err)
+	continuation := q
+	continuation.Task = "续写"
+	next, err := a.PreviewContext(continuation)
+	must(t, err)
+	if !strings.Contains(next.Prompt, end) || strings.Contains(next.Prompt, "舍弃前缀") {
+		t.Fatal("未取上一章最后非空段的末尾 500 字", next.Prompt)
+	}
+	_, err = a.SaveDraft(p, ids[1], previous.Version, []Block{{"p", "未定稿"}}, newID())
+	must(t, err)
+	next, err = a.PreviewContext(continuation)
+	must(t, err)
+	if strings.Contains(next.Prompt, "上一章结尾") {
+		t.Fatal("携带了失效定稿或越章取材")
+	}
 	v, err := a.PreviewContext(q)
 	must(t, err)
 	if strings.Contains(v.Prompt, "匣底") {

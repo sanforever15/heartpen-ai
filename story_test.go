@@ -299,7 +299,7 @@ func TestMergeLaterVersion(t *testing.T) {
 
 func TestMergeEditLinks(t *testing.T) {
 	a, p, c := storyFixture(t, 4)
-	src, err := a.SaveCharacter(p, StoryEntry{Name: "甲", From: c[0], Read: c[3]})
+	src, err := a.SaveCharacter(p, StoryEntry{Name: "甲", From: c[0], Read: c[3], To: c[2]})
 	must(t, err)
 	dst, err := a.SaveCharacter(p, StoryEntry{Name: "乙", From: c[0], Read: c[0]})
 	must(t, err)
@@ -320,10 +320,21 @@ func TestMergeEditLinks(t *testing.T) {
 	events, err := a.ListEvents(p, c[2], "作者")
 	must(t, err)
 	ev := events[0]
+	ev.From = c[3]
+	if _, err = a.SaveEvent(p, ev); err == nil {
+		t.Error("允许把合并事件移至原参与人退场之后")
+	}
+	_, err = a.archive(p)
+	must(t, err)
 	ev.From = c[2]
 	ev.Detail = "重逢"
 	_, err = a.SaveEvent(p, ev)
 	must(t, err)
+	backup, _, err := a.extendedArchive(p)
+	must(t, err)
+	restored, err := a.restore(backup)
+	must(t, err)
+	p = restored.ID
 	early, err := a.GetRelation(p, c[0], "作者", r.ID)
 	must(t, err)
 	if early.Left != src.ID {
@@ -678,6 +689,76 @@ func TestMoveRelationBounds(t *testing.T) {
 	a, p, c := affiliationFixture(t)
 	if _, err := a.MoveSection(p, c[1], -1); err == nil {
 		t.Error("允许关系结束章排在生效章之前")
+	}
+	for _, kind := range []string{"人物", "宗门", "技能", "地点"} {
+		t.Run(kind, func(t *testing.T) {
+			a, p, c := storyFixture(t, 4)
+			left, err := a.SaveCharacter(p, StoryEntry{Name: "林", From: c[0]})
+			must(t, err)
+			save := a.SaveWorldEntry
+			r := StoryEntry{From: c[2], Name: "归属"}
+			if kind == "人物" {
+				save = a.SaveCharacter
+				r.Name = "师徒"
+			}
+			if kind == "技能" {
+				r.Name = "习得"
+			}
+			if kind == "地点" {
+				left, err = a.SaveWorldEntry(p, StoryEntry{Name: "山门", Kind: "地点", From: c[0]})
+				must(t, err)
+				r.Name = "步行"
+			}
+			right, err := save(p, StoryEntry{Name: "乙", Kind: kind, From: c[0]})
+			must(t, err)
+			right.From, right.To = c[1], c[3]
+			right, err = save(p, right)
+			must(t, err)
+			r.Left, r.Right = left.ID, right.ID
+			if kind == "地点" {
+				_, err = a.SaveRoute(p, r)
+			} else {
+				_, err = a.SaveRelation(p, r)
+			}
+			must(t, err)
+			if _, err = a.MoveSection(p, c[2], 1); err == nil {
+				t.Error("关系越过端点结束章")
+			}
+			right.To = c[1]
+			if _, err = save(p, right); err == nil {
+				t.Error("缩短端点有效期使关系失效")
+			}
+			right.To = c[2]
+			_, err = save(p, right)
+			must(t, err)
+			g, err := a.QueryGraph(p, c[2], "作者", GraphFilter{})
+			must(t, err)
+			if len(g.Edges) != 1 {
+				t.Fatal("结束章应保留关系")
+			}
+			if kind == "人物" {
+				// 模拟旧版已经存下关系晚于一方退场的作品。
+				db, err := a.project(p)
+				must(t, err)
+				_, err = db.Exec("UPDATE story_entries SET body=json_set(body,'$.to',?) WHERE id=? AND chapter=?", c[1], right.ID, c[1])
+				must(t, err)
+				if _, err = a.archive(p); err == nil {
+					t.Fatal("普通备份放行过期关系")
+				}
+				b, _, err := a.extendedArchive(p)
+				must(t, err)
+				if _, err = verifyRestore(b); err == nil {
+					t.Fatal("扩展试恢复放行过期关系")
+				}
+				if _, err = a.restore(b); err == nil {
+					t.Fatal("正式恢复放行过期关系")
+				}
+				_, err = save(p, right)
+				must(t, err)
+				_, err = a.archive(p)
+				must(t, err)
+			}
+		})
 	}
 }
 
@@ -1051,7 +1132,18 @@ func TestStoryModelCandidate(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	run := AIRun{ID: newID(), Status: "completed", Text: "他重返故乡。", Request: AIRequest{ProjectID: p, ChapterID: c[0], Version: ch.Version, Observer: "作者", Task: "前情摘要"}}
+	provider, err := a.SaveProvider(Provider{Channel: "local", URL: "http://127.0.0.1:18521/v1", Model: "heartpen-qwen", Enabled: true, Currency: "CNY"}, "")
+	must(t, err)
+	must(t, a.SavePlan(p, "总纲", "未来剧情"))
+	candidate := func(task, text string) AIRun {
+		v, err := a.PreviewContext(AIRequest{ProjectID: p, ChapterID: c[0], Version: ch.Version, Observer: "作者", Task: task, Limit: 200, ProviderID: provider.ID})
+		must(t, err)
+		if strings.Contains(v.Prompt, "未来剧情") {
+			t.Fatal("记忆任务夹带规划")
+		}
+		return AIRun{ID: newID(), Status: "completed", Text: text, Request: v.Request, Scope: v.scope}
+	}
+	run := candidate("前情摘要", "他重返故乡。")
 	insert := func(r AIRun) {
 		buffer, err := json.Marshal(r)
 		if err != nil {
@@ -1061,19 +1153,11 @@ func TestStoryModelCandidate(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	prior, err := a.priorStoryContext(p, c[0], "作者")
-	must(t, err)
-	_, scope, err := a.longMemory(p, c[0], "作者", "")
-	must(t, err)
-	run.Scope = contextScope(prior, scope)
 	insert(run)
 	obsolete := run
 	obsolete.ID, obsolete.Scope = newID(), "旧上下文"
 	insert(obsolete)
-	review := run
-	review.ID = newID()
-	review.Request.Task = "一致性检查"
-	review.Text = "动机待核实。第1段「他回到了故乡」；第1段「捏造的话」；第9段「他回到了故乡」。"
+	review := candidate("一致性检查", "动机待核实。第1段「他回到了故乡」；第1段「捏造的话」；第9段「他回到了故乡」。")
 	insert(review)
 	notes, err := a.StoryCandidates(p, c[0], "作者", "一致性检查")
 	if err != nil || len(notes) != 1 || len(notes[0].Evidence) != 1 || notes[0].Evidence[0].Block != ch.Blocks[0].ID || notes[0].Evidence[0].Text != "他回到了故乡" {
@@ -1113,6 +1197,16 @@ func TestStoryModelCandidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	old := s
+	saved, err := a.GetSummary(p, c[0], "作者")
+	must(t, err)
+	if saved.Text != run.Text {
+		t.Fatal("采纳的摘要未保存")
+	}
+	_, err = a.SaveCharacter(p, StoryEntry{Name: "后来者", From: c[0]})
+	must(t, err)
+	if err = a.SaveSummary(p, old); err == nil {
+		t.Fatal("设定变化后仍能采纳原候选")
+	}
 	ch, err = a.SaveDraft(p, c[0], ch.Version, ch.Blocks, newID())
 	if err != nil {
 		t.Fatal(err)

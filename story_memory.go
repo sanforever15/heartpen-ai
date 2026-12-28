@@ -128,7 +128,8 @@ func storyCandidates(db storyReader, p, c, task, id string) ([]StoryCandidate, e
 	if err != nil {
 		return nil, err
 	}
-	current := contextScope(prior, facts)
+	current := contextScope(prior, facts, map[string]string{})
+	legacy := contextScope(prior, facts, nil)
 	rows, err := db.Query(`SELECT r.id,json_extract(r.data,'$.text'),coalesce(json_extract(r.data,'$.stamp'),''),coalesce(json_extract(r.data,'$.destination'),'')
  FROM ai_runs r JOIN drafts d ON d.chapter_id=r.chapter
  LEFT JOIN story_finals f ON f.chapter=r.chapter AND f.stale=0
@@ -136,8 +137,8 @@ func storyCandidates(db storyReader, p, c, task, id string) ([]StoryCandidate, e
  AND json_extract(r.data,'$.id')=r.id AND json_extract(r.data,'$.request.version')=d.version
  AND json_extract(r.data,'$.request.observer')='作者' AND json_extract(r.data,'$.status')='completed'
  AND json_extract(r.data,'$.request.task')=? AND (?='一致性检查' OR f.revision IS NOT NULL)
- AND coalesce(json_extract(r.data,'$.scope'),'')=?
- AND trim(json_extract(r.data,'$.text'))<>'' AND (?='' OR r.id=?) ORDER BY r.rowid DESC LIMIT 20`, c, p, task, task, current, id, id)
+ AND json_extract(r.data,'$.scope') IN (?,?)
+ AND trim(json_extract(r.data,'$.text'))<>'' AND (?='' OR r.id=?) ORDER BY r.rowid DESC LIMIT 20`, c, p, task, task, current, legacy, id, id)
 	if err != nil {
 		return nil, err
 	}

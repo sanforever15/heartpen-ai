@@ -55,7 +55,9 @@ func (a *App) FinalizeChapter(p string, req StoryFinal) (Chapter, error) {
 	if err != nil {
 		return ch, err
 	}
-	if _, err = tx.Exec(`UPDATE story_entries SET stale=1 WHERE chapter=? AND json_extract(body,'$.kind')='事实'`, req.Chapter); err != nil {
+	// 后章补充说明仍可能引用本章的旧定稿。
+	if _, err = tx.Exec(`UPDATE story_entries SET stale=1 WHERE body->>'kind'='事实' AND
+		(chapter=? OR revision IN (SELECT revision FROM story_finals WHERE chapter=?))`, req.Chapter, req.Chapter); err != nil {
 		return ch, err
 	}
 	for _, fact := range req.Facts {
@@ -232,6 +234,15 @@ func (a *App) SaveSummary(p string, s StorySummary) error {
 		return err
 	}
 	defer tx.Rollback()
+	if s.Observer != "作者" && s.Observer != "读者" {
+		entries, err := storySnapshot(tx, s.Chapter, "作者")
+		if err != nil {
+			return err
+		}
+		if person, err := storyFind(entries, s.Observer); err != nil || person.Kind != "人物" {
+			return errors.New("本章没有该人物，请重新选择摘要视角")
+		}
+	}
 	if s.RunID != "" {
 		if s.Observer != "作者" {
 			return errors.New("模型摘要仅供作者审阅，请另行编写受限视角版本")

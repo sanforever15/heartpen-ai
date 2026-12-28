@@ -272,14 +272,25 @@ func (a *App) OpenCatalogSite(site, q string) error {
 	return nil
 }
 
-func (a *App) SaveBookmark(book string, e CatalogEntry) (string, error) {
+func (a *App) editLibrary(book string) (*sql.Tx, error) {
 	db, err := a.libraryDB(book)
+	if err != nil {
+		return nil, err
+	}
+	return beginEdit(db)
+}
+
+func (a *App) SaveBookmark(book string, e CatalogEntry) (string, error) {
+	tx, err := a.editLibrary(book)
 	if err != nil {
 		return "", err
 	}
+	defer tx.Rollback()
 	if e.ID != "" {
-		res, err := db.Exec("UPDATE catalog_entries SET star=? WHERE id=?", e.Star, e.ID)
-		return e.ID, libraryChanged(res, err)
+		if err = libraryChanged(tx.Exec("UPDATE catalog_entries SET star=? WHERE id=?", e.Star, e.ID)); err != nil {
+			return "", err
+		}
+		return e.ID, tx.Commit()
 	}
 	e.Title = strings.TrimSpace(e.Title)
 	if e.Title == "" || len(e.Title)+len(e.Edition)+len(e.Author) > 2000 {
@@ -289,8 +300,10 @@ func (a *App) SaveBookmark(book string, e CatalogEntry) (string, error) {
 		e.Origin = "本地书单"
 	}
 	id := newID()
-	_, err = db.Exec("INSERT INTO catalog_entries VALUES(?,?,?,?,?,?)", id, e.Title, e.Author, e.Edition, e.Origin, e.Star)
-	return id, err
+	if _, err = tx.Exec("INSERT INTO catalog_entries VALUES(?,?,?,?,?,?)", id, e.Title, e.Author, e.Edition, e.Origin, e.Star); err != nil {
+		return "", err
+	}
+	return id, tx.Commit()
 }
 
 func (a *App) GetCatalogEntry(book, id string) (CatalogEntry, error) {
@@ -380,11 +393,7 @@ func (a *App) AttachSource(book, entry, name, text string, g SourceGrant) (strin
 	if len(titles) == 0 || len(titles) > 10000 {
 		return "", errors.New("请导入包含 1 到 10000 章的文本")
 	}
-	db, err := a.libraryDB(book)
-	if err != nil {
-		return "", err
-	}
-	tx, err := db.Begin()
+	tx, err := a.editLibrary(book)
 	if err != nil {
 		return "", err
 	}
@@ -419,13 +428,16 @@ func (a *App) UpdateGrant(book, source, revision string, g SourceGrant) error {
 	if !g.valid() {
 		return errors.New("请检查权利说明和许可期限")
 	}
-	db, err := a.libraryDB(book)
+	tx, err := a.editLibrary(book)
 	if err != nil {
 		return err
 	}
+	defer tx.Rollback()
 	rights, _ := json.Marshal(g)
-	err = libraryChanged(db.Exec("UPDATE grants SET revision=?,rights=? WHERE source_id=? AND revision=? AND revoked=''", newID(), string(rights), source, revision))
-	if err == nil {
+	if err = libraryChanged(tx.Exec("UPDATE grants SET revision=?,rights=? WHERE source_id=? AND revision=? AND revoked=''", newID(), string(rights), source, revision)); err != nil {
+		return err
+	}
+	if err = tx.Commit(); err == nil {
 		a.invalidateLibrary(book, source, revision)
 	}
 	return err
@@ -460,11 +472,7 @@ func (a *App) PreviewRevokeGrant(book, source, revision string) (impact RevokeIm
 func (a *App) RevokeGrant(book, source, revision, token string) error {
 	a.models.Lock()
 	defer a.models.Unlock()
-	db, err := a.libraryDB(book)
-	if err != nil {
-		return err
-	}
-	tx, err := db.Begin()
+	tx, err := a.editLibrary(book)
 	if err != nil {
 		return err
 	}

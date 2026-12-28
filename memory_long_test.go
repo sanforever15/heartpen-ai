@@ -19,6 +19,36 @@ func memoryFinal(t *testing.T, a *App, p, id, text string, facts ...StoryEntry) 
 	return ch
 }
 
+func TestSummaryObserverBackup(t *testing.T) {
+	a, p, c := storyFixture(t, 2)
+	person, err := a.SaveCharacter(p, StoryEntry{Name: "渡客", From: c[0]})
+	must(t, err)
+	later, err := a.SaveCharacter(p, StoryEntry{Name: "舟子", From: c[1]})
+	must(t, err)
+	place, err := a.SaveWorldEntry(p, StoryEntry{Kind: "地点", Name: "码头", From: c[0]})
+	must(t, err)
+	f := memoryFinal(t, a, p, c[0], "雾中有人登船")
+	s := StorySummary{Chapter: c[0], Revision: f.RevisionID, Text: "雾中登船", Observer: person.ID}
+	must(t, a.SaveSummary(p, s))
+	for _, id := range []string{newID(), place.ID, later.ID} {
+		s.Observer = id
+		if a.SaveSummary(p, s) == nil {
+			t.Error("接受了无效人物视角", s.Observer)
+		}
+	}
+	_, err = a.archive(p)
+	must(t, err)
+	b, _, err := a.extendedArchive(p)
+	must(t, err)
+	book, err := a.restore(b)
+	must(t, err)
+	got, err := a.GetSummary(book.ID, c[0], person.ID)
+	must(t, err)
+	if got.Text != s.Text {
+		t.Fatal("恢复后人物摘要丢失")
+	}
+}
+
 func TestDisclosureChange(t *testing.T) {
 	a, p, c := storyFixture(t, 4)
 	hero, e := a.SaveCharacter(p, StoryEntry{Name: "萧陌", From: c[0], Read: c[0]})

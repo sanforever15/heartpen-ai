@@ -137,8 +137,9 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 	}
 	record := *e
 	record.MergeStart = ""
+	record.LinkTargets = nil
 	if record.LinkVersion != "" {
-		if err := originalLinks(tx, &record, kinds); err != nil {
+		if err := originalLinks(tx, &record, kinds, e.LinkTargets); err != nil {
 			return err
 		}
 	}
@@ -183,6 +184,15 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 			}
 		}
 		var raw, section string
+		if updating && e.Kind == "事实" {
+			var obsolete bool
+			if err = tx.QueryRow(`SELECT EXISTS(SELECT 1 FROM revisions r WHERE r.id=? AND `+obsoleteFinal+`)`, e.Revision).Scan(&obsolete); err != nil {
+				return err
+			}
+			if obsolete {
+				return errors.New("原定稿已失效，请重新绑定事实证据")
+			}
+		}
 		if err = tx.QueryRow("SELECT r.blocks_json,r.chapter_id FROM revisions r JOIN drafts d ON r.chapter_id=d.chapter_id AND r.blocks_json=d.blocks_json WHERE r.id=?", e.Revision).Scan(&raw, &section); err != nil {
 			return errors.New("原文已变更，请重新绑定证据")
 		}
@@ -262,7 +272,7 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 }
 
 // 只还原因合并而显示为另一人的关联，保留作者手动更换的端点和增删的参与者。
-func originalLinks(tx *sql.Tx, record *StoryEntry, kinds map[string]string) error {
+func originalLinks(tx *sql.Tx, record *StoryEntry, kinds, targets map[string]string) error {
 	var raw string
 	var old StoryEntry
 	if err := tx.QueryRow("SELECT body FROM story_entries WHERE id=? AND chapter=?", record.ID, record.LinkVersion).Scan(&raw); err != nil {
@@ -279,12 +289,17 @@ func originalLinks(tx *sql.Tx, record *StoryEntry, kinds map[string]string) erro
 		return err
 	}
 	defer rows.Close()
+	matched := 0
 	for rows.Next() {
 		var src, dst string
 		var active bool
 		if err = rows.Scan(&src, &dst, &active); err != nil {
 			return err
 		}
+		if targets[src] != dst {
+			continue
+		}
+		matched++
 		if active && kinds[dst] == "人物" {
 			kinds[src] = "人物"
 		}
@@ -302,7 +317,13 @@ func originalLinks(tx *sql.Tx, record *StoryEntry, kinds map[string]string) erro
 			}
 		}
 	}
-	return rows.Err()
+	if err = rows.Err(); err != nil {
+		return err
+	}
+	if matched == 0 || matched != len(targets) {
+		return errors.New("人物合并已变更，请重新打开记录后再编辑")
+	}
+	return nil
 }
 
 func invalidateSummaries(tx *sql.Tx, chapter string) error {

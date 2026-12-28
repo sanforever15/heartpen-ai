@@ -80,8 +80,9 @@ type StoryEntry struct {
 	Block    string            `json:"block"`
 	Stale    bool              `json:"stale"`
 
-	LinkVersion string `json:"linkVersion,omitempty"` // 作者编辑合并关联时指向原始版本，不入库。
-	MergeStart  string `json:"mergeStart,omitempty"`
+	LinkVersion string            `json:"linkVersion,omitempty"` // 作者打开关联时的原始版本及人物映射，保存前清除。
+	LinkTargets map[string]string `json:"linkTargets,omitempty"`
+	MergeStart  string            `json:"mergeStart,omitempty"`
 }
 type GraphFilter struct {
 	Center string   `json:"center"`
@@ -124,6 +125,10 @@ type mergeProfile struct {
 	Versions map[string]mergeFields `json:"versions,omitempty"`
 }
 
+// 旧作品的后章事实可能没有标记过期，读取和重新绑定时均核对原定稿。
+const obsoleteFinal = `r.source='定稿' AND NOT EXISTS(
+	SELECT 1 FROM story_finals f WHERE f.chapter=r.chapter_id AND f.revision=r.id AND f.stale=0)`
+
 func storySnapshot(db storyReader, chapter, observer string) ([]StoryEntry, error) {
 	order, err := storyOrder(db)
 	if err != nil {
@@ -133,7 +138,9 @@ func storySnapshot(db storyReader, chapter, observer string) ([]StoryEntry, erro
 	if pos == 0 || observer == "" {
 		return nil, errors.New("请选择章节与观察者")
 	}
-	rows, err := db.Query(`SELECT e.body,e.stale FROM story_entries e JOIN sections s ON s.id=e.chapter
+	rows, err := db.Query(`SELECT e.body,e.stale OR EXISTS(
+	SELECT 1 FROM revisions r WHERE r.id=e.revision AND e.body->>'kind'='事实' AND `+obsoleteFinal+`)
+ FROM story_entries e JOIN sections s ON s.id=e.chapter
  WHERE s.sort_key<=(SELECT sort_key FROM sections WHERE id=?) ORDER BY s.sort_key,e.rowid`, chapter)
 	if err != nil {
 		return nil, err
@@ -219,20 +226,25 @@ func storySnapshot(db storyReader, chapter, observer string) ([]StoryEntry, erro
 	if err = merged.Err(); err != nil {
 		return nil, err
 	}
-	resolve := func(id string) string {
-		if dst := redirects[id]; dst != "" {
-			return dst
-		}
-		return id
-	}
 	out := []StoryEntry{}
 	for _, id := range ids {
 		if !visible[id] {
 			continue
 		}
 		e := latest[id]
-		if observer == "作者" && (redirects[e.Left] != "" || redirects[e.Right] != "" || slices.ContainsFunc(e.People, func(id string) bool { return redirects[id] != "" })) {
-			e.LinkVersion = e.From
+		resolve := func(id string) string {
+			dst := redirects[id]
+			if dst == "" {
+				return id
+			}
+			if observer == "作者" {
+				if e.LinkTargets == nil {
+					e.LinkVersion = e.From
+					e.LinkTargets = map[string]string{}
+				}
+				e.LinkTargets[id] = dst
+			}
+			return dst
 		}
 		e.Left, e.Right = resolve(e.Left), resolve(e.Right)
 		if e.Left != "" && (!visible[e.Left] || !visible[e.Right]) {

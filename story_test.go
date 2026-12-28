@@ -348,6 +348,14 @@ func TestMergeEditLinks(t *testing.T) {
 	u, err := a.PreviewUndoMerge(p, dst.ID)
 	must(t, err)
 	must(t, a.UndoMerge(p, dst.ID, u.Token))
+	r.Detail = "旧窗口的关系说明"
+	if _, err = a.SaveRelation(p, r); err == nil {
+		t.Error("撤销合并后仍可提交旧关系")
+	}
+	ev.Detail = "旧窗口的事件说明"
+	if _, err = a.SaveEvent(p, ev); err == nil {
+		t.Error("撤销合并后仍可提交旧事件")
+	}
 	after, err := a.GetRelation(p, c[2], "作者", r.ID)
 	must(t, err)
 	if after.Left != src.ID || after.Detail != "受命守山" {
@@ -910,7 +918,7 @@ func TestStoryFactRequiresEvidence(t *testing.T) {
 }
 
 func TestStoryRefinalizeRejectsPreviousFact(t *testing.T) {
-	a, p, c := storyFixture(t, 1)
+	a, p, c := storyFixture(t, 3)
 	ch, err := a.readChapter(p, c[0])
 	if err != nil {
 		t.Fatal(err)
@@ -925,6 +933,15 @@ func TestStoryRefinalizeRejectsPreviousFact(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	facts, err := a.FindFacts(p, c[0], "作者", "错误判断")
+	must(t, err)
+	if len(facts) != 1 {
+		t.Fatal(facts)
+	}
+	later := facts[0]
+	later.From, later.Detail = c[1], "后章补充说明"
+	_, err = a.SaveFact(p, later)
+	must(t, err)
 	req.Operation, req.Version, req.Facts = newID(), ch.Version, nil
 	if _, err = a.FinalizeChapter(p, req); err != nil {
 		t.Fatal(err)
@@ -932,6 +949,24 @@ func TestStoryRefinalizeRejectsPreviousFact(t *testing.T) {
 	got, err := a.storyContext(p, c[0], "作者")
 	if err != nil || strings.Contains(got, "错误判断") {
 		t.Fatal(got, err)
+	}
+	facts, err = a.FindFacts(p, c[2], "作者", "错误判断")
+	must(t, err)
+	if len(facts) != 0 {
+		t.Error("旧事实的后章版本仍能检索")
+	}
+	// 模拟旧版留下的后章记录，未标记过期但引用的定稿已被替换。
+	db, err := a.project(p)
+	must(t, err)
+	_, err = db.Exec("UPDATE story_entries SET stale=0 WHERE id=? AND chapter=?", later.ID, c[1])
+	must(t, err)
+	prompt, err := a.prompt(AIRequest{ProjectID: p, ChapterID: c[2], Observer: "作者", Task: "构思", Text: "判断", Limit: 128}, Provider{})
+	must(t, err)
+	if strings.Contains(prompt, "错误判断") {
+		t.Error("旧事实进入构思请求", prompt)
+	}
+	if _, err = a.SaveFact(p, later); err == nil {
+		t.Error("旧窗口重新启用了已撤销事实")
 	}
 }
 

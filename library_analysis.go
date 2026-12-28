@@ -371,11 +371,7 @@ func (a *App) SaveChapterNote(book, id string, chapter int, title string) (strin
 	} else if chapter != -1 {
 		return "", errors.New("本次分析为单章")
 	}
-	db, err := a.project(book)
-	if err != nil {
-		return "", err
-	}
-	tx, err := db.Begin()
+	tx, err := a.editLibrary(book)
 	if err != nil {
 		return "", err
 	}

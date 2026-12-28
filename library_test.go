@@ -116,6 +116,33 @@ func TestLibraryRights(t *testing.T) {
 	if r.Status != "completed" || !strings.Contains(r.Evidence, "船靠了岸") {
 		t.Fatal(r)
 	}
+	for _, status := range []string{"归档", "回收站"} {
+		must(t, a.SetProjectStatus(b, status))
+		if _, err = a.SaveBookmark(b, CatalogEntry{Title: "新书"}); err == nil {
+			t.Error(status, "允许新增书目")
+		}
+		if _, err = a.SaveBookmark(b, CatalogEntry{ID: id, Star: false}); err == nil {
+			t.Error(status, "允许修改收藏")
+		}
+		if _, err = a.AttachSource(b, id, "新资料", body, g); err == nil {
+			t.Error(status, "允许导入")
+		}
+		if _, err = a.SaveNote(b, run, "新素材"); err == nil {
+			t.Error(status, "允许保存素材卡")
+		}
+		if err = a.UpdateGrant(b, s, src.Revision, g); err == nil {
+			t.Error(status, "允许更新授权")
+		}
+		current, err := a.GetCatalogEntry(b, id)
+		must(t, err)
+		if err = revokeForTest(a, b, s, current.Sources[0].Revision); err == nil {
+			t.Error(status, "允许删除授权资料")
+		}
+		if !current.Star || len(current.Sources) != 1 || current.Sources[0].Revision != src.Revision {
+			t.Error(status, "书目或授权被改动")
+		}
+	}
+	must(t, a.SetProjectStatus(b, "在写"))
 	note, err := a.SaveNote(b, run, "行船节奏")
 	if err != nil {
 		t.Fatal(err)

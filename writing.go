@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 	"unicode/utf8"
@@ -352,6 +353,16 @@ func saveTx(tx *sql.Tx, cid string, base int, blocks []Block, op, source string)
 	}
 	if c.Version != base {
 		return c, errors.New("REV_CONFLICT 章节已更新，请先另存本地内容并重新加载")
+	}
+	// 草稿也能绑定原文证据。正文变更触发证据失效前，先记录受影响的摘要。
+	if !slices.Equal(c.Blocks, blocks) {
+		_, e = tx.Exec(`UPDATE summaries SET stale=1 WHERE stale=0 AND chapter IN (
+			SELECT id FROM sections WHERE sort_key >= (
+				SELECT min(s.sort_key) FROM story_entries e JOIN sections s ON s.id=e.chapter
+				JOIN revisions r ON r.id=e.revision WHERE r.chapter_id=? AND e.stale=0))`, cid)
+		if e != nil {
+			return c, e
+		}
 	}
 	c.Version++
 	c.Blocks = blocks

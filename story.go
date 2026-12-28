@@ -81,6 +81,7 @@ type StoryEntry struct {
 	Stale    bool              `json:"stale"`
 
 	LinkVersion string `json:"linkVersion,omitempty"` // 作者编辑合并关联时指向原始版本，不入库。
+	MergeStart  string `json:"mergeStart,omitempty"`
 }
 type GraphFilter struct {
 	Center string   `json:"center"`
@@ -209,6 +210,9 @@ func storySnapshot(db storyReader, chapter, observer string) ([]StoryEntry, erro
 		}
 		if ok {
 			target.Alias, target.Detail = fields.Alias, fields.Detail
+			if observer == "作者" {
+				target.MergeStart = from
+			}
 			latest[dst] = target
 		}
 	}

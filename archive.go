@@ -162,6 +162,9 @@ func (a *App) restore(data []byte) (Project, error) {
 		if e := checkBodies(tx, true); e != nil {
 			return e
 		}
+		if e := checkArchiveRecords(tx); e != nil {
+			return e
+		}
 		_, e := chapterRow(tx, ar.Book.LastID)
 		return e
 	})
@@ -316,7 +319,7 @@ func restoreExtended(tx *sql.Tx, scan *bufio.Scanner) error {
 			}
 			raw, _ := r.Fields[1].(string)
 			var g SourceGrant
-			if json.Unmarshal([]byte(raw), &g) != nil {
+			if json.Unmarshal([]byte(raw), &g) != nil || strings.TrimSpace(g.Holder) == "" || strings.TrimSpace(g.Basis) == "" {
 				return errors.New("资料声明错误")
 			}
 			// 旧包不能替新作品授予本地、训练、导出或外发权限。
@@ -333,6 +336,9 @@ func restoreExtended(tx *sql.Tx, scan *bufio.Scanner) error {
 					return errors.New("会话内容无效")
 				}
 				f[i] = s
+			}
+			if f[0] == "" || aiTasks[f[2]] == "" || f[4] == "" {
+				return errors.New("会话缺少编号、任务或观察者")
 			}
 			if threads[f[0]] == "" {
 				threads[f[0]] = newID()

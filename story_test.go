@@ -179,6 +179,60 @@ func TestMergeHiddenAlias(t *testing.T) {
 	}
 }
 
+func TestDraftEvidenceSummary(t *testing.T) {
+	a, p, c := storyFixture(t, 3)
+	first, e := a.SaveDraft(p, c[0], 0, []Block{{"p", "守城人是青鸾。"}}, newID())
+	must(t, e)
+	hero, e := a.SaveCharacter(p, StoryEntry{Name: "青鸾", From: c[0], Read: c[0], Block: "p"})
+	must(t, e)
+	next := memoryFinal(t, a, p, c[1], "来客过桥。")
+	must(t, a.SaveSummary(p, StorySummary{Chapter: c[1], Revision: next.RevisionID, Observer: "读者", Text: "青鸾守城"}))
+	must(t, a.SaveSummary(p, StorySummary{Chapter: c[1], Revision: next.RevisionID, Observer: "作者", Text: "青鸾守城", Locked: true}))
+	_, e = a.SaveDraft(p, c[0], first.Version, []Block{{"p", "城内无人。"}}, newID())
+	must(t, e)
+	_, e = a.GetCharacter(p, c[2], "读者", hero.ID)
+	if e == nil {
+		t.Fatal("人物证据未过期")
+	}
+	locked, e := a.GetSummary(p, c[1], "作者")
+	must(t, e)
+	if !locked.Stale || !locked.Locked || locked.Text != "青鸾守城" {
+		t.Error("锁定摘要应保留并待核对", locked)
+	}
+	s, e := a.GetSummary(p, c[1], "读者")
+	must(t, e)
+	got, e := a.prompt(AIRequest{ProjectID: p, ChapterID: c[2], Observer: "读者", Task: "构思", Text: "继续", Limit: 1024}, Provider{})
+	must(t, e)
+	if !s.Stale || s.Text != "" || strings.Contains(got, "青鸾") {
+		t.Errorf("后章摘要过期=%v，读者请求 %s", s.Stale, got)
+	}
+}
+func TestMergeBackdate(t *testing.T) {
+	a, p, c := storyFixture(t, 4)
+	src, e := a.SaveCharacter(p, StoryEntry{Name: "夜行者", From: c[0], Read: c[3]})
+	must(t, e)
+	dst, e := a.SaveCharacter(p, StoryEntry{Name: "渡客", From: c[0], Read: c[0], Detail: "白衣"})
+	must(t, e)
+	m, e := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+	must(t, e)
+	must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "夜行者", "密令", m.Token))
+	edited, e := a.GetCharacter(p, c[2], "作者", dst.ID)
+	must(t, e)
+	edited.From = c[0]
+	edited.Name = "渡客乙"
+	if _, e = a.SaveCharacter(p, edited); e == nil {
+		t.Error("允许将合并档案写回合并前")
+	}
+	u, e := a.PreviewUndoMerge(p, dst.ID)
+	must(t, e)
+	must(t, a.UndoMerge(p, dst.ID, u.Token))
+	got, e := a.prompt(AIRequest{ProjectID: p, ChapterID: c[0], Observer: "读者", Task: "构思", Text: "继续", Limit: 1024}, Provider{})
+	must(t, e)
+	if strings.Contains(got, "夜行者") || strings.Contains(got, "密令") {
+		t.Errorf("撤销后读者请求含合并信息 %s", got)
+	}
+}
+
 func TestMergeLaterVersion(t *testing.T) {
 	a, p, c := storyFixture(t, 4)
 	person, e := a.SaveCharacter(p, StoryEntry{Name: "船夫", From: c[0]})

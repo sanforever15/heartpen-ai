@@ -379,7 +379,8 @@ function EntryForm({entry,nodes,current,close,busy,evidence,act,focus}:any) {
       {author&&e.kind==='人物'&&<p className="sm muted">在档案另起一行写“变化原因：”及缘由，成长对比会单独显示。可绑定触发事件所在段落。</p>}
       {select('status','状态',options(['已确认','草案','废止',...(e.kind==='人物'?['归档']:[])]))}
       <div className="grid g2">
-        {select('from','自此章起生效',chapters)}
+        {select('from','自此章起生效',e.mergeStart?chapters.slice(sections.findIndex(s=>s.id===e.mergeStart)):chapters)}
+        {e.mergeStart&&<p className="muted sm">编辑合并前的独立档案，请先切换到对应章节。</p>}
         {author&&select('to','结束章（含）',<><option value="">持续生效</option>{chapters}</>)}
       </div>
       {author&&<>

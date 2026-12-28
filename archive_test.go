@@ -158,6 +158,87 @@ func TestArchiveExtended(t *testing.T) {
 	}
 }
 
+func TestBackupStoryDamage(t *testing.T) {
+	for _, change := range []string{
+		"UPDATE story_entries SET body='{'",
+		"UPDATE story_entries SET body='{}'",
+		"UPDATE story_entries SET stale=9",
+		"UPDATE story_entries SET body=json_set(body,'$.kind','地图','$.detail','无效图片') WHERE body->>'kind'='宗门'",
+		"UPDATE story_entries SET body=json_set(body,'$.people',json_array('不存在'))",
+		"UPDATE story_entries SET body=json_set(body,'$.left','不存在') WHERE json_extract(body,'$.kind')='关系'",
+		"UPDATE story_entries SET body=json_set(body,'$.block','不存在') WHERE revision IS NOT NULL",
+		"UPDATE story_merges SET body='{'",
+		"UPDATE story_merges SET dst='不存在'",
+		"UPDATE story_finals SET revision=(SELECT revision FROM story_finals ORDER BY rowid LIMIT 1)",
+		"INSERT INTO summaries SELECT chapter,'不存在',revision,body,locked,stale,updated FROM summaries LIMIT 1",
+		"UPDATE story_jobs SET state='未知状态'",
+		"UPDATE summaries SET locked=2",
+	} {
+		t.Run(change, func(t *testing.T) {
+			a, p, c := storyFixture(t, 2)
+			ch := memoryFinal(t, a, p, c[0], "白衣过江")
+			memoryFinal(t, a, p, c[1], "小舟")
+			src, e := a.SaveCharacter(p, StoryEntry{Name: "甲", From: c[0], Block: ch.Blocks[0].ID})
+			must(t, e)
+			dst, e := a.SaveCharacter(p, StoryEntry{Name: "乙", From: c[0]})
+			must(t, e)
+			sect, e := a.SaveWorldEntry(p, StoryEntry{Kind: "宗门", Name: "星海", From: c[0]})
+			must(t, e)
+			_, e = a.SaveRelation(p, StoryEntry{Name: "归属", From: c[0], Left: src.ID, Right: sect.ID})
+			must(t, e)
+			m, e := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+			must(t, e)
+			must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "甲", "", m.Token))
+			_, e = a.archive(p)
+			must(t, e)
+			db, e := a.project(p)
+			must(t, e)
+			result, e := db.Exec(change)
+			must(t, e)
+			if n, _ := result.RowsAffected(); n == 0 {
+				t.Fatal("未写入损坏样本")
+			}
+			if data, e := a.archive(p); e == nil || len(data) != 0 {
+				t.Error("普通备份放过损坏记录")
+			}
+			path := filepath.Join(t.TempDir(), "损坏.heartpen")
+			if _, e = a.writeExtendedBackup(p, path, libraryToday()); e == nil {
+				t.Error("扩展备份放过损坏记录")
+			}
+			if _, e = os.Stat(path); !os.IsNotExist(e) {
+				t.Error("损坏备份已写盘")
+			}
+		})
+	}
+}
+
+func TestExtendedRecordDamage(t *testing.T) {
+	for _, change := range []string{"UPDATE sources SET body='[]'", "UPDATE catalog_entries SET title=''", "UPDATE grants SET rights=json_set(rights,'$.holder','')", "UPDATE ai_runs SET chapter='不存在'"} {
+		t.Run(change, func(t *testing.T) {
+			a, p, c := storyFixture(t, 1)
+			entry, e := a.SaveBookmark(p, CatalogEntry{Title: "札记"})
+			must(t, e)
+			_, e = a.AttachSource(p, entry, "原稿", "雨落", SourceGrant{Holder: "作者", Basis: "自有", Local: true, Export: true})
+			must(t, e)
+			db, e := a.project(p)
+			must(t, e)
+			run := AIRun{ID: newID(), Request: AIRequest{ProjectID: p, ChapterID: c[0], Thread: newID(), Observer: "作者", Task: "构思"}, Status: "completed", Text: "山雨"}
+			raw, e := json.Marshal(run)
+			must(t, e)
+			_, e = db.Exec("INSERT INTO ai_runs(id,thread,chapter,data) VALUES(?,?,?,?)", run.ID, run.Request.Thread, c[0], string(raw))
+			must(t, e)
+			_, err := db.Exec(change)
+			must(t, err)
+			data, _, err := a.extendedArchive(p)
+			must(t, err)
+			_, err = verifyRestore(data)
+			if err == nil {
+				t.Error("损坏的扩展记录通过试恢复")
+			}
+		})
+	}
+}
+
 func TestBackupInvalidRevision(t *testing.T) {
 	a, p, c := storyFixture(t, 1)
 	db, err := a.project(p)
@@ -182,6 +263,79 @@ func TestBackupInvalidRevision(t *testing.T) {
 		must(t, err)
 		if len(books) != 1 || books[0].ID != p || books[0].Status != "在写" {
 			t.Fatal("试恢复影响原书架")
+		}
+	}
+}
+
+func TestStoryRoundTrip(t *testing.T) {
+	a, p, c := storyFixture(t, 5)
+	_, err := a.SaveMap(p, StoryEntry{Name: "河口", From: c[0], Detail: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
+	must(t, err)
+	provider, e := a.SaveProvider(Provider{Channel: "local", Model: "heartpen-qwen", URL: "http://127.0.0.1:18521/v1", Enabled: true, Currency: "CNY"}, "")
+	must(t, e)
+	entry, e := a.SaveBookmark(p, CatalogEntry{Title: "渡口札记"})
+	must(t, e)
+	_, e = a.AttachSource(p, entry, "原稿", "渡口旧闻", SourceGrant{Holder: "作者", Basis: "自有", Local: true, Export: true})
+	must(t, e)
+	draft, e := a.SaveDraft(p, c[0], 0, []Block{{"river", "城南有桥"}}, newID())
+	must(t, e)
+	_, e = a.SaveWorldEntry(p, StoryEntry{Kind: "地点", Name: "南桥", From: c[0], Read: c[0], Block: "river"})
+	must(t, e)
+	src, e := a.SaveCharacter(p, StoryEntry{Name: "夜行者", From: c[0], Read: c[4]})
+	must(t, e)
+	dst, e := a.SaveCharacter(p, StoryEntry{Name: "渡客", From: c[0], Read: c[0]})
+	must(t, e)
+	sect, e := a.SaveWorldEntry(p, StoryEntry{Kind: "宗门", Name: "星海", From: c[0]})
+	must(t, e)
+	link, e := a.SaveRelation(p, StoryEntry{Name: "归属", Left: src.ID, Right: sect.ID, From: c[0]})
+	must(t, e)
+	m, e := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+	must(t, e)
+	must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "夜行者", "密令", m.Token))
+	f := memoryFinal(t, a, p, c[1], "有人过河")
+	must(t, a.SaveSummary(p, StorySummary{Chapter: c[1], Revision: f.RevisionID, Observer: "读者", Text: "桥上有灯"}))
+	q := AIRequest{ProjectID: p, ChapterID: c[2], Task: "构思", Text: "下一幕", Observer: "读者", ProviderID: provider.ID, Limit: 256}
+	draft, e = a.CreateRevision(p, c[0], draft.Version, draft.Blocks, newID())
+	must(t, e)
+	preview, e := a.PreviewContext(q)
+	must(t, e)
+	if !strings.Contains(preview.Prompt, "桥上有灯") {
+		t.Fatal("正文未变时不应停用摘要")
+	}
+	_, e = a.SaveDraft(p, c[0], draft.Version, []Block{{"river", "城南无桥"}}, newID())
+	must(t, e)
+	if _, e = a.StartRun(preview.ID, preview.Token, newID()); e == nil || !strings.Contains(e.Error(), "PREVIEW_EXPIRED") {
+		t.Fatal("旧预览仍可发送", e)
+	}
+	_, e = a.MoveSection(p, c[3], -1)
+	must(t, e)
+	plain, e := a.archive(p)
+	must(t, e)
+	extended, _, e := a.extendedArchive(p)
+	must(t, e)
+	for i, data := range [][]byte{plain, extended} {
+		book, e := a.restore(data)
+		must(t, e)
+		if i == 1 {
+			item, e := a.GetCatalogEntry(book.ID, entry)
+			must(t, e)
+			if len(item.Sources) != 1 || item.Sources[0].Available {
+				t.Fatal("恢复后须重新授权")
+			}
+		}
+		u, e := a.PreviewUndoMerge(book.ID, dst.ID)
+		must(t, e)
+		must(t, a.UndoMerge(book.ID, dst.ID, u.Token))
+		r, e := a.GetRelation(book.ID, c[2], "作者", link.ID)
+		must(t, e)
+		if r.Left != src.ID {
+			t.Fatal("未恢复原归属")
+		}
+		q.ProjectID = book.ID
+		v, e := a.PreviewContext(q)
+		must(t, e)
+		if strings.Contains(v.Prompt, "桥上有灯") || strings.Contains(v.Prompt, "夜行者") || strings.Contains(v.Prompt, "密令") || !strings.Contains(v.Prompt, "渡客") {
+			t.Fatal(v.Prompt)
 		}
 	}
 }

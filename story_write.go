@@ -2,9 +2,13 @@ package main
 
 import (
 	"database/sql"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"image"
+	_ "image/jpeg"
+	_ "image/png"
 	"slices"
 	"strings"
 )
@@ -43,8 +47,16 @@ func (a *App) SaveRoute(p string, e StoryEntry) (StoryEntry, error) {
 func (a *App) SaveRelation(p string, e StoryEntry) (StoryEntry, error) {
 	return a.saveStory(p, e, "关系")
 }
+func validMap(data string) bool {
+	header, body, ok := strings.Cut(data, ",")
+	if !ok || len(data) > 8<<20 || (header != "data:image/png;base64" && header != "data:image/jpeg;base64") {
+		return false
+	}
+	_, format, err := image.DecodeConfig(base64.NewDecoder(base64.StdEncoding, strings.NewReader(body)))
+	return err == nil && header == "data:image/"+format+";base64"
+}
 func (a *App) SaveMap(p string, e StoryEntry) (StoryEntry, error) {
-	if !strings.HasPrefix(e.Detail, "data:image/png;base64,") && !strings.HasPrefix(e.Detail, "data:image/jpeg;base64,") {
+	if !validMap(e.Detail) {
 		return e, errors.New("请选择授权 PNG 或 JPEG 底图")
 	}
 	return a.saveStory(p, e, "地图")
@@ -112,6 +124,7 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 		kinds[v.ID] = v.Kind
 	}
 	record := *e
+	record.MergeStart = ""
 	if record.LinkVersion != "" {
 		if err := originalLinks(tx, &record, kinds); err != nil {
 			return err
@@ -174,6 +187,9 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 		err = tx.QueryRow("SELECT chapter,body FROM story_merges WHERE dst=?", e.ID).Scan(&from, &body)
 		if err != nil && err != sql.ErrNoRows {
 			return err
+		}
+		if e.MergeStart != "" && (err != nil || from != e.MergeStart || order[e.From] < order[from]) {
+			return errors.New("合并档案不能写回合并前，请切换到早期章节重新打开独立档案")
 		}
 		if err == nil && order[e.From] >= order[from] {
 			var profile mergeProfile

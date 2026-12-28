@@ -43,20 +43,17 @@ func (a *World) CheckPower(p, c, who, id, scene string) (PowerResult, error) {
 			return PowerResult{"例外", t}, nil
 		}
 	}
-	rain, sun := memory.Rainy.MatchString(scene), memory.Sunny.MatchString(scene)
-	if strings.Contains(scene, "没下雨") || strings.Contains(scene, "不下雨") {
-		rain = false
-	}
+	rain, sun := memory.Weather(scene)
 	missing := []string{}
 	for _, word := range terms(r.Detail) {
 		t := strings.TrimSpace(word)
 		if t == "" {
 			continue
 		}
-		if slices.Contains([]string{"雨中", "雨天", "下雨", "仅在雨中生效", "晴天", "无雨", "仅在晴天生效"}, t) {
+		if slices.Contains([]string{"雨中", "雨天", "下雨", "仅在雨中生效", "晴天", "无雨", "没下雨", "没有下雨", "未下雨", "不下雨", "仅在晴天生效"}, t) {
 			if rain == sun {
 				missing = append(missing, t)
-			} else if memory.Rainy.MatchString(t) != rain {
+			} else if needsRain, _ := memory.Weather(t); needsRain != rain {
 				return PowerResult{"条件不符", t}, nil
 			}
 			continue

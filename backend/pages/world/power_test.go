@@ -24,6 +24,8 @@ func TestWorldPowerConditions(t *testing.T) {
 	for _, tc := range []struct{ scene, want string }{
 		{"大雨倾盆，夜间", "适用"}, {"夜间", "待补充"}, {"夜间晴朗", "条件不符"}, {"雨中夜间有结界", "例外"},
 		{"雨中转晴，夜间", "待补充"},
+		{"夜间没有下雨", "条件不符"}, {"夜间未下雨", "条件不符"}, {"夜间没下雨", "条件不符"},
+		{"夜间先没有下雨，后来下雨了", "待补充"},
 	} {
 		res, err := a.CheckPower(p, c[0], "作者", r.ID, tc.scene)
 		if err != nil || res.State != tc.want {

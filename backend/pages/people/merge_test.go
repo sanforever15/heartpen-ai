@@ -11,6 +11,41 @@ import (
 	"heartpen-ai/pages/shared"
 )
 
+func TestMergeFutureLinks(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 5)
+	person := func(name, end string) string {
+		x, err := a.SaveCharacter(p, store.StoryEntry{Name: name, From: c[0], To: end})
+		testutil.Must(t, err)
+		return x.ID
+	}
+	src, dst, peer := person("渡客", ""), person("萧陌", c[3]), person("船夫", "")
+	_, err := a.SaveRelation(p, store.StoryEntry{Name: "旧友", From: c[0], Left: person("旧客", c[0]), Right: src})
+	testutil.Must(t, err)
+	_, err = a.SaveEvent(p, store.StoryEntry{Name: "启程", From: c[0], To: c[0], People: []string{src}})
+	testutil.Must(t, err)
+	_, err = a.SaveEvent(p, store.StoryEntry{Name: "归来", From: c[4], People: []string{src}})
+	testutil.Must(t, err)
+	r, err := a.SaveRelation(p, store.StoryEntry{Name: "师徒", From: c[2], Left: src, Right: peer})
+	testutil.Must(t, err)
+	r.From = c[3]
+	r.Detail = "传授心法"
+	_, err = a.SaveRelation(p, r)
+	testutil.Must(t, err)
+	_, err = a.SaveEvent(p, store.StoryEntry{Name: "过桥", From: c[3], People: []string{src}})
+	testutil.Must(t, err)
+	m, err := a.PreviewMerge(p, c[1], src, dst)
+	testutil.Must(t, err)
+	if m.Links != 2 {
+		t.Fatalf("应计入关系和事件各一条，实际为 %d", m.Links)
+	}
+	testutil.Must(t, a.MergeCharacters(p, c[1], src, dst, "", "", m.Token))
+	got, err := a.GetRelation(p, c[3], "作者", r.ID)
+	testutil.Must(t, err)
+	if got.Left != dst {
+		t.Fatal("第四章关系未转移")
+	}
+}
+
 func TestMergeDisclosure(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 4)
 	src, e := a.SaveCharacter(p, store.StoryEntry{Name: "渡客", From: c[0], Read: c[0]})

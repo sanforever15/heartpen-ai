@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"slices"
 
 	"heartpen-ai/internal/store"
 )
@@ -29,9 +28,6 @@ func previewStoryMerge(db store.StoryReader, c, src, dst string) (StoryMerge, er
 		if e.ID == dst {
 			m.Into = e
 		}
-		if e.Left == src || e.Right == src || slices.Contains(e.People, src) {
-			m.Links++
-		}
 	}
 	if src == dst || m.From.Kind != "人物" || m.Into.Kind != "人物" {
 		return m, errors.New("请选择两个不同人物")
@@ -50,6 +46,25 @@ func (a *People) PreviewMerge(p, c, src, dst string) (StoryMerge, error) {
 	}
 	defer tx.Rollback()
 	m, err := previewStoryMerge(tx, c, src, dst)
+	if err != nil {
+		return m, err
+	}
+	// 从合并章起，关联版本与两人都生效时才会转移。同一记录跨章只计一次。
+	err = tx.QueryRow(`WITH book AS (SELECT max(sort_key) AS end_pos FROM sections), versions AS (
+ SELECT e.id, e.body, s.sort_key AS start,
+ min(coalesce(last.sort_key, end_pos),
+     lead(s.sort_key,1,end_pos+1) OVER (PARTITION BY e.id ORDER BY s.sort_key)-1) AS finish
+ FROM book CROSS JOIN story_entries e JOIN sections s ON s.id=e.chapter
+ LEFT JOIN sections last ON last.id=e.body->>'to'
+)
+SELECT count(DISTINCT link.id) FROM versions link
+ JOIN versions src ON src.id=?1 JOIN versions dst ON dst.id=?2
+ LEFT JOIN versions peer ON peer.id=CASE WHEN link.body->>'left'=?1 THEN link.body->>'right'
+                                         WHEN link.body->>'right'=?1 THEN link.body->>'left' END
+ WHERE max(link.start,src.start,dst.start,coalesce(peer.start,link.start),(SELECT sort_key FROM sections WHERE id=?3))
+       <=min(link.finish,src.finish,dst.finish,coalesce(peer.finish,link.finish))
+ AND (link.body->>'left'=?1 OR link.body->>'right'=?1
+      OR EXISTS(SELECT 1 FROM json_each(link.body,'$.people') WHERE value=?1))`, src, dst, c).Scan(&m.Links)
 	if err != nil {
 		return m, err
 	}

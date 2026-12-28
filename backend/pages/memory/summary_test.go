@@ -12,6 +12,47 @@ import (
 	"heartpen-ai/pages/models"
 )
 
+func TestSummaryChangeInvalidatesLaterContext(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 3)
+	first := testutil.MemoryFinal(t, a, p, c[0], "出发。")
+	next := testutil.MemoryFinal(t, a, p, c[1], "途中。")
+	s := memory.StorySummary{Chapter: c[0], Revision: first.RevisionID, Observer: "作者", Text: "前往云城"}
+	locked := memory.StorySummary{Chapter: c[1], Revision: next.RevisionID, Observer: "作者", Text: "即将到达云城", Locked: true}
+	testutil.Must(t, a.SaveSummary(p, s))
+	testutil.Must(t, a.SaveSummary(p, locked))
+	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: c[1], Revision: next.RevisionID, Observer: "读者", Text: "仍在途中"}))
+	testutil.Must(t, a.SaveSummary(p, s))
+	got, err := a.GetSummary(p, c[1], "作者")
+	testutil.Must(t, err)
+	if got.Stale {
+		t.Fatal("重复保存相同文本不应影响后章")
+	}
+	s.Text = "前往雪城"
+	testutil.Must(t, a.SaveSummary(p, s))
+	got, err = a.GetSummary(p, c[1], "作者")
+	testutil.Must(t, err)
+	if !got.Stale || !got.Locked || got.Text != locked.Text || len(got.Pending) != 1 || got.Pending[0].State != "待核对" {
+		t.Error(got)
+	}
+	reader, err := a.GetSummary(p, c[1], "读者")
+	testutil.Must(t, err)
+	if reader.Stale {
+		t.Error("作者摘要修改影响了读者视角")
+	}
+	msg, err := ai.Prompt(a.AI, models.AIRequest{ProjectID: p, ChapterID: c[2], Task: "构思", Text: "下一章", Limit: 256, Observer: "作者"}, models.Provider{})
+	testutil.Must(t, err)
+	if strings.Contains(msg, "云城") || !strings.Contains(msg, "雪城") {
+		t.Error(msg)
+	}
+	testutil.Must(t, a.SaveSummary(p, locked))
+	testutil.Must(t, a.RebuildSummary(p, c[0]))
+	got, err = a.GetSummary(p, c[1], "作者")
+	testutil.Must(t, err)
+	if !got.Stale {
+		t.Error("离线重建改变了前情，后章仍有效")
+	}
+}
+
 func TestDraftEvidenceSummary(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 3)
 	first, e := a.SaveDraft(p, c[0], 0, []store.Block{{ID: "p", Text: "守城人是青鸾。"}}, store.NewID())

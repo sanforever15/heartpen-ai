@@ -31,7 +31,8 @@ func (a *Creation) PurgeProject(id, title, token string) error {
 		return errors.New("确认已失效，请重新核对回收站作品")
 	}
 	var same bool
-	if e := db.QueryRow("SELECT status='回收站' AND title=? AND total_changes()=? FROM project_meta WHERE id=?", title, i.version, id).Scan(&same); e != nil || !same {
+	if e := db.QueryRow(`SELECT status='回收站' AND title=? AND total_changes()=? AND data_version=?
+ FROM project_meta, pragma_data_version WHERE id=?`, title, i.version, i.external, id).Scan(&same); e != nil || !same {
 		return errors.New("作品已变更，请重新预览")
 	}
 	if e := db.Close(); e != nil {
@@ -42,13 +43,13 @@ func (a *Creation) PurgeProject(id, title, token string) error {
 }
 
 type PurgeImpact struct {
-	ID        string `json:"id"`
-	Title     string `json:"title"`
-	Token     string `json:"token"`
-	Chapters  int    `json:"chapters"`
-	Revisions int    `json:"revisions"`
-	version   int64
-	Expires   time.Time `json:"-"`
+	ID                string `json:"id"`
+	Title             string `json:"title"`
+	Token             string `json:"token"`
+	Chapters          int    `json:"chapters"`
+	Revisions         int    `json:"revisions"`
+	version, external int64
+	Expires           time.Time `json:"-"`
 }
 
 func (a *Creation) PreviewImpact(id string) (PurgeImpact, error) {
@@ -62,7 +63,8 @@ func (a *Creation) PreviewImpact(id string) (PurgeImpact, error) {
 		return PurgeImpact{}, errors.New("请在写入窗口关闭作品后操作")
 	}
 	i := PurgeImpact{ID: id, Token: store.NewID(), Expires: time.Now().Add(2 * time.Minute)}
-	e = db.QueryRow("SELECT title,total_changes(),(SELECT count(*) FROM sections),(SELECT count(*) FROM revisions) FROM project_meta WHERE id=? AND status='回收站'", id).Scan(&i.Title, &i.version, &i.Chapters, &i.Revisions)
+	e = db.QueryRow(`SELECT title,total_changes(),data_version,(SELECT count(*) FROM sections),(SELECT count(*) FROM revisions)
+ FROM project_meta, pragma_data_version WHERE id=? AND status='回收站'`, id).Scan(&i.Title, &i.version, &i.external, &i.Chapters, &i.Revisions)
 	if e != nil {
 		return PurgeImpact{}, errors.New("请核对回收站中的作品")
 	}

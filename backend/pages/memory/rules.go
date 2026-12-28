@@ -12,9 +12,15 @@ import (
 
 var skillAction = regexp.MustCompile("压制|克制|击败|胜过|战胜|压过")
 
-var Rainy = regexp.MustCompile("下雨|雨中|大雨|暴雨|雨天|雨夜|细雨|雨水|雨势|雨幕|落雨|雨点")
+var rainy = regexp.MustCompile("下雨|雨中|大雨|暴雨|雨天|雨夜|细雨|雨水|雨势|雨幕|落雨|雨点")
+var sunny = regexp.MustCompile("晴|无雨|雨停|雨过天青|烈日|阳光明媚")
+var noRain = regexp.MustCompile("(没有|没|不|未曾|未)下雨")
 
-var Sunny = regexp.MustCompile("晴|无雨|没下雨|不下雨|雨停|雨过天青|烈日|阳光明媚")
+func Weather(text string) (rain, sun bool) {
+	// 只替换否定短语，保留同段中后来发生的降雨。
+	text = noRain.ReplaceAllString(text, "无雨")
+	return rainy.MatchString(text), sunny.MatchString(text)
+}
 
 var explicitDay = regexp.MustCompile(`^(?:【([^【】\n]{1,32})】\s*)?第([0-9零一二两三四五六七八九十]+)[天日]`)
 
@@ -30,8 +36,7 @@ func reviewWeather(text, left, right, rule string) string {
 	if !skillAction.MatchString(text) || strings.Contains(text, "无法") || strings.Contains(text, "不能") {
 		return ""
 	}
-	rainRule := Rainy.MatchString(rule)
-	sunRule := Sunny.MatchString(rule)
+	rainRule, sunRule := Weather(rule)
 	if rainRule == sunRule {
 		return ""
 	}
@@ -44,8 +49,7 @@ func reviewWeather(text, left, right, rule string) string {
 		return ""
 	}
 	reversed := (a > b) != strings.Contains(middle, "被")
-	isSun := Sunny.MatchString(text)
-	isRain := Rainy.MatchString(text) && !strings.Contains(text, "没下雨") && !strings.Contains(text, "不下雨")
+	isRain, isSun := Weather(text)
 	setting := fmt.Sprintf("%s 克制 %s 的条件为“%s”", left, right, rule)
 	switch {
 	case isSun == isRain:

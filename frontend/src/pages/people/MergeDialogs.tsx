@@ -20,7 +20,7 @@ export function MergeDialogs({merge,setMerge,undo,setUndo,people,position,busy,a
           setMerge({...m,alias:[m.into.alias,m.from.name,m.from.alias].filter(Boolean).join('、'),detail:m.into.detail})
         }catch(e){showToast(String(e))}
       }}><option value="" disabled>请选择</option>{choices(people.filter(e=>e.id!==merge.into.id))}</select></label>
-      {merge.from&&<><p>来源档案 · {merge.from.detail} · 涉及 {merge.links} 处关联。请在两分钟内确认。</p>
+      {merge.from&&<><p>来源档案 · {merge.from.detail} · 从本章到全书结尾共涉及 {merge.links} 条关联，跨章重复记录只计一次。请在两分钟内确认。</p>
         <label className="label">合并后别名<input className="input" value={merge.alias} onChange={ev=>setMerge({...merge,alias:ev.target.value})}/></label>
         <label className="label">保留档案<textarea className="textarea" value={merge.detail} onChange={ev=>setMerge({...merge,detail:ev.target.value})}/></label>
       </>}

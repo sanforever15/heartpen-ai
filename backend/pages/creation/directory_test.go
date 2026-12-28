@@ -143,6 +143,59 @@ func TestStorageFailure(t *testing.T) {
 	}
 }
 
+func TestMarkdownRoundTrip(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 2)
+	blocks := []store.Block{{ID: "a", Text: "风起。"}, {ID: "b"}, {ID: "c", Text: "船到。"}, {ID: "d"}}
+	_, err := a.SaveDraft(p, c[0], 0, blocks, store.NewID())
+	testutil.Must(t, err)
+	original, err := creation.RangeText(a.Creation, p, c[0], c[1], true)
+	testutil.Must(t, err)
+	text := original
+	for range 2 {
+		book, err := a.CommitImport(creation.Project{Title: "副本", Mode: "长篇"}, strings.ReplaceAll(text, "\n", "\r\n"), true)
+		testutil.Must(t, err)
+		rows, err := a.ListSections(book.ID)
+		testutil.Must(t, err)
+		if len(rows) != 2 || rows[0].Title != "第一章" {
+			t.Fatal(rows)
+		}
+		text, err = creation.RangeText(a.Creation, book.ID, rows[0].ID, rows[1].ID, true)
+		testutil.Must(t, err)
+		if text != original {
+			t.Fatalf("原稿 %q，重新导出 %q", original, text)
+		}
+	}
+	_, raw, err := creation.SplitText(original, false)
+	testutil.Must(t, err)
+	if raw[0][0].Text != "## 第一章" {
+		t.Fatal("不分章时应保留标题原文")
+	}
+}
+
+func TestPurgeAfterExternalEdit(t *testing.T) {
+	a, p, _ := testutil.StoryFixture(t, 1)
+	a.CloseProject()
+	testutil.Must(t, a.SetProjectStatus(p, "回收站"))
+	impact, err := a.PreviewImpact(p)
+	testutil.Must(t, err)
+	other, err := store.Database(filepath.Join(a.Store.Root, p+".db"), false)
+	testutil.Must(t, err)
+	_, err = other.Exec("UPDATE project_meta SET summary='另一个连接的修改'")
+	testutil.Must(t, other.Close())
+	testutil.Must(t, err)
+	if a.PurgeProject(p, impact.Title, impact.Token) == nil {
+		t.Fatal("修改后旧确认仍可删除")
+	}
+	book, err := creation.Metadata(a.Creation, p)
+	testutil.Must(t, err)
+	if book.Summary != "另一个连接的修改" {
+		t.Fatal(book)
+	}
+	impact, err = a.PreviewImpact(p)
+	testutil.Must(t, err)
+	testutil.Must(t, a.PurgeProject(p, impact.Title, impact.Token))
+}
+
 func TestDirectoryAndPurge(t *testing.T) {
 	a, e := desktop.Open(t.TempDir())
 	testutil.Must(t, e)

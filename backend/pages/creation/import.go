@@ -14,7 +14,8 @@ import (
 	"heartpen-ai/internal/store"
 )
 
-var heading = regexp.MustCompile(`(?i)^(#{1,4}\s+|第[零〇一二三四五六七八九十百千万两0-9]+[章回节]|chapter\s+[0-9]+)`)
+var heading = regexp.MustCompile(`(?i)^(第[零〇一二三四五六七八九十百千万两0-9]+[章回节]|chapter\s+[0-9]+)`)
+var markdownHeading = regexp.MustCompile(`^#{1,6}[ \t]+`)
 
 func SplitText(text string, split bool) ([]Section, [][]store.Block, error) {
 	if len(text) > 32<<20 || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || strings.TrimSpace(text) == "" {
@@ -22,8 +23,11 @@ func SplitText(text string, split bool) ([]Section, [][]store.Block, error) {
 	}
 	var sections []Section
 	var blocks [][]store.Block
-	for _, line := range strings.Split(strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n"), "\r", "\n"), "\n") {
-		title := split && len(line) <= 512 && heading.MatchString(strings.TrimSpace(line))
+	text = strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n"), "\r", "\n")
+	for line := range strings.SplitSeq(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		prefix := markdownHeading.FindString(trimmed)
+		title := split && (len(line) <= 512 && heading.MatchString(trimmed) || prefix != "" && len(trimmed)-len(prefix) <= 1024)
 		if title || len(sections) == 0 {
 			name := "正文"
 			if title {
@@ -39,6 +43,18 @@ func SplitText(text string, split bool) ([]Section, [][]store.Block, error) {
 		blocks[i] = append(blocks[i], store.Block{ID: store.NewID(), Text: line})
 	}
 	for i := range sections {
+		if split && markdownHeading.MatchString(strings.TrimSpace(sections[i].Title)) {
+			sections[i].Title = markdownHeading.ReplaceAllString(strings.TrimSpace(sections[i].Title), "")
+			// 导出时章间多写一个换行，末章还会拆出文件结束后的空串。
+			b := blocks[i]
+			if i == len(sections)-1 && len(b) > 0 && strings.HasSuffix(text, "\n") {
+				b = b[:len(b)-1]
+			}
+			if len(b) > 0 && b[len(b)-1].Text == "" {
+				b = b[:len(b)-1]
+			}
+			blocks[i] = b
+		}
 		if len(blocks[i]) == 0 {
 			blocks[i] = []store.Block{{ID: store.NewID(), Text: ""}}
 		}

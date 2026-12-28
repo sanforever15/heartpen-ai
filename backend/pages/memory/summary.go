@@ -64,6 +64,15 @@ func (a *Memory) GetSummary(p, c, who string) (StorySummary, error) {
 	return s, rows.Err()
 }
 
+// 同一视角的后章可能引用此前摘要。只标记过期，保留锁定文本供作者核对。
+func invalidateFollowing(tx *sql.Tx, chapter, observer, text string, rebuilding bool) error {
+	_, err := tx.Exec(`UPDATE summaries SET stale=1 WHERE observer=?1 AND stale=0
+ AND chapter IN (SELECT id FROM sections WHERE sort_key>(SELECT sort_key FROM sections WHERE id=?2))
+ AND NOT EXISTS (SELECT 1 FROM summaries WHERE observer=?1 AND chapter=?2
+ AND ((stale=0 AND body=?3) OR (?4 AND locked=1)))`, observer, chapter, text, rebuilding)
+	return err
+}
+
 func (a *Memory) SaveSummary(p string, s StorySummary) error {
 	db, err := a.Store.Project(p)
 	if err != nil {
@@ -97,6 +106,9 @@ func (a *Memory) SaveSummary(p string, s StorySummary) error {
 		if len(list) != 1 {
 			return errors.New("摘要候选已过期或未完成，请重新生成")
 		}
+	}
+	if err = invalidateFollowing(tx, s.Chapter, s.Observer, s.Text, false); err != nil {
+		return err
 	}
 	result, err := tx.Exec(`INSERT OR REPLACE INTO summaries(chapter,observer,revision,body,locked)
  SELECT chapter,?,revision,?,? FROM story_finals WHERE chapter=? AND revision=? AND stale=0`, s.Observer, s.Text, s.Locked, s.Chapter, s.Revision)
@@ -143,6 +155,9 @@ func rebuildStory(tx *sql.Tx, c, revision string, blocks []store.Block) error {
 			}
 			text = strings.Join(excerpts, "……\n")
 		}
+	}
+	if err := invalidateFollowing(tx, c, "作者", text, true); err != nil {
+		return err
 	}
 	result, err := tx.Exec(`INSERT OR REPLACE INTO summaries(chapter,observer,revision,body,locked)
  SELECT ?,'作者',?,?,0 WHERE NOT EXISTS(SELECT 1 FROM summaries WHERE chapter=? AND observer='作者' AND locked=1)`, c, revision, text, c)

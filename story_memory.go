@@ -24,7 +24,7 @@ func (a *App) FinalizeChapter(p string, req StoryFinal) (Chapter, error) {
 	if err != nil {
 		return ch, err
 	}
-	tx, err := db.Begin()
+	tx, err := beginEdit(db)
 	if err != nil {
 		return ch, err
 	}
@@ -226,7 +226,7 @@ func (a *App) SaveSummary(p string, s StorySummary) error {
 	if strings.TrimSpace(s.Text) == "" || len(s.Text) > 100000 || s.Observer == "" {
 		return errors.New("请选择可见范围并填写摘要")
 	}
-	tx, err := db.Begin()
+	tx, err := beginEdit(db)
 	if err != nil {
 		return err
 	}
@@ -305,7 +305,7 @@ func (a *App) RebuildSummary(p, c string) error {
 	if err != nil {
 		return err
 	}
-	tx, err := db.Begin()
+	tx, err := beginEdit(db)
 	if err != nil {
 		return err
 	}
@@ -435,6 +435,10 @@ func (a *App) contextSnapshot(p, c, who string, includeCurrent bool, recall stri
 }
 func snapshotText(tx storyReader, c, who string, includeCurrent bool, entries []StoryEntry) (string, error) {
 	var text strings.Builder
+	order, err := storyOrder(tx)
+	if err != nil {
+		return "", err
+	}
 	names := map[string]string{}
 	for _, e := range entries {
 		if e.Status == "已确认" && !e.Stale && e.Kind != "地图" {
@@ -452,6 +456,19 @@ func snapshotText(tx storyReader, c, who string, includeCurrent bool, entries []
 			continue
 		}
 		info := e.Detail
+		for _, person := range e.People {
+			if name := names[person]; name != "" {
+				info += " 参与人：" + name
+			}
+		}
+		if who == "作者" && e.Kind == "伏笔" && e.Due != "" && (e.Phase == "埋设" || e.Phase == "推进") {
+			info += fmt.Sprintf(" 计划第%d章回收", order[e.Due])
+			if order[e.Due] < order[c] {
+				info += "（已逾期）"
+			} else if e.Due == c {
+				info += "（本章到期）"
+			}
+		}
 		if e.Kind == "路线" && e.Minutes > 0 {
 			info += fmt.Sprintf(" 单程%d分钟", e.Minutes)
 		}
@@ -624,6 +641,24 @@ func (a *App) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 		}
 	}
 	issues = append(issues, affiliationIssues(list, names)...)
+	// ponytail: 只比较作者显式标注的同名事实，自由文本仍交给模型和作者核对。
+	type factValue struct{ id, chapter, value string }
+	prior := map[string]factValue{}
+	for _, e := range list {
+		if e.Kind != "事实" || names[e.ID] == "" {
+			continue
+		}
+		key, value, ok := strings.Cut(strings.ReplaceAll(e.Name, "＝", "="), "=")
+		key, value = strings.TrimSpace(key), strings.TrimSpace(value)
+		if !ok || key == "" || value == "" {
+			continue
+		}
+		old := prior[key]
+		if old.id != "" && old.value != value && e.From == c {
+			issues = append(issues, StoryIssue{Entry: e.ID, Related: []string{old.id}, Reason: fmt.Sprintf("事实待核对：%s 在第 %d 章为“%s”，第 %d 章为“%s”，请确认是否发生变化", key, order[old.chapter], old.value, order[e.From], value)})
+		}
+		prior[key] = factValue{e.ID, e.From, value}
+	}
 	for _, b := range ch.Blocks {
 		key, day := storyDay(b.Text)
 		if day == 0 {

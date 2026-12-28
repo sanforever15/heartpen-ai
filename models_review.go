@@ -318,7 +318,7 @@ func (a *App) RejectCandidate(project, id string, selected []int) error {
 	if err != nil {
 		return err
 	}
-	tx, err := db.Begin()
+	tx, err := beginEdit(db)
 	if err != nil {
 		return err
 	}
@@ -376,7 +376,7 @@ func (a *App) reviewChange(project, id string, base int, selected []int, op stri
 	if e != nil {
 		return
 	}
-	tx, e := db.Begin()
+	tx, e := beginEdit(db)
 	if e != nil {
 		return
 	}

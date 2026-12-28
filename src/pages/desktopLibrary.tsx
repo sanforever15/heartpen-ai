@@ -84,7 +84,7 @@ function Catalog() {
     <div className="card col gap">
       <div className="row gap wrap">
         <Search size={16} />
-        <input type="search" className="input grow" aria-label="本地检索词" placeholder="书名、作者或版本" value={q} onChange={e => query(e.target.value)} />
+        <input type="search" className="input grow" aria-label="本地检索词" placeholder="本地按书名、作者、版本、来源检索，用空格组合" value={q} onChange={e => query(e.target.value)} />
         <label className="check"><input type="checkbox" checked={stars} onChange={e => setStars(e.target.checked)} />仅收藏</label>
         <button className="btn" disabled={busy || prefs.offline || !q.trim()} onClick={() => {setStars(false); search(q, true)}}>联网查询中文维基文库、Open Library 和 Apple Books</button>
       </div>

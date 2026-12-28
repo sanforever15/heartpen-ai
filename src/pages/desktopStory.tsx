@@ -133,7 +133,7 @@ function Story() {
     {e.kind==='路线'&&<p className="mt-sm">{e.minutes?'单程 '+e.minutes+' 分钟':'耗时未知'}</p>}
     <p className="mt-sm" style={{whiteSpace:'pre-wrap'}}>{e.detail}</p>
     {e.except&&<p className="muted sm">例外 · {e.except}</p>}
-    {e.people?.length>0&&<p>{e.people.map(name).join('、')}</p>}
+    {e.people?.length>0&&<p>{e.people.map(id=>name(id)||'已退场人物').join('、')}</p>}
     <div className="tag-cloud mt-sm">{links(e.id).map(r=><button className="chip" key={r.id} onClick={()=>setEdit(r)}>{label(r)}</button>)}</div>
     <div className="tag-cloud mt-sm">
       <button className="btn sm" onClick={()=>setEdit(e)}>{author?'编辑':'详情'}</button>
@@ -178,7 +178,7 @@ function Story() {
     </>}
     {page==='M02'&&(author?<Final chapter={data.current} busy={busy} act={act}/>:<Empty title="请切换到作者视角定稿"/>)}
     {page==='M04'&&<div className="grid">
-      <div className="callout info">{author?'离线核对来源、势力归属、伏笔期限、技能习得、晴雨克制和同句行程。时间检查对照前章已确认事实与本章段首的“第几天”。用“【北境】第十天”标注独立时间线，倒叙由你判断。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
+      <div className="callout info">{author?'离线核对来源、势力归属、伏笔期限、技能习得、晴雨克制和同句行程。定稿时用“沈砚出生地=云城”记录事实，同名事实值变化时可对照两处原文。用“【北境】第十天”标注独立时间线，倒叙由你判断。':'受限视角不读取原文，请切换至作者视角核对。'}</div>
       {author&&data.issues.length===0&&<p className="muted">离线核对未发现上述问题。</p>}
       {data.issues.map((issue,i)=>{
         const refs=[issue.entry,...(issue.related||[])].map(id=>[...nodes,...edges].find(x=>x.id===id)).filter(Boolean)
@@ -254,6 +254,8 @@ function Story() {
             <h4>{reason}</h4>
             <div className="grid g2">{moment(before)}{moment(after)}</div>
           </section>)}
+          <h3>期间关系与技能 · {growth.relations.length} 条</h3>
+          {growth.relations.map(e=><div key={e.id+e.from}>{moment(e)}</div>)}
           <h3>期间经历 · {growth.events.length} 件</h3>
           {growth.events.map(e=><div key={e.id+e.from}>{moment(e)}</div>)}
         </>}
@@ -374,6 +376,7 @@ function EntryForm({entry,nodes,current,close,busy,evidence,act,focus}:any) {
       {e.kind==='事件'&&field('order','故事时间顺序',true)}
       {e.kind==='伏笔'&&<div className="grid g2">{select('phase','进度',options(phases))}{select('due','预期回收',<><option value="">未设期限</option>{chapters}</>)}</div>}
       {['事件','伏笔'].includes(e.kind)&&<div className="tag-cloud mt">{people.map(n=><label key={n.id} className="chip"><input type="checkbox" checked={e.people?.includes(n.id)||false} onChange={ev=>patch('people',ev.target.checked?[...(e.people||[]),n.id]:e.people.filter(id=>id!==n.id))}/>{n.name}</label>)}</div>}
+      {author&&e.people?.some(id=>!name(id))&&<p className="callout info sm">已保留历史参与人。若要在本章推进伏笔，可<button className="btn sm" onClick={()=>patch('people',e.people.filter(id=>name(id)))}>移除本章不可见的参与人</button></p>}
       {e.kind==='地图'?<img alt="底图校准预览" style={{width:'100%'}} src={e.detail}/>:<label className="label">{e.kind==='人物'?'身份、目标、外貌、性格与语气':e.kind==='技能'?'境界、条件、环境与代价':e.kind==='事件'?'时间、地点与经过':power?'克制条件（须全部满足，如 雨中、夜间）':edge?'条件与依据':'详细设定'}
         <textarea className="textarea" rows={4} value={e.detail||''} onChange={ev=>patch('detail',ev.target.value)}/></label>}
       {author&&e.kind==='人物'&&<p className="sm muted">在档案另起一行写“变化原因：”及缘由，成长对比会单独显示。可绑定触发事件所在段落。</p>}

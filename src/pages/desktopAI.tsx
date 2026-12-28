@@ -30,6 +30,7 @@ function Chat({ compact = false }) {
   const [threads, setThreads] = useState<any[]>([])
   const [messages, setMessages] = useState<any[]>([])
   const [preview, setPreview] = useState<any>()
+  const [pair,compare] = useState<string[]>([])
   const [recall, setRecall] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -99,10 +100,21 @@ function Chat({ compact = false }) {
         text: draft.text || '', providerId: model, observer, refs:memory?[]:refs, task, thread,
         limit: Number(draft.limit || 2048), history: !!draft.history && !memory && !refs.length,
         recall: observer==='作者' && !memory ? recall.trim() : '',
+        skipPlan: !!draft.skipPlan,
       })
       setPreview({ ...result, op: crypto.randomUUID() })
     } catch (e) { fail(e) }
     finally { setBusy(false) }
+  }
+  async function alternate(r) {
+    setBusy(true)
+    setError('')
+    try {
+      await flush()
+      const result=await api.PreviewContext({...r.request, providerId:model, history:false, skipPlan:!!draft.skipPlan, recall:recall.trim()})
+      setPreview({...result,op:crypto.randomUUID(),original:r.id})
+    } catch(e){fail(e)}
+    finally{setBusy(false)}
   }
   async function send() {
     setBusy(true)
@@ -110,8 +122,11 @@ function Chat({ compact = false }) {
     try {
       const id = await api.StartRun(preview.id, preview.token, preview.op)
       const r = await api.GetRun(book, id)
-      update({ thread: r.request.thread, threadScope: scope, text: '' })
-      setRecall('')
+      if(preview.original)compare([preview.original,id])
+      else {
+        update({ thread: r.request.thread, threadScope: scope, text: '' })
+        setRecall('')
+      }
       setMessages(rows => [...rows.filter(x => x.id !== id), r])
       setPreview(null)
     } catch (e) { fail(e) }
@@ -127,6 +142,8 @@ function Chat({ compact = false }) {
         <div className="msg ai" style={pre}>
           <div className="xs muted">{r.destination}</div>
           {r.text}
+          {r.status==='completed'&&!r.request.refs?.length&&!r.rejected?.length&&!r.undone&&!memoryPage[r.request.task]&&r.request.version===chapter.version&&canUse&&model!==r.request.providerId&&
+            <div><button className="btn sm mt-sm" disabled={busy||!!active} onClick={()=>alternate(r)}>用当前模型重新预览同一指令</button></div>}
           {!!r.rejected?.length && <p className="sm muted">{r.status==='rejected'?'已拒绝整稿':'已拒绝 '+r.rejected.length+' 段'} · 此轮不再作为历史发送</p>}
           {r.status === 'running' && <span role="status"> 正在生成…</span>}
           {r.error && <p className="sm muted">{r.error}</p>}
@@ -138,6 +155,7 @@ function Chat({ compact = false }) {
     </div>
     <div className="compose">
       {!preview && warning}
+      {observer==='作者' && !memory && <label className="check sm"><input type="checkbox" checked={!draft.skipPlan} onChange={e=>update({skipPlan:!e.target.checked})}/>引用总纲、卷纲、章纲和场景，空章续写时附上章定稿结尾</label>}
       {observer==='作者' && !memory && <label className="label">本轮引用前章原文（选填，最多 5 段）
         <input className="input" maxLength={64} value={recall} onChange={e=>setRecall(e.target.value)} placeholder="输入关键词，从此前已定稿章节摘录，发送前可预览" />
       </label>}
@@ -168,10 +186,14 @@ function Chat({ compact = false }) {
           : <button className="btn primary" disabled={busy || !canUse} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
     </div>
+    {pair.length===2&&pair.every(id=>messages.some(r=>r.id===id))&&<Drawer title="同一指令 · 模型对照" width={880} onClose={()=>compare([])}>
+      <div className="grid g2">{pair.map(id=>{const r=messages.find(x=>x.id===id);return <section className="card" key={id}><h4 style={pre}>{r.destination}</h4><p style={pre}>{r.text||r.error||'生成中…'}</p></section>})}</div>
+    </Drawer>}
     {preview && <Drawer title="发送前预览" width={540} onClose={() => !busy && setPreview(null)} sub={chapter.title + ' · v' + preview.request.version + ' · 5 分钟内有效'}
       footer={<><button className="btn" disabled={busy} onClick={() => setPreview(null)}>返回修改</button><button className="btn primary" disabled={busy} onClick={send}>确认发送</button></>}>
       {warning}
       <h4>接收方</h4><p style={pre}>{preview.destination}</p>
+      {preview.original&&<p className="callout info">复用原指令与选区，按当前设定重建上下文。不会附带原模型回复或历史对话。</p>}
       <p className="sm mt">本轮携带 {preview.turns} 轮历史对话。历史内容仅作参考。</p>
       {preview.clipped && <p className="callout warn">已按上下文窗口精简章末、设定或对话，请核对下方实际内容。</p>}
       <p className="sm mt">保守预留输入 {preview.input} 词元，输出上限 {preview.request.limit} 词元</p>

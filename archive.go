@@ -39,6 +39,14 @@ var archiveTables = []string{"sections", "drafts", "revisions", "story_entries",
 const maxArchive = 128 << 20
 const maxArchiveFile = 513 << 20
 
+func backupTables(tx *sql.Tx) ([]string, int, error) {
+	ok, err := hasPlans(tx)
+	if !ok || err != nil {
+		return archiveTables, 2, err
+	}
+	return slices.Concat(archiveTables, []string{"writing_plans"}), 3, nil
+}
+
 func (a *App) archive(id string) ([]byte, error) {
 	p, e := a.metadata(id)
 	if e != nil {
@@ -56,8 +64,12 @@ func (a *App) archive(id string) ([]byte, error) {
 	if e = checkChapters(tx); e != nil {
 		return nil, e
 	}
-	data := Archive{2, p, map[string][][]any{}}
-	for _, name := range archiveTables {
+	tables, version, e := backupTables(tx)
+	if e != nil {
+		return nil, e
+	}
+	data := Archive{version, p, map[string][][]any{}}
+	for _, name := range tables {
 		e = walkArchiveRows(tx, "SELECT * FROM "+name, func(values []any) error {
 			data.Rows[name] = append(data.Rows[name], values)
 			return nil
@@ -96,7 +108,7 @@ func verify(data []byte) (ar Archive, e error) {
 	if e = verifyChecksum(data); e != nil {
 		return ar, e
 	}
-	if e = json.Unmarshal(data[65:], &ar); e != nil || (ar.Format != 1 && ar.Format != 2) || !validProject(ar.Book) {
+	if e = json.Unmarshal(data[65:], &ar); e != nil || ar.Format < 1 || ar.Format > 3 || !validProject(ar.Book) {
 		return ar, errors.New("备份格式不兼容")
 	}
 	return ar, nil
@@ -118,7 +130,7 @@ func (a *App) restore(data []byte) (Project, error) {
 		scan = bufio.NewScanner(limit)
 		scan.Buffer(nil, recordLimit)
 		var header extendedHeader
-		if !scan.Scan() || json.Unmarshal(scan.Bytes(), &header) != nil || !validProject(header.Project) || (header.Format != 0 && header.Format != 2) {
+		if !scan.Scan() || json.Unmarshal(scan.Bytes(), &header) != nil || !validProject(header.Project) || (header.Format != 0 && header.Format != 2 && header.Format != 3) {
 			return Project{}, errors.New("扩展备份格式无效")
 		}
 		ar.Book, ar.Format = header.Project, header.Format
@@ -133,7 +145,14 @@ func (a *App) restore(data []byte) (Project, error) {
 		ar.Book.Title += "（恢复）"
 	}
 	return a.create(ar.Book, func(tx *sql.Tx) error {
-		for _, name := range archiveTables {
+		tables := archiveTables
+		if ar.Format == 3 {
+			if _, e := tx.Exec(planSchema); e != nil {
+				return e
+			}
+			tables = slices.Concat(tables, []string{"writing_plans"})
+		}
+		for _, name := range tables {
 			for _, row := range ar.Rows[name] {
 				if e := insertArchiveRow(tx, name, row); e != nil {
 					return e
@@ -141,11 +160,20 @@ func (a *App) restore(data []byte) (Project, error) {
 			}
 		}
 		if scan != nil {
-			if e := restoreExtended(tx, scan); e != nil {
+			if e := restoreExtended(tx, scan, tables); e != nil {
 				return e
 			}
 			if limit.N == 0 {
 				return errors.New("备份展开过大")
+			}
+		}
+		if ar.Format == 3 {
+			var invalid bool
+			if e := tx.QueryRow("SELECT EXISTS(SELECT 1 FROM writing_plans WHERE scope LIKE '场景/%' AND scope NOT IN (SELECT '场景/'||id FROM sections))").Scan(&invalid); e != nil {
+				return e
+			}
+			if invalid {
+				return errors.New("场景规划引用了不存在的章节")
 			}
 		}
 		if ar.Format < 2 {
@@ -265,11 +293,15 @@ func (a *App) extendedArchive(id string) ([]byte, string, error) {
 		_, err = z.Write(append(line, '\n'))
 		return err
 	}
-	if e = put(extendedHeader{p, 2}); e != nil {
+	tables, version, e := backupTables(tx)
+	if e != nil {
+		return nil, "", e
+	}
+	if e = put(extendedHeader{p, version}); e != nil {
 		return nil, "", e
 	}
 	var excluded []string
-	for _, name := range slices.Concat(archiveTables, extendedTables) {
+	for _, name := range slices.Concat(tables, extendedTables) {
 		query := queries[name]
 		if query == "" {
 			query = "SELECT * FROM " + name
@@ -301,7 +333,7 @@ func (a *App) extendedArchive(id string) ([]byte, string, error) {
 	return data, "已排除 " + strings.Join(excluded, "、"), nil
 }
 
-func restoreExtended(tx *sql.Tx, scan *bufio.Scanner) error {
+func restoreExtended(tx *sql.Tx, scan *bufio.Scanner, tables []string) error {
 	var book string
 	if e := tx.QueryRow("SELECT id FROM project_meta").Scan(&book); e != nil {
 		return e
@@ -309,7 +341,7 @@ func restoreExtended(tx *sql.Tx, scan *bufio.Scanner) error {
 	threads := map[string]string{}
 	for scan.Scan() {
 		var r backupRow
-		if json.Unmarshal(scan.Bytes(), &r) != nil || (!slices.Contains(archiveTables, r.Table) && !slices.Contains(extendedTables, r.Table)) {
+		if json.Unmarshal(scan.Bytes(), &r) != nil || (!slices.Contains(tables, r.Table) && !slices.Contains(extendedTables, r.Table)) {
 			return errors.New("压缩备份记录无效")
 		}
 		switch r.Table {

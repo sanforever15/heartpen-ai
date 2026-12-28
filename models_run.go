@@ -32,6 +32,7 @@ type AIRequest struct {
 	Thread     string       `json:"thread"`
 	History    bool         `json:"history"`
 	Recall     string       `json:"recall"`
+	SkipPlan   bool         `json:"skipPlan,omitempty"`
 }
 type AIPreview struct {
 	ID          string    `json:"id"`
@@ -101,6 +102,17 @@ func (a *App) prompt(q AIRequest, p Provider) (string, error) {
 	return a.compose(q, p, &AIPreview{})
 }
 func (a *App) compose(q AIRequest, p Provider, info *AIPreview) (string, error) {
+	db, err := a.project(q.ProjectID)
+	if err != nil {
+		return "", err
+	}
+	var active bool
+	if err = db.QueryRow("SELECT status='在写' FROM project_meta").Scan(&active); err != nil {
+		return "", err
+	}
+	if !active {
+		return "", errors.New("请先还原作品再使用 AI 创作")
+	}
 	if p.Channel == "codex" && q.Limit < 16 {
 		return "", errors.New("Codex 输出上限至少为 16 tokens")
 	}
@@ -127,9 +139,51 @@ func (a *App) compose(q AIRequest, p Provider, info *AIPreview) (string, error) 
 		return "", errors.New("请在写作台选择需要修改的内容")
 	}
 	if q.Task == "续写" && q.Selection == nil && len(c.Blocks) > 0 {
-		data["章末"] = c.Blocks[len(c.Blocks)-1].Text
+		for i := len(c.Blocks) - 1; i >= 0; i-- {
+			if strings.TrimSpace(c.Blocks[i].Text) != "" {
+				data["章末"] = c.Blocks[i].Text
+				break
+			}
+		}
 	}
 	memory := q.Task == "前情摘要" || q.Task == "一致性检查"
+	if q.Observer == "作者" && !memory && !q.SkipPlan {
+		if c.Outline != "" {
+			data["章纲"] = c.Outline
+		}
+		if ok, err := hasPlans(db); err != nil {
+			return "", err
+		} else if ok {
+			keys := map[string]string{"总纲": "总纲", "卷/" + c.Volume: "卷纲", "场景/" + c.ID: "场景规划"}
+			rows, err := db.Query("SELECT scope,body FROM writing_plans WHERE scope IN ('总纲',?,?)", "卷/"+c.Volume, "场景/"+c.ID)
+			if err != nil {
+				return "", err
+			}
+			for rows.Next() {
+				var key, body string
+				if err = rows.Scan(&key, &body); err != nil {
+					rows.Close()
+					return "", err
+				}
+				data[keys[key]] = body
+			}
+			if err = rows.Err(); err != nil {
+				return "", err
+			}
+		}
+		if q.Task == "续写" && q.Selection == nil && data["章末"] == "" {
+			var end string
+			err = db.QueryRow(`SELECT substr(b.value->>'text',-500) FROM sections s JOIN story_finals f ON s.id=f.chapter AND f.stale=0
+				JOIN revisions r ON r.id=f.revision,json_each(r.blocks_json) b
+				WHERE s.sort_key=(SELECT sort_key-1 FROM sections WHERE id=?) AND trim(b.value->>'text')<>'' ORDER BY b.key DESC LIMIT 1`, c.ID).Scan(&end)
+			if err != nil && err != sql.ErrNoRows {
+				return "", err
+			}
+			if end != "" {
+				data["上一章结尾"] = end
+			}
+		}
+	}
 	if memory {
 		if q.Selection != nil || len(q.Refs) > 0 {
 			return "", errors.New("SCOPE_DENIED 智能记忆任务不接受选区或素材卡")
@@ -148,10 +202,6 @@ func (a *App) compose(q AIRequest, p Provider, info *AIPreview) (string, error) 
 		return "", e
 	}
 	if len(q.Refs) > 0 {
-		db, e := a.project(q.ProjectID)
-		if e != nil {
-			return "", e
-		}
 		refs, e := libraryContext(db, q.Refs, p.URL+" · "+p.Model)
 		if e != nil {
 			return "", e

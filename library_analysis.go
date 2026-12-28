@@ -249,12 +249,18 @@ func (j *libraryJobs) discard(id string) {
 
 func (r *AnalysisRun) analyze(ctx context.Context, paras []string, kind string, python bool, source string) {
 	pattern := analysisPatterns[kind]
-	words, count, index := 0, 0, 0
+	words, count := 0, 0
+	var density [3]int
+	samples := [3]int{-1, -1, -1}
 	for i, line := range paras {
 		words += utf8.RuneCountInString(line)
 		hits := len(pattern.FindAllStringIndex(line, -1))
-		if hits > 0 && count == 0 {
-			index = i
+		if hits > 0 {
+			part := 3 * i / len(paras)
+			density[part] += hits
+			if samples[part] < 0 {
+				samples[part] = i
+			}
 		}
 		count += hits
 		if ctx.Err() != nil {
@@ -289,11 +295,24 @@ func (r *AnalysisRun) analyze(ctx context.Context, paras []string, kind string, 
 		r.Warning = "分析超时，请缩短本章后重试"
 		return
 	}
-	sample := []rune(paras[index])
-	if len(sample) > 160 {
-		sample = append(sample[:160], '…')
+	if count == 0 {
+		samples[0] = 0
 	}
-	r.Evidence = fmt.Sprintf("%s · %s · 第 %d 段\n%s", source, r.Chapter, index+1, string(sample))
+	if count > 0 && len(paras) >= 3 {
+		r.Body += fmt.Sprintf(" 按段落位置统计，前段 %d 处、中段 %d 处、后段 %d 处。", density[0], density[1], density[2])
+	}
+	var evidence []string
+	for _, index := range samples {
+		if index < 0 {
+			continue
+		}
+		sample := []rune(paras[index])
+		if len(sample) > 160 {
+			sample = append(sample[:160], '…')
+		}
+		evidence = append(evidence, fmt.Sprintf("%s · %s · 第 %d 段\n%s", source, r.Chapter, index+1, string(sample)))
+	}
+	r.Evidence = strings.Join(evidence, "\n\n")
 	r.Status = "completed"
 }
 

@@ -227,12 +227,14 @@ type CharacterChange struct {
 }
 
 type CharacterGrowth struct {
-	Changes []CharacterChange `json:"changes"`
-	Events  []CharacterMoment `json:"events"`
+	Changes   []CharacterChange `json:"changes"`
+	Events    []CharacterMoment `json:"events"`
+	Relations []CharacterMoment `json:"relations"`
 }
 
 func (a *App) CompareCharacter(p, from, to, who, id string) (CharacterGrowth, error) {
 	diff := CharacterGrowth{Changes: []CharacterChange{}, Events: []CharacterMoment{}}
+	diff.Relations = []CharacterMoment{}
 	db, err := a.project(p)
 	if err != nil {
 		return diff, err
@@ -275,11 +277,16 @@ func (a *App) CompareCharacter(p, from, to, who, id string) (CharacterGrowth, er
 			return diff, err
 		}
 		names := map[string]string{}
+		skills := map[string]bool{}
 		for _, v := range items {
 			names[v.ID] = v.Name
+			if v.Left == id && v.Name == "习得" && v.Status == "已确认" && !v.Stale {
+				skills[v.Right] = true
+			}
 		}
 		for _, v := range items {
-			if v.ID != id && v.Left != id && v.Right != id {
+			counter := v.Kind == "关系" && (v.Name == "克制" || v.Layer == "技能克制") && v.Name != "习得" && (skills[v.Left] || skills[v.Right])
+			if v.ID != id && v.Left != id && v.Right != id && !counter {
 				continue
 			}
 			if v.ID == id && v.Kind != "人物" {
@@ -300,7 +307,7 @@ func (a *App) CompareCharacter(p, from, to, who, id string) (CharacterGrowth, er
 	}
 	// 只在事件发生或披露的章节查验可见性，保留期间已经结束的经历。
 	rows, err := tx.Query(`SELECT body FROM story_entries e JOIN sections s ON e.chapter=s.id
-	 WHERE json_extract(body,'$.kind')='事件' AND s.sort_key<=(SELECT sort_key FROM sections WHERE id=?) ORDER BY s.sort_key,e.rowid`, to)
+	 WHERE json_extract(body,'$.kind') IN ('事件','关系') AND s.sort_key<=(SELECT sort_key FROM sections WHERE id=?) ORDER BY s.sort_key,e.rowid`, to)
 	if err != nil {
 		return diff, err
 	}
@@ -315,7 +322,7 @@ func (a *App) CompareCharacter(p, from, to, who, id string) (CharacterGrowth, er
 		if err = json.Unmarshal([]byte(raw), &ev); err != nil {
 			return diff, err
 		}
-		if !slices.Contains(ev.People, id) {
+		if !slices.Contains(ev.People, id) && ev.Left != id && ev.Right != id {
 			continue
 		}
 		when := ev.From
@@ -339,20 +346,33 @@ func (a *App) CompareCharacter(p, from, to, who, id string) (CharacterGrowth, er
 		if err != nil {
 			return diff, err
 		}
+		names := map[string]string{}
+		for _, v := range list {
+			names[v.ID] = v.Name
+		}
 		for _, ev := range list {
 			key := [2]string{ev.ID, ev.From}
-			if ev.Kind != "事件" || seen[key] || !slices.Contains(ev.People, id) || order[ev.From] <= order[from] {
+			relation := ev.Kind == "关系" && (ev.Left == id || ev.Right == id)
+			if (!relation && (ev.Kind != "事件" || !slices.Contains(ev.People, id))) || seen[key] || order[ev.From] <= order[from] {
 				continue
 			}
-			m, err := moment(ev, nil)
+			m, err := moment(ev, names)
 			if err != nil {
 				return diff, err
 			}
 			seen[key] = true
+			if relation {
+				if ev.To != "" {
+					m.Name += fmt.Sprintf("（至第 %d 章）", order[ev.To])
+				}
+				diff.Relations = append(diff.Relations, m)
+				continue
+			}
 			diff.Events = append(diff.Events, m)
 		}
 	}
 	slices.SortStableFunc(diff.Events, func(a, b CharacterMoment) int { return order[a.From] - order[b.From] })
+	slices.SortStableFunc(diff.Relations, func(a, b CharacterMoment) int { return order[a.From] - order[b.From] })
 	for _, k := range keys {
 		before, after := stages[0][k], stages[1][k]
 		if before == after {

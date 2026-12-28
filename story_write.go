@@ -75,7 +75,7 @@ func (a *App) saveStory(p string, e StoryEntry, kind string) (StoryEntry, error)
 	if err != nil {
 		return e, err
 	}
-	tx, err := db.Begin()
+	tx, err := beginEdit(db)
 	if err != nil {
 		return e, err
 	}
@@ -250,7 +250,7 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 		return validateStoryEdges(tx, order, e.From)
 	}
 	if e.Kind == "人物" {
-		return checkMergeTiming(tx)
+		return checkStoryTiming(tx)
 	}
 	return nil
 }
@@ -410,7 +410,7 @@ func (a *App) MergeCharacters(p, c, src, dst, alias, detail, token string) error
 	if err != nil {
 		return err
 	}
-	tx, err := db.Begin()
+	tx, err := beginEdit(db)
 	if err != nil {
 		return err
 	}
@@ -452,6 +452,31 @@ type UndoMergeImpact struct {
 	Token   string `json:"token"`
 	Chapter string `json:"chapter"`
 	Name    string `json:"name"`
+}
+
+func checkStoryTiming(tx *sql.Tx) error {
+	if err := checkMergeTiming(tx); err != nil {
+		return err
+	}
+	var pos int
+	var name string
+	err := tx.QueryRow(`SELECT s.sort_key,e.body->>'name' FROM story_entries e JOIN sections s ON s.id=e.chapter
+	LEFT JOIN sections last ON last.id=e.body->>'to'
+	WHERE last.sort_key<s.sort_key OR EXISTS (
+		SELECT 1 FROM json_each(e.body,'$.people') p WHERE p.value IS NOT NULL AND NOT EXISTS (
+			SELECT 1 FROM story_entries h LEFT JOIN sections finish ON finish.id=h.body->>'to'
+			WHERE h.id=p.value AND h.body->>'kind'='人物' AND h.chapter=(
+				SELECT v.chapter FROM story_entries v JOIN sections c ON c.id=v.chapter
+				WHERE v.id=p.value AND c.sort_key<=s.sort_key ORDER BY c.sort_key DESC LIMIT 1)
+			AND (coalesce(h.body->>'to','')='' OR finish.sort_key>=s.sort_key)))
+	ORDER BY s.sort_key LIMIT 1`).Scan(&pos, &name)
+	if err == sql.ErrNoRows {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	return fmt.Errorf("第 %d 章《%s》的结束章早于生效章，或参与人当时不在有效期内", pos, name)
 }
 
 // 与 storySnapshot 一致，先找生效点当时的最新档案，再判断结束章，不能回退到已被替代的旧版本。
@@ -509,7 +534,7 @@ func (a *App) UndoMerge(p, dst, token string) error {
 	if err != nil {
 		return err
 	}
-	tx, err := db.Begin()
+	tx, err := beginEdit(db)
 	if err != nil {
 		return err
 	}

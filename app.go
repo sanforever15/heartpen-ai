@@ -317,6 +317,23 @@ func (a *App) CloseProject() {
 	a.active = ""
 	a.mu.Unlock()
 }
+func beginEdit(db *sql.DB) (*sql.Tx, error) {
+	tx, err := db.Begin()
+	if err != nil {
+		return nil, err
+	}
+	var active bool
+	err = tx.QueryRow("SELECT status='在写' FROM project_meta").Scan(&active)
+	if err != nil || !active {
+		tx.Rollback()
+		if err == nil {
+			err = errors.New("请先还原作品再编辑")
+		}
+		return nil, err
+	}
+	return tx, nil
+}
+
 func (a *App) UpdateProject(p Project) error {
 	if !validProject(p) {
 		return errors.New("请检查作品信息")
@@ -325,8 +342,15 @@ func (a *App) UpdateProject(p Project) error {
 	if e != nil {
 		return e
 	}
-	_, e = db.Exec("UPDATE project_meta SET title=?,genre=?,summary=?,mode=?,target=?,edited=?", strings.TrimSpace(p.Title), p.Genre, p.Summary, p.Mode, p.Target, nowText())
-	return e
+	tx, e := beginEdit(db)
+	if e != nil {
+		return e
+	}
+	defer tx.Rollback()
+	if _, e = tx.Exec("UPDATE project_meta SET title=?,genre=?,summary=?,mode=?,target=?,edited=?", strings.TrimSpace(p.Title), p.Genre, p.Summary, p.Mode, p.Target, nowText()); e != nil {
+		return e
+	}
+	return tx.Commit()
 }
 func (a *App) SetProjectStatus(id, status string) error {
 	if status != "在写" && status != "归档" && status != "回收站" {

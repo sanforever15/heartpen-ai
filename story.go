@@ -241,7 +241,8 @@ func storySnapshot(db storyReader, chapter, observer string) ([]StoryEntry, erro
 		people := []string{}
 		for _, who := range e.People {
 			person := resolve(who)
-			if visible[person] && !slices.Contains(people, person) {
+			// 作者回看历史事件时保留已退场者，避免修改说明时丢失原参与人。
+			if (observer == "作者" || visible[person]) && !slices.Contains(people, person) {
 				people = append(people, person)
 			}
 		}

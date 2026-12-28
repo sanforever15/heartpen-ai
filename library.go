@@ -83,7 +83,13 @@ func (a *App) SearchCatalog(book, q string, online bool) (CatalogResult, error) 
 	if err != nil {
 		return result, err
 	}
-	rows, err := db.Query(`SELECT id,title,author,edition,origin,star FROM catalog_entries WHERE instr(lower(title||' '||author||' '||edition),lower(?))>0 ORDER BY star DESC,rowid DESC`, q)
+	terms, err := json.Marshal(strings.Fields(q))
+	if err != nil {
+		return result, err
+	}
+	rows, err := db.Query(`SELECT id,title,author,edition,origin,star FROM catalog_entries WHERE NOT EXISTS (
+		SELECT 1 FROM json_each(?) term WHERE instr(lower(title||' '||author||' '||edition||' '||origin),lower(term.value))=0
+	) ORDER BY star DESC,rowid DESC`, string(terms))
 	if err != nil {
 		return result, err
 	}

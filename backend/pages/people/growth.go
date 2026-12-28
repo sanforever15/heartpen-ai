@@ -153,6 +153,10 @@ func (a *People) CompareCharacter(p, from, to, who, id string) (CharacterGrowth,
 	seen := map[[2]string]bool{}
 	for when := range candidates {
 		list, err := store.StorySnapshot(tx, when, who)
+		// 起止章已经校验，只跳过观察者退场期间的经历。
+		if errors.Is(err, store.ErrObserverUnavailable) {
+			continue
+		}
 		if err != nil {
 			return diff, err
 		}

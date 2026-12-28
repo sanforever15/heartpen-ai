@@ -56,6 +56,9 @@ func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block
 	}
 	var next []store.Block
 	if q.Task == "续写" {
+		if !slices.ContainsFunc(selected, func(n int) bool { return models.HasVisibleText(lines[n]) }) {
+			return nil, errors.New("请至少选择一段含可见文字的续写稿")
+		}
 		idx := j + 1
 		if q.Selection != nil && to < len(b[j].Text) {
 			b = append(b[:j+1:j+1], append([]store.Block{{ID: store.NewID(), Text: b[j].Text[to:]}}, b[j+1:]...)...)
@@ -381,7 +384,7 @@ func (a *AI) RejectCandidate(project, id string, selected []int) error {
 
 // 只核对生成时选用的上下文，正文版本与素材授权仍单独检查。
 func changedScope(tx *sql.Tx, r AIRun, c creation.Chapter) (string, error) {
-	if r.Scope == "" {
+	if r.Scope == "" && !r.Request.History {
 		return "", nil // 早期候选没有上下文记录。
 	}
 	q := r.Request
@@ -398,6 +401,26 @@ func changedScope(tx *sql.Tx, r AIRun, c creation.Chapter) (string, error) {
 		return "", err
 	}
 	scope := memory.ContextScope(story, facts, data)
+	// 只检查当时实际放入提示词的回复。新对话和因窗口限制被裁掉的轮次不影响旧稿。
+	if q.History && r.HistoryIDs == nil {
+		return scope, nil // 旧版未记录引用轮次，请作者核对。
+	}
+	if len(r.HistoryIDs) > 0 {
+		ids, err := json.Marshal(r.HistoryIDs)
+		if err != nil {
+			return "", err
+		}
+		var changes string
+		err = tx.QueryRow(`SELECT json_group_array(json_array(h.value, r.data->>'status', r.data->>'undone', r.data->>'rejected') ORDER BY h.key)
+			FROM json_each(?) h LEFT JOIN ai_runs r ON r.id=h.value
+			WHERE r.data->>'status' IS NOT 'completed' OR r.data->>'undone' OR json_array_length(r.data,'$.rejected')>0`, string(ids)).Scan(&changes)
+		if err != nil {
+			return "", err
+		}
+		if changes != "[]" {
+			return fmt.Sprintf("%x", sha256.Sum256([]byte(r.ID+scope+changes))), nil
+		}
+	}
 	if scope == r.Scope {
 		return "", nil
 	}

@@ -35,6 +35,35 @@ func TestAIChangeRestore(t *testing.T) {
 	}
 }
 
+func TestBlankContinuationKeepsFinal(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 1)
+	ch := testutil.MemoryFinal(t, a, p, ids[0], "风起。")
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Text: "雨落。\n\n　\u200b\n天晴。", Request: models.AIRequest{ProjectID: p, ChapterID: ch.ID, Version: ch.Version, Observer: "作者", Task: "续写"}}
+	raw, err := json.Marshal(r)
+	testutil.Must(t, err)
+	_, err = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, ch.ID, string(raw))
+	testutil.Must(t, err)
+	for _, pick := range [][]int{{1}, {2}, {1, 2}} {
+		if _, err = a.ApplyChange(p, r.ID, ch.Version, pick, store.NewID()); err == nil {
+			t.Fatal("空白续写被采纳", pick)
+		}
+	}
+	current, err := a.ReadChapter(p, ch.ID)
+	testutil.Must(t, err)
+	s, err := a.GetSummary(p, ch.ID, "作者")
+	testutil.Must(t, err)
+	if current.Version != ch.Version || !slices.Equal(ch.Blocks, current.Blocks) || s.Current != ch.RevisionID || s.Stale {
+		t.Fatal("定稿或摘要被改动", current, s)
+	}
+	got, err := a.ApplyChange(p, r.ID, ch.Version, []int{0, 1, 3}, store.NewID())
+	testutil.Must(t, err)
+	if len(got.Blocks) != 4 || got.Blocks[2].Text != "" || got.Blocks[3].Text != "天晴。" {
+		t.Fatal("续写排版丢失", got.Blocks)
+	}
+}
+
 func TestBlankParagraphProtection(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 1)
 	old, err := a.SaveDraft(p, c[0], 0, []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "重要原文"}, {ID: "c", Text: "丙"}}, store.NewID())

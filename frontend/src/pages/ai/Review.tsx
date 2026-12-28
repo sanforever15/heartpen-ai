@@ -23,7 +23,8 @@ export function Candidates({ plot }: { plot: boolean }) {
   const grouped = editing && lines.length !== original.length
   const visible = /[\p{L}\p{N}\p{P}\p{S}]/u
   const blank = (i:number) => editing && !grouped && !visible.test(lines[i]) && visible.test(original[i])
-  const blocked = selected.some(blank)
+  const emptyContinuation = q?.task === '续写' && selected.length > 0 && !selected.some(i => visible.test(lines[i] ?? ''))
+  const blocked = emptyContinuation || selected.some(blank)
   const fail = e => showToast(String(e))
   function load() {
     api.ListCandidates(book, chapter.id).then(rows => setList(rows.filter(row =>
@@ -106,17 +107,17 @@ export function Candidates({ plot }: { plot: boolean }) {
         {!r.undone && <button className="btn" disabled={busy} onClick={previewUndo}>预览撤销</button>}
       </div> : <div className="row gap wrap">
         <button className="btn primary" disabled={busy || blocked || !selected.length || grouped && selected.length!==lines.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : '采纳所选段落'}</button>
-        {blocked && <span role="status">请取消勾选空白候选，保留对应原文。</span>}
+        {blocked && <span role="status">{emptyContinuation ? '请至少选择一段含可见文字的续写稿。' : '请取消勾选空白候选，保留对应原文。'}</span>}
         {!grouped && <button className="btn" disabled={busy || !selected.length} onClick={()=>reject(selected)}>拒绝所选</button>}
         {grouped && <span className="sm muted">原文与候选段数不同，只能整组处理。</span>}
         <button className="btn" disabled={busy} onClick={()=>reject(remaining)}>拒绝整稿</button>
         <span className="sm muted">拒绝后仅供查阅，此轮不再作为历史发送。</span>
       </div>}
     </section>
-    {scope && <Modal title="创作上下文已变化" onClose={() => setScope('')}
+    {scope && <Modal title="请重新核对候选稿" onClose={() => setScope('')}
       footer={<><button className="btn" onClick={() => setScope('')}>返回核对</button>
         <button className="btn primary" disabled={busy} onClick={() => commit(false, scope)}>仍然采纳所选内容</button></>}>
-      <p className="callout warn">生成后，相关规划、人物、设定或前情已有变化。请核对以下内容是否仍符合当前剧情。</p>
+      <p className="callout warn">相关规划、人物、设定或前情可能已有变化。{q.history && '引用的历史回复也可能已被拒绝、撤销或无法核对。'}请确认以下内容仍符合当前剧情。</p>
       <p style={pre}>{lines.filter((_, i) => selected.includes(i)).join('\n')}</p>
     </Modal>}
     {impact?.id === r.id && <Modal title={'撤销采纳 · 当前稿 v' + impact.version} onClose={() => setImpact(undefined)}

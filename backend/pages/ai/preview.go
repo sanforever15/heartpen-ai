@@ -146,7 +146,8 @@ func addPlans(db store.StoryReader, q models.AIRequest, c creation.Chapter, data
 func (a *AI) PreviewContext(q models.AIRequest) (models.AIPreview, error) {
 	a.Models.Jobs.Lock()
 	defer a.Models.Jobs.Unlock()
-	var v models.AIPreview
+	// 空列表表示没有引用历史，区别于未记录引用轮次的旧候选。
+	v := models.AIPreview{HistoryIDs: []string{}}
 	p, e := models.LookupProvider(a.Models, q.ProviderID)
 	if e != nil {
 		return v, e

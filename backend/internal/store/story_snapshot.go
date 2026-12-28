@@ -111,6 +111,8 @@ func StoryOrder(db StoryReader) (map[string]int, error) {
 const obsoleteFinal = `r.source='定稿' AND NOT EXISTS(
 	SELECT 1 FROM story_finals f WHERE f.chapter=r.chapter_id AND f.revision=r.id AND f.stale=0)`
 
+var ErrObserverUnavailable = errors.New("本章没有该人物的有效档案，请重新选择观察者")
+
 func StorySnapshot(db StoryReader, chapter, observer string) ([]StoryEntry, error) {
 	order, err := StoryOrder(db)
 	if err != nil {
@@ -182,7 +184,7 @@ func StorySnapshot(db StoryReader, chapter, observer string) ([]StoryEntry, erro
 		visible[id] = true
 	}
 	if observer != "作者" && observer != "读者" && (!visible[observer] || latest[observer].Kind != "人物") {
-		return nil, errors.New("本章没有该人物的有效档案，请重新选择观察者")
+		return nil, ErrObserverUnavailable
 	}
 	merged, err := db.Query("SELECT src,dst,chapter,body FROM story_merges")
 	if err != nil {

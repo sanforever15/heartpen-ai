@@ -34,6 +34,7 @@ type AIRun struct {
 	Applied     int              `json:"applied"`
 	Undone      bool             `json:"undone"`
 	Scope       string           `json:"scope"`
+	HistoryIDs  []string         `json:"historyIds"`
 }
 
 func (a *AI) StartRun(id, token, op string) (string, error) {
@@ -75,14 +76,15 @@ func (a *AI) StartRun(id, token, op string) (string, error) {
 	if e != nil {
 		return "", e
 	}
-	prompt, e := Prompt(a, q, p)
+	var current models.AIPreview
+	prompt, e := a.compose(q, p, &current)
 	if e != nil {
 		return "", e
 	}
-	if prompt != v.Prompt || v.Destination != p.URL+" · "+p.Model {
+	if prompt != v.Prompt || !slices.Equal(current.HistoryIDs, v.HistoryIDs) || v.Destination != p.URL+" · "+p.Model {
 		return "", expired
 	}
-	r := AIRun{ID: store.NewID(), Request: q, Destination: v.Destination, Stamp: store.NowText(), Status: "running", Seq: 1, Scope: v.Scope}
+	r := AIRun{ID: store.NewID(), Request: q, Destination: v.Destination, Stamp: store.NowText(), Status: "running", Seq: 1, Scope: v.Scope, HistoryIDs: v.HistoryIDs}
 	if e = models.Reserve(a.Models, r.ID, q.ProjectID, q.Task, p, v.Input, q.Limit); e != nil {
 		return "", e
 	}
@@ -116,8 +118,12 @@ func Generate(a *AI, ctx context.Context, db *sql.DB, r AIRun, p models.Provider
 	emit("started", nil)
 	// 出站前再次核验排队期间可能发生变化的授权。
 	a.Models.Jobs.Lock()
-	fresh, check := Prompt(a, r.Request, p)
-	if check != nil || fresh != prompt || ctx.Err() != nil {
+	matchesPreview := func(provider models.Provider) bool {
+		var current models.AIPreview
+		text, err := a.compose(r.Request, provider, &current)
+		return err == nil && text == prompt && slices.Equal(current.HistoryIDs, r.HistoryIDs)
+	}
+	if !matchesPreview(p) || ctx.Err() != nil {
 		r.Seq++
 		r.Status, r.Error = "failed", "预览或授权已变化，已阻止发送"
 		if ctx.Err() != nil {
@@ -143,8 +149,7 @@ func Generate(a *AI, ctx context.Context, db *sql.DB, r AIRun, p models.Provider
 		if e != nil || !latest.Enabled || latest.URL != p.URL || latest.Model != p.Model || a.Store.Offline() {
 			return false
 		}
-		text, e := Prompt(a, r.Request, latest)
-		return e == nil && text == prompt
+		return matchesPreview(latest)
 	}
 	in, out, e := models.StreamModel(ctx, p, key, prompt, r.Request.Limit, allowed, func(chunk string) error {
 		a.Models.Jobs.Lock()

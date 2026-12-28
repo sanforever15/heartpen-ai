@@ -100,6 +100,7 @@ func (a *AI) fitContext(q models.AIRequest, p models.Provider, info *models.AIPr
 				info.Clipped = true
 				break
 			}
+			info.HistoryIDs = append(info.HistoryIDs, r.ID)
 			info.Turns++
 		}
 		if e = rows.Err(); e != nil {

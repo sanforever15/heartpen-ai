@@ -10,6 +10,40 @@ import (
 	"heartpen-ai/pages/creation"
 )
 
+func TestGrowthObserverGap(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 3)
+	eye, err := a.SaveCharacter(p, store.StoryEntry{Name: "行者", From: c[0], To: c[0]})
+	testutil.Must(t, err)
+	eye.From, eye.To = c[2], ""
+	_, err = a.SaveCharacter(p, eye)
+	testutil.Must(t, err)
+	hero, err := a.SaveCharacter(p, store.StoryEntry{Name: "船长", From: c[0], Known: map[string]string{eye.ID: c[0]}})
+	testutil.Must(t, err)
+	hero.From, hero.Detail = c[2], "学会航海"
+	_, err = a.SaveCharacter(p, hero)
+	testutil.Must(t, err)
+	for _, event := range []store.StoryEntry{
+		{Name: "密会", From: c[1], People: []string{hero.ID}},
+		{Name: "启航", From: c[2], People: []string{hero.ID}, Known: map[string]string{eye.ID: c[2]}},
+	} {
+		_, err = a.SaveEvent(p, event)
+		testutil.Must(t, err)
+	}
+	g, err := a.CompareCharacter(p, c[0], c[2], eye.ID, hero.ID)
+	testutil.Must(t, err)
+	if len(g.Changes) != 1 || g.Changes[0].After.Detail != hero.Detail || len(g.Events) != 1 || g.Events[0].Name != "启航" {
+		t.Fatal(g)
+	}
+	g, err = a.CompareCharacter(p, c[0], c[2], "作者", hero.ID)
+	testutil.Must(t, err)
+	if len(g.Events) != 2 {
+		t.Fatal("作者缺失经历", g)
+	}
+	if _, err = a.CompareCharacter(p, c[1], c[2], eye.ID, hero.ID); err == nil {
+		t.Fatal("起点观察者无效时不应允许对比")
+	}
+}
+
 func TestWorldGrowthPreservesHistoricalEvidence(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 3)
 	var hero store.StoryEntry

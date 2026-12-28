@@ -44,6 +44,7 @@ type AIPreview struct {
 	Currency    string    `json:"currency"`
 	Expires     time.Time `json:"-"`
 	Turns       int       `json:"turns"`
+	HistoryIDs  []string  `json:"-"`
 	Clipped     bool      `json:"clipped"`
 	Scope       string    `json:"-"`
 }

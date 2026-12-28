@@ -59,6 +59,56 @@ func TestIncompleteRewrite(t *testing.T) {
 	}
 }
 
+func TestDialogueDependencies(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 1)
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"红莲。\\n晚风。\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
+	}))
+	defer s.Close()
+	pr, err := a.SaveProvider(models.Provider{Channel: "local", URL: s.URL, Model: "test", Enabled: true, Currency: "CNY"}, "")
+	testutil.Must(t, err)
+	q := models.AIRequest{ProjectID: p, ChapterID: c[0], Task: "续写", ProviderID: pr.ID, Observer: "作者", Limit: 100}
+	var ids []string
+	for i := 0; i < 3; i++ {
+		q.History = i < 2
+		v, err := a.PreviewContext(q)
+		testutil.Must(t, err)
+		q.Thread = v.Request.Thread
+		if v.Turns != []int{0, 1, 0}[i] {
+			t.Fatal("引用历史轮数不符", i, v.Turns)
+		}
+		id, err := a.StartRun(v.ID, v.Token, store.NewID())
+		testutil.Must(t, err)
+		a.Models.Jobs.WG.Wait()
+		ids = append(ids, id)
+	}
+	scope := func(id string) string {
+		value, err := a.PreviewChangeScope(p, id)
+		testutil.Must(t, err)
+		return value
+	}
+	if scope(ids[0]) != "" || scope(ids[1]) != "" {
+		t.Fatal("新增无关对话触发了确认")
+	}
+	testutil.Must(t, a.RejectCandidate(p, ids[0], []int{0}))
+	partial := scope(ids[1])
+	if partial == "" || scope(ids[2]) != "" {
+		t.Fatal("应仅提醒实际引用了被拒回复的候选")
+	}
+	if _, err = a.ApplyChange(p, ids[1], 0, []int{0}, store.NewID()); err == nil {
+		t.Fatal("直接采纳了依赖被拒回复的候选")
+	}
+	testutil.Must(t, a.RejectCandidate(p, ids[0], []int{1}))
+	if _, err = a.ApplyChangeAt(p, ids[1], 0, []int{0}, store.NewID(), partial); err == nil {
+		t.Fatal("整轮拒绝后仍接受旧确认")
+	}
+	got, err := a.ApplyChangeAt(p, ids[1], 0, []int{0}, store.NewID(), scope(ids[1]))
+	testutil.Must(t, err)
+	if got.Version != 1 || got.Blocks[1].Text != "红莲。" {
+		t.Fatal(got)
+	}
+}
+
 func TestDialogueScope(t *testing.T) {
 	a, e := desktop.Open(t.TempDir())
 	testutil.Must(t, e)

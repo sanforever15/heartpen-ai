@@ -98,7 +98,8 @@ function Import({onClose}){
     <div className="row gap"><select className="select" aria-label="文件编码" value={enc} onChange={e=>{encoding(e.target.value);set('')}}><option>UTF-8</option><option>GBK</option><option>Big5</option></select>
     <button className="btn" onClick={()=>run(async()=>{const next=await api.PreviewImport(enc);if(next&&next!==text){show([]);set(next)}})}>选择 TXT / Markdown</button></div>
     <label className="label">书名<input className="input" value={title} onChange={e=>type(e.target.value)}/></label>
-    <label><input type="checkbox" checked={split} onChange={e=>{show([]);divide(e.target.checked)}}/>按“第X章”、Chapter 或 Markdown 标题分章</label>
+    <label><input type="checkbox" checked={split} onChange={e=>{show([]);divide(e.target.checked)}}/>按章节编号或 Markdown 标题分章</label>
+    {split&&<p className="sm muted">编号可单独成行，或用空格、冒号、横线分隔标题，例如“第一章 风起”“Chapter 2 — 归来”。</p>}
     {error&&<p role="alert" className="callout bad">{error}</p>}
     {text&&!error&&<><p role="status" className="mt">{preview.length?`共 ${preview.length} 章 · 正文 ${preview.reduce((n,s)=>n+s.words,0).toLocaleString()} 字`:'正在核对分章…'}</p>
       <ol aria-label="分章预览" style={{maxHeight:190,overflow:'auto',paddingLeft:36}}>

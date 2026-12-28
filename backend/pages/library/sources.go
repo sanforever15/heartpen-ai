@@ -4,7 +4,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -26,18 +25,16 @@ func (g SourceGrant) valid() bool {
 	return err == nil && g.Expires >= time.Now().Format(time.DateOnly)
 }
 
-var chapterHeader = regexp.MustCompile(`^(?:#{1,6}\s+|第[〇零一二三四五六七八九十百千万两0-9０-９]+[章节回卷部]|(?i:chapter)\s+\d)`)
-
 func splitLibrary(text string) ([]string, [][]string) {
 	var titles []string
 	var chapters [][]string
-	for _, line := range strings.Split(strings.ReplaceAll(text, "\r", "\n"), "\n") {
+	for line := range strings.SplitSeq(strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r", "\n"), "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" {
 			continue
 		}
-		if len(line) <= 320 && chapterHeader.MatchString(line) {
-			titles = append(titles, line)
+		if title := store.ChapterTitle(line); title != "" {
+			titles = append(titles, title)
 			chapters = append(chapters, []string{})
 			continue
 		}

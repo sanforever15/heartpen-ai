@@ -5,6 +5,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -177,6 +179,8 @@ func Generate(a *AI, ctx context.Context, db *sql.DB, r AIRun, p models.Provider
 	case ctx.Err() != nil:
 		r.Status = "failed"
 		r.Error = "生成超时，重发可能重复计费"
+	case errors.Is(e, models.ErrTruncated):
+		r.Status, r.Error = "truncated", e.Error()
 	case e != nil:
 		r.Status = "failed"
 		r.Error = e.Error()
@@ -233,6 +237,9 @@ func (a *AI) runs(project, where string, args ...any) ([]AIRun, error) {
 			r.Status = "failed"
 			r.Error = "上次生成中断，请核对费用，重发可能重复计费"
 		}
+		if r.Status == "completed" && strings.TrimSpace(r.Text) == "" && r.Applied == 0 {
+			r.Status, r.Error = "failed", "模型没有返回有效文本"
+		}
 		result = append(result, r)
 	}
 	return result, rows.Err()
@@ -258,5 +265,6 @@ func (a *AI) ReadThread(project, thread string) ([]AIRun, error) {
 }
 
 func (a *AI) ListCandidates(project, chapter string) ([]AIRun, error) {
-	return a.runs(project, "WHERE chapter=? AND json_extract(data,'$.status')='completed' ORDER BY rowid DESC", chapter)
+	runs, err := a.runs(project, "WHERE chapter=? AND json_extract(data,'$.status')='completed' ORDER BY rowid DESC", chapter)
+	return slices.DeleteFunc(runs, func(r AIRun) bool { return r.Status != "completed" }), err
 }

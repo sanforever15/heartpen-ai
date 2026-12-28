@@ -149,9 +149,6 @@ func StorySnapshot(db StoryReader, chapter, observer string) ([]StoryEntry, erro
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	if observer != "作者" && observer != "读者" && latest[observer].Kind != "人物" {
-		return nil, errors.New("观察者在本章尚未登场")
-	}
 	// 两份档案均可见时才展示合并别名并重定向关联。
 	visible := map[string]bool{}
 	for id, e := range latest {
@@ -171,6 +168,9 @@ func StorySnapshot(db StoryReader, chapter, observer string) ([]StoryEntry, erro
 			}
 		}
 		visible[id] = true
+	}
+	if observer != "作者" && observer != "读者" && (!visible[observer] || latest[observer].Kind != "人物") {
+		return nil, errors.New("本章没有该人物的有效档案，请重新选择观察者")
 	}
 	merged, err := db.Query("SELECT src,dst,chapter,body FROM story_merges")
 	if err != nil {

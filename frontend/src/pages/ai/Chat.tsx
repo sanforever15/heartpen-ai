@@ -186,7 +186,7 @@ function Chat({ compact = false }) {
       </div>
     </div>
     {pair.length===2&&pair.every(id=>messages.some(r=>r.id===id))&&<Drawer title="同一指令 · 模型对照" width={880} onClose={()=>compare([])}>
-      <div className="grid g2">{pair.map(id=>{const r=messages.find(x=>x.id===id);return <section className="card" key={id}><h4 style={pre}>{r.destination}</h4><p style={pre}>{r.text||r.error||'生成中…'}</p></section>})}</div>
+      <div className="grid g2">{pair.map(id=>{const r=messages.find(x=>x.id===id);return <section className="card" key={id}><h4 style={pre}>{r.destination}</h4><p style={pre}>{r.text || (!r.error && '生成中…')}</p>{r.error && <p role="status" className="callout warn">{r.error}</p>}</section>})}</div>
     </Drawer>}
     {preview && <Drawer title="发送前预览" width={540} onClose={() => !busy && setPreview(null)} sub={chapter.title + ' · v' + preview.request.version + ' · 5 分钟内有效'}
       footer={<><button className="btn" disabled={busy} onClick={() => setPreview(null)}>返回修改</button><button className="btn primary" disabled={busy} onClick={send}>确认发送</button></>}>

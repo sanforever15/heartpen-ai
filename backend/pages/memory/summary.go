@@ -36,6 +36,11 @@ func (a *Memory) GetSummary(p, c, who string) (StorySummary, error) {
 	if err != nil {
 		return s, err
 	}
+	if who != "作者" && who != "读者" {
+		if _, err = store.StorySnapshot(db, c, who); err != nil {
+			return s, err
+		}
+	}
 	err = db.QueryRow(`SELECT coalesce(s.revision,''),coalesce(s.body,''),coalesce(s.locked,0),coalesce(s.stale,0),coalesce(s.updated,''),
  CASE WHEN f.stale=0 THEN f.revision ELSE '' END FROM story_finals f LEFT JOIN summaries s ON f.chapter=s.chapter AND s.observer=? WHERE f.chapter=?`, who, c).Scan(&s.Revision, &s.Text, &s.Locked, &s.Stale, &s.Updated, &s.Current)
 	if err != nil && err != sql.ErrNoRows {
@@ -87,12 +92,8 @@ func (a *Memory) SaveSummary(p string, s StorySummary) error {
 	}
 	defer tx.Rollback()
 	if s.Observer != "作者" && s.Observer != "读者" {
-		entries, err := store.StorySnapshot(tx, s.Chapter, "作者")
-		if err != nil {
+		if _, err := store.StorySnapshot(tx, s.Chapter, s.Observer); err != nil {
 			return err
-		}
-		if person, err := store.StoryFind(entries, s.Observer); err != nil || person.Kind != "人物" {
-			return errors.New("本章没有该人物，请重新选择摘要视角")
 		}
 	}
 	if s.RunID != "" {

@@ -16,6 +16,29 @@ import (
 	"heartpen-ai/python"
 )
 
+func TestSourceChapterProse(t *testing.T) {
+	a, p, _ := testutil.StoryFixture(t, 1)
+	title, err := a.SaveBookmark(p, library.CatalogEntry{Title: "分章测试"})
+	testutil.Must(t, err)
+	const prose = "第二章的故事还没写完。"
+	text := "\ufeff## 第一章 风起\r\n" + prose + "\n第２章：靠岸\n回来了。"
+	_, err = a.AttachSource(p, title, "手稿", text, library.SourceGrant{Holder: "作者", Basis: "自写", Local: true, Training: true})
+	testutil.Must(t, err)
+	entry, err := a.GetCatalogEntry(p, title)
+	testutil.Must(t, err)
+	src := entry.Sources[0]
+	rows, err := a.PreviewSections(text, true)
+	testutil.Must(t, err)
+	if len(rows) != 2 || len(src.Chapters) != 2 || rows[0].Title != src.Chapters[0] || rows[1].Title != src.Chapters[1] {
+		t.Fatal(rows, src.Chapters)
+	}
+	info, err := a.PreviewTraining(p, src.ID, src.Revision)
+	testutil.Must(t, err)
+	if info.Count != 2 || info.Sample != prose {
+		t.Fatal(info)
+	}
+}
+
 func TestGrantRequiresConfirmation(t *testing.T) {
 	a, p, _ := testutil.StoryFixture(t, 1)
 	id, err := a.SaveBookmark(p, library.CatalogEntry{Title: "书目"})

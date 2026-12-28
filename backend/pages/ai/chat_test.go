@@ -2,6 +2,9 @@ package ai_test
 
 import (
 	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 
@@ -13,6 +16,46 @@ import (
 	"heartpen-ai/pages/memory"
 	"heartpen-ai/pages/models"
 )
+
+func TestIncompleteRewrite(t *testing.T) {
+	for _, tc := range []struct{ text, reason, status string }{
+		{" 　 ", "stop", "failed"},
+		{"光线刚刚", "length", "truncated"},
+		{"完整改稿。", "stop", "completed"},
+	} {
+		t.Run(tc.status, func(t *testing.T) {
+			a, p, c := testutil.StoryFixture(t, 1)
+			s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q},\"finish_reason\":%q}]}\n\ndata: [DONE]\n\n", tc.text, tc.reason)
+			}))
+			defer s.Close()
+			pr, err := a.SaveProvider(models.Provider{Channel: "local", Model: "test", Enabled: true, Currency: "CNY", URL: s.URL}, "")
+			testutil.Must(t, err)
+			ch, err := a.SaveDraft(p, c[0], 0, []store.Block{{ID: "a", Text: "原稿。"}}, store.NewID())
+			testutil.Must(t, err)
+			v, err := a.PreviewContext(models.AIRequest{ProjectID: p, ChapterID: c[0], ProviderID: pr.ID, Task: "改写", Observer: "作者", Version: ch.Version, Limit: 64, Selection: &models.AISelection{First: "a", Last: "a", To: 3, Text: "原稿。"}})
+			testutil.Must(t, err)
+			id, err := a.StartRun(v.ID, v.Token, store.NewID())
+			testutil.Must(t, err)
+			a.Models.Jobs.WG.Wait()
+			run, err := a.GetRun(p, id)
+			testutil.Must(t, err)
+			list, err := a.ListCandidates(p, c[0])
+			testutil.Must(t, err)
+			_, applyErr := a.ApplyChange(p, id, ch.Version, []int{0}, store.NewID())
+			got, err := a.ReadChapter(p, c[0])
+			testutil.Must(t, err)
+			ok := tc.status == "completed"
+			want := "原稿。"
+			if ok {
+				want = tc.text
+			}
+			if run.Status != tc.status || (len(list) == 1) != ok || (applyErr == nil) != ok || got.Blocks[0].Text != want || !ok && run.Error == "" {
+				t.Fatalf("状态 %s，候选 %d，采纳 %v，正文 %q", run.Status, len(list), applyErr, got.Blocks[0].Text)
+			}
+		})
+	}
+}
 
 func TestDialogueScope(t *testing.T) {
 	a, e := desktop.Open(t.TempDir())

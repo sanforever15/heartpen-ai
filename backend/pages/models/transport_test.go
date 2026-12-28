@@ -98,6 +98,23 @@ func TestModelStream(t *testing.T) {
 	}
 }
 
+func TestModelStopReasons(t *testing.T) {
+	for _, tc := range []struct {
+		channel, data string
+		want          error
+	}{
+		{"claude", "data: {\"type\":\"message_start\",\"message\":{\"usage\":{\"input_tokens\":6}}}\n\ndata: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"海\"}}\n\ndata: {\"type\":\"message_delta\",\"delta\":{\"stop_reason\":\"max_tokens\"},\"usage\":{\"output_tokens\":1}}\n\ndata: {\"type\":\"message_stop\"}\n\n", models.ErrTruncated},
+		{"openai", "data: {\"choices\":[{\"delta\":{\"content\":\"海\"},\"finish_reason\":\"length\"}]}\n\ndata: {\"usage\":{\"prompt_tokens\":6,\"completion_tokens\":1}}\n\ndata: [DONE]\n\n", models.ErrTruncated},
+	} {
+		s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { io.WriteString(w, tc.data) }))
+		in, out, err := models.StreamModel(context.Background(), models.Provider{URL: s.URL, Channel: tc.channel, Model: "m"}, "", "示例", 1, nil, func(string) error { return nil })
+		s.Close()
+		if err != tc.want || in != 6 || out != 1 {
+			t.Fatal(tc.channel, in, out, err)
+		}
+	}
+}
+
 func TestModelNoRedirectOrPartialSuccess(t *testing.T) {
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

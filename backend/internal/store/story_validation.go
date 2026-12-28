@@ -100,6 +100,7 @@ func StoryIssues(tx *sql.Tx) (map[string]error, error) {
 		UNION ALL SELECT m.src,m.dst,m.chapter,v.key FROM story_merges m,json_each(m.body,'$.versions') v
 	), refs(id,chapter,target,person) AS (
 		SELECT e.id,e.chapter,p.value,1 FROM story_entries e,json_each(e.body,'$.people') p WHERE p.value IS NOT NULL
+		UNION ALL SELECT json_array(e.id,e.chapter),k.value,k.key,2 FROM story_entries e,json_each(e.body,'$.known') k WHERE k.key IS NOT NULL
 		UNION ALL SELECT id,chapter,body->>'left',0 FROM story_entries WHERE body->>'kind' IN ('关系','路线')
 		UNION ALL SELECT id,chapter,body->>'right',0 FROM story_entries WHERE body->>'kind' IN ('关系','路线')
 		UNION ALL SELECT dst,coalesce(version,chapter),src,1 FROM points
@@ -128,7 +129,8 @@ func StoryIssues(tx *sql.Tx) (map[string]error, error) {
 	WHERE last.sort_key<s.sort_key
 	UNION ALL
 	SELECT json_array('引用',r.id,r.chapter,r.target),s.sort_key,
-	CASE WHEN r.person=1 AND (e.id IS NULL OR e.body->>'kind'='人物') THEN '人物合并时间异常，请核对双方档案'
+	CASE WHEN r.person=2 THEN '得知章节不在知情人的有效期内，请核对人物登场与结束章'
+	WHEN r.person=1 AND (e.id IS NULL OR e.body->>'kind'='人物') THEN '人物合并时间异常，请核对双方档案'
 	ELSE '《'||(e.body->>'name')||'》引用的档案不在有效期内' END
 	FROM refs r JOIN sections s ON s.id=r.chapter LEFT JOIN story_entries e ON e.id=r.id AND e.chapter=r.chapter
 	WHERE NOT EXISTS (

@@ -4,7 +4,6 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"regexp"
 	"strings"
 	"unicode/utf8"
 
@@ -14,9 +13,6 @@ import (
 	"heartpen-ai/internal/store"
 )
 
-var heading = regexp.MustCompile(`(?i)^(第[零〇一二三四五六七八九十百千万两0-9]+[章回节]|chapter\s+[0-9]+)`)
-var markdownHeading = regexp.MustCompile(`^#{1,6}[ \t]+`)
-
 func SplitText(text string, split bool) ([]Section, [][]store.Block, error) {
 	if len(text) > 32<<20 || !utf8.ValidString(text) || strings.ContainsRune(text, 0) || strings.TrimSpace(text) == "" {
 		return nil, nil, errors.New("文件为空、超过 32 MB 或编码有误")
@@ -25,9 +21,7 @@ func SplitText(text string, split bool) ([]Section, [][]store.Block, error) {
 	var blocks [][]store.Block
 	text = strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n"), "\r", "\n")
 	for line := range strings.SplitSeq(text, "\n") {
-		trimmed := strings.TrimSpace(line)
-		prefix := markdownHeading.FindString(trimmed)
-		title := split && (len(line) <= 512 && heading.MatchString(trimmed) || prefix != "" && len(trimmed)-len(prefix) <= 1024)
+		title := split && store.ChapterTitle(line) != ""
 		if title || len(sections) == 0 {
 			name := "正文"
 			if title {
@@ -43,8 +37,8 @@ func SplitText(text string, split bool) ([]Section, [][]store.Block, error) {
 		blocks[i] = append(blocks[i], store.Block{ID: store.NewID(), Text: line})
 	}
 	for i := range sections {
-		if split && markdownHeading.MatchString(strings.TrimSpace(sections[i].Title)) {
-			sections[i].Title = markdownHeading.ReplaceAllString(strings.TrimSpace(sections[i].Title), "")
+		if strings.HasPrefix(strings.TrimSpace(sections[i].Title), "#") {
+			sections[i].Title = store.ChapterTitle(sections[i].Title)
 			// 导出时章间多写一个换行，末章还会拆出文件结束后的空串。
 			b := blocks[i]
 			if i == len(sections)-1 && len(b) > 0 && strings.HasSuffix(text, "\n") {

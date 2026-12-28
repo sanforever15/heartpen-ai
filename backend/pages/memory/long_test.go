@@ -14,6 +14,42 @@ import (
 	"heartpen-ai/pages/shared"
 )
 
+func TestObserverLifetime(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 5)
+	who, err := a.SaveCharacter(p, store.StoryEntry{Name: "过客", From: c[1], To: c[2]})
+	testutil.Must(t, err)
+	for _, i := range []int{0, 3} {
+		if _, err = a.SaveWorldEntry(p, store.StoryEntry{Kind: "规则", From: c[0], Name: "密令", Known: map[string]string{who.ID: c[i]}}); err == nil {
+			t.Error("接受了人物有效期外的知情时间", i)
+		}
+		if _, err = ai.Prompt(a.AI, models.AIRequest{ProjectID: p, ChapterID: c[i], Task: "构思", Text: "继续", Limit: 256, Observer: who.ID}, models.Provider{}); err == nil {
+			t.Error("允许使用失效视角", i)
+		}
+		if _, err = a.GetSummary(p, c[i], who.ID); err == nil {
+			t.Error("允许读取失效视角摘要", i)
+		}
+	}
+	_, err = a.SaveWorldEntry(p, store.StoryEntry{Kind: "规则", From: c[0], Name: "密令", Known: map[string]string{who.ID: c[2]}})
+	testutil.Must(t, err)
+	if _, err = a.MoveSection(p, c[2], -1); err == nil {
+		t.Error("允许把知情章移到人物登场前")
+	}
+	who.To = c[1]
+	if _, err = a.SaveCharacter(p, who); err == nil {
+		t.Error("允许人物在得知密令前退场")
+	}
+	who.From, who.To = c[4], ""
+	_, err = a.SaveCharacter(p, who)
+	testutil.Must(t, err)
+	for _, i := range []int{2, 4} {
+		text, e := ai.StoryContext(a.AI, p, c[i], who.ID)
+		testutil.Must(t, e)
+		if !strings.Contains(text, "密令") {
+			t.Fatal("结束章或再次登场时应保留已知信息", i)
+		}
+	}
+}
+
 func TestSummaryObserverBackup(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 2)
 	person, err := a.SaveCharacter(p, store.StoryEntry{Name: "渡客", From: c[0]})

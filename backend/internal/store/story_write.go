@@ -63,7 +63,7 @@ func WriteStory(tx *sql.Tx, e *StoryEntry) error {
 		return errors.New("章节范围无效")
 	}
 	updating := e.ID != ""
-	validate := updating || e.Kind == "关系" || e.Kind == "路线" || e.Kind == "伏笔"
+	validate := updating || len(e.Known) > 0 || e.Kind == "关系" || e.Kind == "路线" || e.Kind == "伏笔"
 	var prior map[string]error
 	if !updating {
 		e.ID = NewID()
@@ -104,11 +104,7 @@ func WriteStory(tx *sql.Tx, e *StoryEntry) error {
 		}
 	}
 	for who, when := range e.Known {
-		var count int
-		if err = tx.QueryRow("SELECT count(*) FROM story_entries WHERE id=? AND json_extract(body,'$.kind')='人物'", who).Scan(&count); err != nil {
-			return err
-		}
-		if count == 0 || order[when] == 0 {
+		if who == "" || order[when] == 0 {
 			return errors.New("请检查知情人与得知章节")
 		}
 	}

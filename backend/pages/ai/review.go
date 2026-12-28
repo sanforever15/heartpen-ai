@@ -17,7 +17,7 @@ import (
 func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block, error) {
 	q := r.Request
 	bad := errors.New("候选稿或所选段落无效")
-	if len(selected) == 0 || r.Status != "completed" || r.Applied != 0 || q.Task != "续写" && q.Task != "改写" && q.Task != "润色" {
+	if len(selected) == 0 || strings.TrimSpace(r.Text) == "" || r.Status != "completed" || r.Applied != 0 || q.Task != "续写" && q.Task != "改写" && q.Task != "润色" {
 		return nil, bad
 	}
 	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(r.Text, "\r\n", "\n")), "\n")

@@ -143,6 +143,15 @@ func TestStorageFailure(t *testing.T) {
 	}
 }
 
+func TestHeadingInProse(t *testing.T) {
+	text := "第一章 起风\r\n第二章的故事还没写完。\n第二回合才开始。\n第２章：靠岸\n她回来了。\nChapter 3\n归航"
+	s, b, err := creation.SplitText(text, true)
+	testutil.Must(t, err)
+	if len(s) != 3 || len(b[0]) != 2 || b[0][0].Text != "第二章的故事还没写完。" || s[1].Title != "第２章：靠岸" {
+		t.Fatal(s, b)
+	}
+}
+
 func TestMarkdownRoundTrip(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 2)
 	blocks := []store.Block{{ID: "a", Text: "风起。"}, {ID: "b"}, {ID: "c", Text: "船到。"}, {ID: "d"}}

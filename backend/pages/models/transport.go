@@ -67,11 +67,19 @@ func (p Provider) Valid() error {
 	return nil
 }
 
+var ErrTruncated = errors.New("达到模型输出上限，内容已截断，仅供查看。请缩短任务或提高输出上限后重新生成")
+
 type modelFrame struct {
 	Type    string
 	Error   json.RawMessage
-	Choices []struct{ Delta struct{ Content string } }
-	Delta   struct{ Text string }
+	Choices []struct {
+		Delta        struct{ Content string }
+		FinishReason string `json:"finish_reason"`
+	}
+	Delta struct {
+		Text       string
+		StopReason string `json:"stop_reason"`
+	}
 	Message struct {
 		Usage struct {
 			Input int `json:"input_tokens"`
@@ -198,6 +206,9 @@ func StreamModel(ctx context.Context, p Provider, key, prompt string, limit int,
 	scan := bufio.NewScanner(io.LimitReader(res.Body, 8<<20))
 	scan.Buffer(make([]byte, 4096), 1<<20)
 	sent := 0
+	hasText := false
+	// 终止原因可能先于用量回执，读到流结束再判断能否采纳。
+	var stopErr error
 	for scan.Scan() {
 		line := scan.Text()
 		if !strings.HasPrefix(line, "data:") {
@@ -209,14 +220,18 @@ func StreamModel(ctx context.Context, p Provider, key, prompt string, limit int,
 			return input, output, errors.New("厂商响应异常，已停止接收")
 		}
 		if raw == "[DONE]" || f.Type == "message_stop" {
-			if sent == 0 {
-				return input, output, errors.New("模型没有返回文本")
+			if stopErr != nil {
+				return input, output, stopErr
+			}
+			if !hasText {
+				return input, output, errors.New("模型没有返回有效文本，原稿未改动")
 			}
 			return input, output, nil
 		}
-		chunk := ""
+		var chunk, reason string
 		if p.Channel == "claude" {
 			chunk = f.Delta.Text
+			reason = f.Delta.StopReason
 			if f.Type == "message_start" {
 				input = f.Message.Usage.Input
 			}
@@ -226,12 +241,21 @@ func StreamModel(ctx context.Context, p Provider, key, prompt string, limit int,
 		} else {
 			if len(f.Choices) > 0 {
 				chunk = f.Choices[0].Delta.Content
+				reason = f.Choices[0].FinishReason
 			}
 			if f.Usage.Prompt > 0 {
 				input, output = f.Usage.Prompt, f.Usage.Completion
 			}
 		}
+		switch reason {
+		case "", "stop", "end_turn", "stop_sequence":
+		case "length", "max_tokens", "model_context_window_exceeded":
+			stopErr = ErrTruncated
+		default:
+			stopErr = errors.New("模型未正常完成，结果仅供查看")
+		}
 		if chunk != "" {
+			hasText = hasText || strings.TrimSpace(chunk) != ""
 			sent += len(chunk)
 			if sent > 1<<20 {
 				return input, output, errors.New("模型返回内容超限")

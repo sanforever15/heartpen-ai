@@ -9,7 +9,40 @@ import (
 	"heartpen-ai/internal/store"
 	"heartpen-ai/internal/testutil"
 	"heartpen-ai/pages/graph"
+	"heartpen-ai/pages/shared"
 )
+
+func TestMapRelationEndpoints(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 1)
+	hero, err := a.SaveCharacter(p, store.StoryEntry{Name: "行者", From: c[0]})
+	testutil.Must(t, err)
+	base, err := a.SaveMap(p, store.StoryEntry{Name: "河口", From: c[0], Detail: "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="})
+	testutil.Must(t, err)
+	for _, pair := range [][2]string{{hero.ID, base.ID}, {base.ID, hero.ID}} {
+		if _, err = a.SaveRelation(p, store.StoryEntry{Name: "持有", Left: pair[0], Right: pair[1], From: c[0]}); err == nil {
+			t.Error("允许地图底图作为关系端点")
+		}
+	}
+	// 旧版可保存此关系。恢复时保留记录，图谱不计入缺少节点的边。
+	edge := store.StoryEntry{ID: store.NewID(), Kind: "关系", Status: "已确认", Name: "旧关联", Left: hero.ID, Right: base.ID, From: c[0]}
+	raw, err := json.Marshal(edge)
+	testutil.Must(t, err)
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	_, err = db.Exec("INSERT INTO story_entries(id,chapter,body) VALUES(?,?,?)", edge.ID, c[0], string(raw))
+	testutil.Must(t, err)
+	data, err := shared.BuildArchive(a.Shared, p)
+	testutil.Must(t, err)
+	book, err := shared.Restore(a.Shared, data)
+	testutil.Must(t, err)
+	_, err = a.GetRelation(book.ID, c[0], "作者", edge.ID)
+	testutil.Must(t, err)
+	g, err := a.QueryGraphPage(book.ID, c[0], "作者", graph.GraphFilter{}, "", 0, 100)
+	testutil.Must(t, err)
+	if len(g.Nodes) != 1 || g.Nodes[0].ID != hero.ID || len(g.Edges) != 0 || g.Total != 1 {
+		t.Fatal(g)
+	}
+}
 
 func TestWorldGraphPageFiltersBeforeCounting(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 1)

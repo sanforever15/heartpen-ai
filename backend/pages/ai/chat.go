@@ -6,7 +6,6 @@ import (
 	"encoding/json"
 	"errors"
 	"slices"
-	"strings"
 	"time"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -237,7 +236,7 @@ func (a *AI) runs(project, where string, args ...any) ([]AIRun, error) {
 			r.Status = "failed"
 			r.Error = "上次生成中断，请核对费用，重发可能重复计费"
 		}
-		if r.Status == "completed" && strings.TrimSpace(r.Text) == "" && r.Applied == 0 {
+		if r.Status == "completed" && !models.HasVisibleText(r.Text) && r.Applied == 0 {
 			r.Status, r.Error = "failed", "模型没有返回有效文本"
 		}
 		result = append(result, r)

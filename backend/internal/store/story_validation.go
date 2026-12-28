@@ -101,7 +101,7 @@ func StoryIssues(tx *sql.Tx) (map[string]error, error) {
 	gaps, err := KnowledgeGaps(tx, "")
 	for _, g := range gaps {
 		key := fmt.Sprintf("知情%q", []string{g.Entry, g.From, g.Person, g.When})
-		issues[key] = fmt.Errorf("第 %d 章得知章节不在知情人的有效期内，请核对人物登场与结束章", g.Position)
+		issues[key] = fmt.Errorf("第 %d 章知情人档案无效，请核对人物状态、证据及登场与结束章", g.Position)
 	}
 	return issues, err
 }
@@ -119,11 +119,13 @@ func CheckArchivedStory(tx *sql.Tx) error {
 }
 
 // 先找当时最新的档案，再判断结束章，避免沿用已被覆盖的旧版本。
+// person 为 0 表示关系端点，1 表示参与人，2 表示须有已确认档案的知情人。
 const invalidReference = `NOT EXISTS (
 	SELECT 1 FROM story_entries h LEFT JOIN sections finish ON finish.id=h.body->>'to'
 	WHERE h.id=r.target AND (r.person=0 OR h.body->>'kind'='人物') AND h.chapter=(
 		SELECT v.chapter FROM story_entries v JOIN sections c ON c.id=v.chapter
 		WHERE v.id=r.target AND c.sort_key<=s.sort_key ORDER BY c.sort_key DESC LIMIT 1)
+	AND (r.person<>2 OR (h.stale=0 AND h.body->>'status'='已确认'))
 	AND (coalesce(h.body->>'to','')='' OR finish.sort_key>=s.sort_key))`
 
 type KnowledgeGap struct {
@@ -133,7 +135,7 @@ type KnowledgeGap struct {
 
 func KnowledgeGaps(db StoryReader, observer string) ([]KnowledgeGap, error) {
 	rows, err := db.Query(`WITH refs(id,start,target,chapter,person) AS (
-		SELECT e.id,e.chapter,k.key,k.value,1 FROM story_entries e,json_each(e.body,'$.known') k
+		SELECT e.id,e.chapter,k.key,k.value,2 FROM story_entries e,json_each(e.body,'$.known') k
 		WHERE k.key IS NOT NULL AND (?='' OR k.key=?)
 	)
 	SELECT r.id,r.start,r.target,r.chapter,s.sort_key FROM refs r JOIN sections s ON s.id=r.chapter

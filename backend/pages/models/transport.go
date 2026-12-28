@@ -14,9 +14,20 @@ import (
 	"net/url"
 	"strings"
 	"time"
+	"unicode"
 
 	"heartpen-ai/internal/store"
 )
+
+// 只判断是否含正文，保留有效文字和表情中的连接符、变体选择符。
+func HasVisibleText(text string) bool {
+	for _, r := range text {
+		if unicode.IsLetter(r) || unicode.IsNumber(r) || unicode.IsPunct(r) || unicode.IsSymbol(r) {
+			return true
+		}
+	}
+	return false
+}
 
 type Provider struct {
 	ID             string   `json:"id"`
@@ -255,7 +266,7 @@ func StreamModel(ctx context.Context, p Provider, key, prompt string, limit int,
 			stopErr = errors.New("模型未正常完成，结果仅供查看")
 		}
 		if chunk != "" {
-			hasText = hasText || strings.TrimSpace(chunk) != ""
+			hasText = hasText || HasVisibleText(chunk)
 			sent += len(chunk)
 			if sent > 1<<20 {
 				return input, output, errors.New("模型返回内容超限")

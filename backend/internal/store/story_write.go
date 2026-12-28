@@ -110,6 +110,9 @@ func WriteStory(tx *sql.Tx, e *StoryEntry) error {
 	}
 	if e.Kind == "关系" || e.Kind == "路线" {
 		left, right := kinds[record.Left], kinds[record.Right]
+		if left == "地图" || right == "地图" {
+			return errors.New("地图底图不能作为关系端点，请选择地点或其他图谱节点")
+		}
 		if left == "" || right == "" || record.Left == record.Right || e.Left == e.Right || left == "关系" || right == "关系" || left == "路线" || right == "路线" {
 			return errors.New("请选择两个不同且已生效的端点")
 		}

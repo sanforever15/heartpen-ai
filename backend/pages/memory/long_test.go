@@ -50,6 +50,46 @@ func TestObserverLifetime(t *testing.T) {
 	}
 }
 
+func TestKnowledgeStatus(t *testing.T) {
+	for _, status := range []string{"归档", "草案", "废止"} {
+		t.Run(status, func(t *testing.T) {
+			a, p, c := testutil.StoryFixture(t, 3)
+			who, err := a.SaveCharacter(p, store.StoryEntry{Name: "行者", From: c[0]})
+			testutil.Must(t, err)
+			who.From, who.Status = c[1], status
+			_, err = a.SaveCharacter(p, who)
+			testutil.Must(t, err)
+			rule := store.StoryEntry{Kind: "规则", Name: "暗号是玄鸟", From: c[0], Known: map[string]string{who.ID: c[1]}}
+			if _, err = a.SaveWorldEntry(p, rule); err == nil {
+				t.Fatal("允许在无效人物视角下新增知情")
+			}
+			who.From, who.Status = c[2], "已确认"
+			_, err = a.SaveCharacter(p, who)
+			testutil.Must(t, err)
+			rule.Known[who.ID] = c[0]
+			rule, err = a.SaveWorldEntry(p, rule)
+			testutil.Must(t, err)
+			q := models.AIRequest{ProjectID: p, ChapterID: c[2], Observer: who.ID, Task: "构思", Text: "下一步", Limit: 256}
+			text, err := ai.Prompt(a.AI, q, models.Provider{})
+			testutil.Must(t, err)
+			if !strings.Contains(text, rule.Name) {
+				t.Fatal("丢失有效期内的知情记录")
+			}
+			db, err := a.Store.Project(p)
+			testutil.Must(t, err)
+			_, err = db.Exec("UPDATE story_entries SET body=json_set(body,'$.known',json_object(?,?)) WHERE id=?", who.ID, c[1], rule.ID)
+			testutil.Must(t, err)
+			text, err = ai.Prompt(a.AI, q, models.Provider{})
+			testutil.Must(t, err)
+			issues, err := a.ReviewMemory(p, c[2], "作者")
+			testutil.Must(t, err)
+			if strings.Contains(text, rule.Name) || len(issues) != 1 || issues[0].Entry != rule.ID {
+				t.Fatal("旧知情记录未隔离或未提示核对", text, issues)
+			}
+		})
+	}
+}
+
 func TestLegacyKnowledge(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 3)
 	who, err := a.SaveCharacter(p, store.StoryEntry{Name: "行者", From: c[0], To: c[0]})

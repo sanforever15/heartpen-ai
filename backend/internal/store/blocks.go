@@ -13,22 +13,26 @@ import (
 var chapterNumber = regexp.MustCompile(`(?i)^(?:第[〇零一二三四五六七八九十百千万两0-9０-９]+[章节回卷部]|chapter[\s　]+[0-9０-９]+)(?:$|[\s　:：—–-])`)
 var markdownHeading = regexp.MustCompile(`^#{1,6}[ \t]+`)
 
-// 首个标题采用 Markdown 时，后续未标记的章节编号属于正文。
-func MarkdownChapters(text string) bool {
+// 以首个标题的井号数量确定章级，保留章内小标题。普通编号开头仍兼容混排。
+func MarkdownLevel(text string) int {
 	for line := range strings.SplitSeq(text, "\n") {
-		if ChapterTitle(line, false) != "" {
-			return strings.HasPrefix(strings.TrimSpace(line), "#")
+		line = strings.TrimSpace(line)
+		if ChapterTitle(line, 0) != "" {
+			return len(line) - len(strings.TrimLeft(line, "#"))
 		}
 	}
-	return false
+	return 0
 }
 
-func ChapterTitle(line string, markdownOnly bool) string {
+func ChapterTitle(line string, level int) string {
 	line = strings.TrimSpace(line)
 	if prefix := markdownHeading.FindString(line); prefix != "" && len(line)-len(prefix) <= 1024 {
+		if level != 0 && len(strings.TrimSpace(prefix)) != level {
+			return ""
+		}
 		return strings.TrimPrefix(line, prefix)
 	}
-	if !markdownOnly && len(line) <= 512 && chapterNumber.MatchString(line) && !strings.HasSuffix(line, "。") {
+	if level == 0 && len(line) <= 512 && chapterNumber.MatchString(line) && !strings.HasSuffix(line, "。") {
 		return line
 	}
 	return ""

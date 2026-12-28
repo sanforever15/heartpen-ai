@@ -12,12 +12,13 @@ import (
 	"heartpen-ai/internal/store"
 	"heartpen-ai/pages/creation"
 	"heartpen-ai/pages/library"
+	"heartpen-ai/pages/models"
 )
 
 func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block, error) {
 	q := r.Request
 	bad := errors.New("候选稿或所选段落无效")
-	if len(selected) == 0 || strings.TrimSpace(r.Text) == "" || r.Status != "completed" || r.Applied != 0 || q.Task != "续写" && q.Task != "改写" && q.Task != "润色" {
+	if len(selected) == 0 || !models.HasVisibleText(r.Text) || r.Status != "completed" || r.Applied != 0 || q.Task != "续写" && q.Task != "改写" && q.Task != "润色" {
 		return nil, bad
 	}
 	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(r.Text, "\r\n", "\n")), "\n")
@@ -72,7 +73,7 @@ func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block
 	if len(lines) == j-i+1 {
 		original := strings.Split(q.Selection.Text, "\n")
 		for n := range keep {
-			if strings.TrimSpace(lines[n]) == "" && (n >= len(original) || strings.TrimSpace(original[n]) != "") {
+			if !models.HasVisibleText(lines[n]) && (n >= len(original) || models.HasVisibleText(original[n])) {
 				return nil, fmt.Errorf("第 %d 段候选为空白，请取消勾选以保留原文", n+1)
 			}
 		}
@@ -489,7 +490,7 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 		}
 		if r.Request.Task == "剧情推演" {
 			lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(r.Text, "\r\n", "\n")), "\n")
-			if applied != "" || len(selected) != 1 || selected[0] < 0 || selected[0] >= len(lines) || strings.TrimSpace(lines[selected[0]]) == "" {
+			if applied != "" || len(selected) != 1 || selected[0] < 0 || selected[0] >= len(lines) || !models.HasVisibleText(lines[selected[0]]) {
 				return c, errors.New("请选取一个尚未采纳的分支")
 			}
 			if c.Outline != "" {

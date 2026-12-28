@@ -20,6 +20,8 @@ import (
 func TestIncompleteRewrite(t *testing.T) {
 	for _, tc := range []struct{ text, reason, status string }{
 		{" 　 ", "stop", "failed"},
+		{"\u200b\u200d\ufeff", "stop", "failed"},
+		{"她说：👩\u200d💻", "stop", "completed"},
 		{"光线刚刚", "length", "truncated"},
 		{"完整改稿。", "stop", "completed"},
 	} {

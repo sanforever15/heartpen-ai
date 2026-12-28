@@ -99,7 +99,7 @@ function Import({onClose}){
     <button className="btn" onClick={()=>run(async()=>{const next=await api.PreviewImport(enc);if(next&&next!==text){show([]);set(next)}})}>选择 TXT / Markdown</button></div>
     <label className="label">书名<input className="input" value={title} onChange={e=>type(e.target.value)}/></label>
     <label><input type="checkbox" checked={split} onChange={e=>{show([]);divide(e.target.checked)}}/>按章节编号或 Markdown 标题分章</label>
-    {split&&<p className="sm muted">首个标题使用 Markdown（如“## 第一章”）时，只按 Markdown 标题分章。普通编号可单独成行，或用空格、冒号、横线分隔标题，如“第一章 风起”。</p>}
+    {split&&<p className="sm muted">首个标题使用 Markdown 时，只按同级标题分章。例如“## 第一章”之后的“### 三年前”会保留在正文中。普通编号可单独成行，或用空格、冒号、横线分隔标题。</p>}
     {error&&<p role="alert" className="callout bad">{error}</p>}
     {text&&!error&&<><p role="status" className="mt">{preview.length?`共 ${preview.length} 章 · 正文 ${preview.reduce((n,s)=>n+s.words,0).toLocaleString()} 字`:'正在核对分章…'}</p>
       <ol aria-label="分章预览" style={{maxHeight:190,overflow:'auto',paddingLeft:36}}>

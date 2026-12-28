@@ -15,12 +15,13 @@ export function Candidates({ plot }: { plot: boolean }) {
   const title = plot ? '剧情推演' : '改稿审阅'
   const q = r?.request
   const stale = q?.version !== chapter.version
-  const lines = r?.text.trim().split(/\r?\n/) || []
+  const lines = r?.text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '').split(/\r?\n/) || []
   const remaining = lines.map((_,i)=>i).filter(i=>!r.rejected?.includes(i))
   const original = q?.selection?.text.split('\n') || []
   const editing = ['改写','润色'].includes(q?.task)
   const grouped = editing && lines.length !== original.length
-  const blank = (i:number) => editing && !grouped && !lines[i]?.trim() && !!original[i]?.trim()
+  const visible = /[\p{L}\p{N}\p{P}\p{S}]/u
+  const blank = (i:number) => editing && !grouped && !visible.test(lines[i]) && visible.test(original[i])
   const blocked = selected.some(blank)
   const fail = e => showToast(String(e))
   function load() {

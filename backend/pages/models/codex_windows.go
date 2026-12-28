@@ -244,7 +244,7 @@ func CodexReply(r io.Reader, emit func(string) error) (int, int, error) {
 			return 0, 0, fail
 		}
 	}
-	if scan.Err() != nil || !done || strings.TrimSpace(text) == "" {
+	if scan.Err() != nil || !done || !HasVisibleText(text) {
 		return 0, 0, fail
 	}
 	return in, out, emit(text)

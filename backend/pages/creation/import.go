@@ -20,9 +20,12 @@ func SplitText(text string, split bool) ([]Section, [][]store.Block, error) {
 	var sections []Section
 	var blocks [][]store.Block
 	text = strings.ReplaceAll(strings.ReplaceAll(strings.TrimPrefix(text, "\ufeff"), "\r\n", "\n"), "\r", "\n")
-	markdown := split && store.MarkdownChapters(text)
+	level := 0
+	if split {
+		level = store.MarkdownLevel(text)
+	}
 	for line := range strings.SplitSeq(text, "\n") {
-		title := split && store.ChapterTitle(line, markdown) != ""
+		title := split && store.ChapterTitle(line, level) != ""
 		if title || len(sections) == 0 {
 			name := "正文"
 			if title {
@@ -39,7 +42,7 @@ func SplitText(text string, split bool) ([]Section, [][]store.Block, error) {
 	}
 	for i := range sections {
 		if strings.HasPrefix(strings.TrimSpace(sections[i].Title), "#") {
-			sections[i].Title = store.ChapterTitle(sections[i].Title, markdown)
+			sections[i].Title = store.ChapterTitle(sections[i].Title, level)
 			// 导出时章间多写一个换行，末章还会拆出文件结束后的空串。
 			b := blocks[i]
 			if i == len(sections)-1 && len(b) > 0 && strings.HasSuffix(text, "\n") {

@@ -27,6 +27,7 @@ func (a *Graph) QueryGraph(p, c, who string, f GraphFilter) (StoryGraph, error) 
 	if err != nil {
 		return g, err
 	}
+	nodes := make(map[string]bool, len(entries))
 	for _, e := range entries {
 		if e.Kind == "地图" {
 			continue
@@ -36,9 +37,12 @@ func (a *Graph) QueryGraph(p, c, who string, f GraphFilter) (StoryGraph, error) 
 				g.Edges = append(g.Edges, e)
 			}
 		} else {
+			nodes[e.ID] = true
 			g.Nodes = append(g.Nodes, e)
 		}
 	}
+	// 旧作品可能把底图连入关系，展开邻居和分页前排除缺少端点的边。
+	g.Edges = slices.DeleteFunc(g.Edges, func(e store.StoryEntry) bool { return !nodes[e.Left] || !nodes[e.Right] })
 	if f.Center != "" {
 		focus := map[string]int{f.Center: 0}
 		for level := 0; level < min(2, max(1, f.Depth)); level++ {

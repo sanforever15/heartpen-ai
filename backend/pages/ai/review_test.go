@@ -63,6 +63,23 @@ func TestBlankParagraphProtection(t *testing.T) {
 	}
 }
 
+func TestInvisibleCandidate(t *testing.T) {
+	ch := creation.Chapter{Blocks: []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "原文"}, {ID: "c", Text: "丙"}}}
+	r := ai.AIRun{Status: "completed", Request: models.AIRequest{Task: "润色", Selection: &models.AISelection{First: "a", Last: "c", To: 1, Text: "甲\n原文\n丙"}}}
+	for _, hidden := range []string{"\u200b", " \u200d\ufeff", "\u2060\u200c\ufe0f"} {
+		r.Text = "改甲\n" + hidden + "\n改丙"
+		for _, pick := range [][]int{{1}, {0, 1, 2}} {
+			if _, err := ai.CandidateBlocks(r, ch, pick); err == nil {
+				t.Errorf("不可见候选 %q 覆盖了原文", hidden)
+			}
+		}
+		r.Text = hidden
+		if _, err := ai.CandidateBlocks(r, ch, []int{0}); err == nil {
+			t.Errorf("整稿只含不可见字符 %q", hidden)
+		}
+	}
+}
+
 func TestAIChangeIdentity(t *testing.T) {
 	orig := []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "乙"}, {ID: "c", Text: "丙"}}
 	for text, want := range map[string][]string{"乙\n甲\n丙": {"b", "a", "c"}, "新一\n新二\n丙": {"", "", "c"}, "乙\n丙": {"b", "c"}, "序\n甲\n甲\n乙改\n丙": {"", "", "", "", "c"}} {

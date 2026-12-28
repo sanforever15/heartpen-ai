@@ -178,7 +178,7 @@ func (a *Memory) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 	for _, gap := range gaps {
 		if e := entries[gap.Entry]; e.From == gap.From && order[e.From] <= order[c] {
 			issues = append(issues, StoryIssue{Entry: e.ID, Related: []string{gap.Person},
-				Reason: fmt.Sprintf("《%s》的得知时间（第 %d 章）不在知情人%s的登场期间，请核对得知章节", e.Name, gap.Position, names[gap.Person])})
+				Reason: fmt.Sprintf("《%s》的知情人%s在第 %d 章没有有效档案，请核对人物状态、证据和得知章节", e.Name, entries[gap.Person].Name, gap.Position)})
 		}
 	}
 	if len(routes) > 0 {

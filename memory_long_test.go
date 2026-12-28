@@ -242,6 +242,12 @@ func TestMemoryClue(t *testing.T) {
 	if clue.Phase != "埋设" {
 		t.Error("新伏笔没有默认进度", clue)
 	}
+	if _, err = a.MoveSection(p, ids[1], -1); err == nil {
+		t.Fatal("允许计划早于埋设")
+	}
+	if _, err = a.SaveClue(p, StoryEntry{Name: "断剑", From: ids[1], Due: ids[0]}); err == nil {
+		t.Fatal("允许倒置的计划")
+	}
 	clue.Phase = "未知"
 	if _, err = a.SaveClue(p, clue); err == nil {
 		t.Error("无效进度被保存")
@@ -258,9 +264,15 @@ func TestMemoryClue(t *testing.T) {
 			t.Errorf("伏笔提示 %s %s %v", tc.chapter, tc.observer, issues)
 		}
 	}
+	clue.Phase, clue.From = "推进", ids[1]
+	_, err = a.SaveClue(p, clue)
+	must(t, err)
 	clue.Phase, clue.From = "回收", ids[2]
 	_, err = a.SaveClue(p, clue)
 	must(t, err)
+	if _, err = a.MoveSection(p, ids[2], -1); err == nil {
+		t.Fatal("回收章移到了推进章之前")
+	}
 	issues, err := a.ReviewMemory(p, ids[2], "作者")
 	must(t, err)
 	if len(issues) != 0 {

@@ -124,7 +124,7 @@ func TestRebaseEdit(t *testing.T) {
 	if got[0].Text != "新增🌊晚风轻吹" {
 		t.Fatal(got)
 	}
-	for _, s := range []string{"新增海风海风", "新文字"} {
+	for _, s := range []string{"新增海风海风", "海风渐强，海风轻吹", "新文字"} {
 		c.Blocks[0].Text = s
 		if _, e = candidateBlocks(r, c, []int{0}); e == nil {
 			t.Fatal("不唯一或已修改的选区必须拒绝")

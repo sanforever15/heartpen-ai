@@ -82,7 +82,7 @@ func checkArchiveRecords(tx *sql.Tx) error {
 	if err != nil {
 		return err
 	}
-	if err = checkStoryTiming(tx); err != nil {
+	if err = checkStoryChanges(tx, nil); err != nil {
 		return err
 	}
 	var issue string

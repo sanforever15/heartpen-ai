@@ -26,24 +26,24 @@ func candidateBlocks(r AIRun, c Chapter, selected []int) ([]Block, error) {
 	}
 	b := c.Blocks
 	i, j, from, to := len(b)-1, len(b)-1, 0, 0
-	if q.Selection != nil {
-		var e error
-		i, j, from, to, e = q.Selection.locate(b)
-		// 只重定位同一段中唯一且未改变的原文。跨段和有歧义的修改仍须重新选取。
-		s := q.Selection
-		if e != nil && c.Version != q.Version && s.First == s.Last && s.Text != "" {
-			for n, part := range b {
-				if part.ID != s.First {
-					continue
-				}
-				pos := strings.Index(part.Text, s.Text)
-				if pos >= 0 && pos == strings.LastIndex(part.Text, s.Text) {
-					i, j, from, to, e = n, n, pos, pos+len(s.Text), nil
-				}
+	if s := q.Selection; s != nil {
+		if c.Version == q.Version {
+			var err error
+			i, j, from, to, err = s.locate(b)
+			if err != nil {
+				return nil, err
 			}
-		}
-		if e != nil {
-			return nil, e
+		} else {
+			// 即使原位置仍命中，也可能是作者刚插入的同一段文字。
+			i = slices.IndexFunc(b, func(part Block) bool { return part.ID == s.First })
+			if i < 0 || s.First != s.Last || s.Text == "" {
+				return nil, errors.New("REV_CONFLICT 旧选区跨段或已移除，请重新选择")
+			}
+			from = strings.Index(b[i].Text, s.Text)
+			if from < 0 || from != strings.LastIndex(b[i].Text, s.Text) {
+				return nil, errors.New("REV_CONFLICT 原文已变化或在原段中出现多次，请重新选择")
+			}
+			j, to = i, from+len(s.Text)
 		}
 	} else if q.Task != "续写" {
 		return nil, bad

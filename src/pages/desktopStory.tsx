@@ -320,8 +320,9 @@ function Power({rules,label,edit}:any){
 
 function EntryForm({entry,nodes,current,close,busy,evidence,act,focus}:any) {
   const {book,chapter,sections,observer,showToast}=useApp()
-  const [e,set]=useState(()=>entry.kind==='伏笔'&&entry.id&&entry.from!==chapter.id&&observer==='作者'
-    ? {...entry,from:chapter.id,block:'',revision:''} : entry)
+  const closedClue=entry.kind==='伏笔'&&['回收','放弃'].includes(entry.phase)
+  const [e,set]=useState(()=>entry.kind==='伏笔'&&!closedClue&&entry.id&&entry.from!==chapter.id&&observer==='作者'
+    ? {...entry,from:chapter.id,phase:'推进',block:'',revision:''} : entry)
   const author=observer==='作者'
   const people=nodes.filter(n=>n.kind==='人物'&&n.id!==e.id)
   const patch=(k:string,v:any)=>set({...e,[k]:v})
@@ -374,7 +375,7 @@ function EntryForm({entry,nodes,current,close,busy,evidence,act,focus}:any) {
       </>}
       {e.kind==='地点'&&<div className="grid g2">{field('x','横向百分比',true)}{field('y','纵向百分比',true)}</div>}
       {e.kind==='事件'&&field('order','故事时间顺序',true)}
-      {e.kind==='伏笔'&&<div className="grid g2">{select('phase','进度',options(phases))}{select('due','预期回收',<><option value="">未设期限</option>{chapters}</>)}</div>}
+      {e.kind==='伏笔'&&<div className="grid g2">{select('phase','进度',options(e.id?phases:['埋设']))}{select('due','预期回收',<><option value="">未设期限</option>{chapters}</>)}</div>}
       {['事件','伏笔'].includes(e.kind)&&<div className="tag-cloud mt">{people.map(n=><label key={n.id} className="chip"><input type="checkbox" checked={e.people?.includes(n.id)||false} onChange={ev=>patch('people',ev.target.checked?[...(e.people||[]),n.id]:e.people.filter(id=>id!==n.id))}/>{n.name}</label>)}</div>}
       {author&&e.people?.some(id=>!name(id))&&<p className="callout info sm">已保留历史参与人。若要在本章推进伏笔，可<button className="btn sm" onClick={()=>patch('people',e.people.filter(id=>name(id)))}>移除本章不可见的参与人</button></p>}
       {e.kind==='地图'?<img alt="底图校准预览" style={{width:'100%'}} src={e.detail}/>:<label className="label">{e.kind==='人物'?'身份、目标、外貌、性格与语气':e.kind==='技能'?'境界、条件、环境与代价':e.kind==='事件'?'时间、地点与经过':power?'克制条件（须全部满足，如 雨中、夜间）':edge?'条件与依据':'详细设定'}
@@ -387,7 +388,7 @@ function EntryForm({entry,nodes,current,close,busy,evidence,act,focus}:any) {
         {author&&select('to','结束章（含）',<><option value="">持续生效</option>{chapters}</>)}
       </div>
       {author&&<>
-        {entry.id&&entry.from!==chapter.id&&<button type="button" className="btn sm mt-sm" onClick={()=>patch('from',chapter.id)}>从当前章生效，保留早期版本</button>}
+        {entry.id&&entry.from!==chapter.id&&(closedClue?<p className="callout info sm">伏笔已{entry.phase}，保存将修改原记录。如需继续推进，请先更正结束时的进度。</p>:<button type="button" className="btn sm mt-sm" onClick={()=>patch('from',chapter.id)}>从当前章生效，保留早期版本</button>)}
         <p className="muted sm mt-sm">{e.name==='习得'?'更正习得日期将同步更新早期章节的技能记录。':'修改将影响自生效章至结束章或下一版本前的记录。'}</p>
         {select('read','读者披露章',<><option value="">不向读者披露</option>{chapters}</>)}
         {people.length>0&&<details className="mt"><summary>人物得知章节 · 默认未知</summary>

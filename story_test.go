@@ -569,7 +569,7 @@ func TestMergeLatestInterval(t *testing.T) {
 }
 
 func TestStorySequence(t *testing.T) {
-	for seed := uint64(1); seed <= 4; seed++ {
+	for seed := uint64(1); seed <= 6; seed++ {
 		t.Run(fmt.Sprint(seed), func(t *testing.T) {
 			rng := rand.New(rand.NewPCG(seed, 19))
 			a, p, order := storyFixture(t, 6)
@@ -579,7 +579,14 @@ func TestStorySequence(t *testing.T) {
 			must(t, e)
 			start := ""
 			drafts := map[string]Chapter{}
-			actions := []string{"调序", "调序", "合并或撤销", "合并或撤销", "改稿", "改稿", "普通备份", "扩展备份"}
+			clue, e := a.SaveClue(p, StoryEntry{Name: "旧信", From: order[1], Due: order[3]})
+			must(t, e)
+			sect, e := a.SaveWorldEntry(p, StoryEntry{Name: "山门", Kind: "宗门", From: order[0]})
+			must(t, e)
+			_, e = a.SaveRelation(p, StoryEntry{Left: dst.ID, Right: sect.ID, From: order[0], Name: "归属"})
+			must(t, e)
+			plan := ""
+			actions := []string{"调序", "调序", "调序", "合并或撤销", "合并或撤销", "改稿", "改稿", "规划", "势力", "伏笔", "普通备份", "扩展备份"}
 			for round := range 4 {
 				for step, index := range rng.Perm(len(actions)) {
 					action := actions[index]
@@ -588,9 +595,9 @@ func TestStorySequence(t *testing.T) {
 					case "调序":
 						i := 1 + rng.IntN(len(order)-2)
 						_, e = a.MoveSection(p, order[i], 1)
-						if order[i] == start && order[i+1] == src.To {
-							if e == nil || !strings.Contains(e.Error(), "合并") {
-								t.Fatalf("合并越过结束章：%v", e)
+						if order[i] == start && order[i+1] == src.To || order[i] == clue.From && order[i+1] == clue.Due {
+							if e == nil {
+								t.Fatal("越界调序未回滚")
 							}
 						} else {
 							must(t, e)
@@ -608,9 +615,27 @@ func TestStorySequence(t *testing.T) {
 							must(t, a.UndoMerge(p, dst.ID, u.Token))
 							start = ""
 						}
+					case "规划":
+						plan = fmt.Sprintf("总纲 %d", round)
+						must(t, a.SavePlan(p, "总纲", plan))
+					case "势力":
+						sect.Name = fmt.Sprintf("山门%d", round)
+						_, e = a.SaveWorldEntry(p, sect)
+						must(t, e)
+					case "伏笔":
+						first := slices.Index(order, clue.From)
+						clue.Due = order[first+rng.IntN(len(order)-first)]
+						_, e = a.SaveClue(p, clue)
+						must(t, e)
 					case "改稿":
 						id := order[rng.IntN(len(order))]
 						base, op := drafts[id].Version, newID()
+						draft, e := a.SaveDraft(p, id, base, []Block{{"p", "中间稿"}}, newID())
+						must(t, e)
+						if draft.Version != base+1 {
+							t.Fatal("连续改稿版本异常")
+						}
+						base++
 						blocks := []Block{{"p", fmt.Sprintf("第%d轮第%d步", round, step)}}
 						for range 2 {
 							got, err := a.SaveDraft(p, id, base, blocks, op)
@@ -637,6 +662,11 @@ func TestStorySequence(t *testing.T) {
 					}
 					list, err := a.ListSections(p)
 					must(t, err)
+					plans, err := a.ListPlans(p)
+					must(t, err)
+					if plans["总纲"] != plan {
+						t.Fatal("总纲不一致")
+					}
 					if len(list) != len(order) {
 						t.Fatal("目录长度改变")
 					}
@@ -653,6 +683,20 @@ func TestStorySequence(t *testing.T) {
 							merged := visible && start != "" && i >= slices.Index(order, start)
 							g, err := a.QueryGraph(p, id, who, GraphFilter{})
 							must(t, err)
+							if who == "作者" {
+								group, err := storyFind(g.Nodes, sect.ID)
+								must(t, err)
+								if group.Name != sect.Name || len(g.Edges) != 1 || g.Edges[0].Right != sect.ID {
+									t.Fatal("势力或关系丢失")
+								}
+								if i >= slices.Index(order, clue.From) {
+									item, err := storyFind(g.Nodes, clue.ID)
+									must(t, err)
+									if item.Due != clue.Due {
+										t.Fatal("伏笔期限变化")
+									}
+								}
+							}
 							target, err := storyFind(g.Nodes, dst.ID)
 							must(t, err)
 							_, absent := storyFind(g.Nodes, src.ID)
@@ -687,6 +731,28 @@ func TestMoveAffiliation(t *testing.T) {
 
 func TestMoveRelationBounds(t *testing.T) {
 	a, p, c := affiliationFixture(t)
+	t.Run("宗门延长与反向重复", func(t *testing.T) {
+		a, p, c := storyFixture(t, 3)
+		person, err := a.SaveCharacter(p, StoryEntry{Name: "顾", From: c[0]})
+		must(t, err)
+		first, err := a.SaveWorldEntry(p, StoryEntry{Kind: "宗门", Name: "甲门", From: c[0], To: c[1]})
+		must(t, err)
+		second, err := a.SaveWorldEntry(p, StoryEntry{Kind: "宗门", Name: "乙门", From: c[0]})
+		must(t, err)
+		_, err = a.SaveRelation(p, StoryEntry{Left: person.ID, Right: first.ID, Name: "归属", From: c[0]})
+		must(t, err)
+		_, err = a.SaveRelation(p, StoryEntry{Left: person.ID, Right: second.ID, Name: "归属", From: c[2]})
+		must(t, err)
+		first.To = c[2]
+		if _, err = a.SaveWorldEntry(p, first); err == nil {
+			t.Fatal("延长宗门有效期造成双重归属")
+		}
+		_, err = a.SaveRelation(p, StoryEntry{Left: first.ID, Right: second.ID, Name: "结盟", From: c[0]})
+		must(t, err)
+		if _, err = a.SaveRelation(p, StoryEntry{Left: second.ID, Right: first.ID, Name: "结盟", From: c[1], Both: true}); err == nil {
+			t.Fatal("双向关系重复覆盖已有单向关系")
+		}
+	})
 	if _, err := a.MoveSection(p, c[1], -1); err == nil {
 		t.Error("允许关系结束章排在生效章之前")
 	}
@@ -740,6 +806,8 @@ func TestMoveRelationBounds(t *testing.T) {
 				// 模拟旧版已经存下关系晚于一方退场的作品。
 				db, err := a.project(p)
 				must(t, err)
+				_, err = db.Exec("UPDATE story_entries SET body=json_set(body,'$.to',?) WHERE id=?", c[1], left.ID)
+				must(t, err)
 				_, err = db.Exec("UPDATE story_entries SET body=json_set(body,'$.to',?) WHERE id=? AND chapter=?", c[1], right.ID, c[1])
 				must(t, err)
 				if _, err = a.archive(p); err == nil {
@@ -754,6 +822,11 @@ func TestMoveRelationBounds(t *testing.T) {
 					t.Fatal("正式恢复放行过期关系")
 				}
 				_, err = save(p, right)
+				must(t, err)
+				if _, err = a.archive(p); err == nil {
+					t.Fatal("尚有一方过期却能通过备份校验")
+				}
+				_, err = a.SaveCharacter(p, left)
 				must(t, err)
 				_, err = a.archive(p)
 				must(t, err)

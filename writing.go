@@ -358,6 +358,10 @@ func (a *App) MoveSection(id, cid string, direction int) ([]Section, error) {
 	if e = tx.QueryRow("SELECT sort_key FROM sections WHERE id=?", cid).Scan(&n); e != nil {
 		return nil, e
 	}
+	prior, e := storyIssues(tx)
+	if e != nil {
+		return nil, e
+	}
 	r, e := tx.Exec("UPDATE sections SET sort_key=CASE sort_key WHEN ? THEN ? ELSE ? END WHERE sort_key IN (?,?)", n, n+direction, n, n, n+direction)
 	if e != nil {
 		return nil, e
@@ -365,22 +369,7 @@ func (a *App) MoveSection(id, cid string, direction int) ([]Section, error) {
 	if count, _ := r.RowsAffected(); count != 2 {
 		return nil, errors.New("已经在目录边界")
 	}
-	if e = checkStoryTiming(tx); e != nil {
-		return nil, e
-	}
-	order, e := storyOrder(tx)
-	if e != nil {
-		return nil, e
-	}
-	first := min(n, n+direction)
-	var start string
-	for chapter, pos := range order {
-		if pos == first {
-			start = chapter
-			break
-		}
-	}
-	if e = validateStoryEdges(tx, order, start); e != nil {
+	if e = checkStoryChanges(tx, prior); e != nil {
 		return nil, e
 	}
 	if e = tx.Commit(); e != nil {

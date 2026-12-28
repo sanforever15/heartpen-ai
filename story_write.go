@@ -108,12 +108,19 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 		return errors.New("章节范围无效")
 	}
 	updating := e.ID != ""
+	validate := updating || e.Kind == "关系" || e.Kind == "路线" || e.Kind == "伏笔"
+	var prior map[string]error
 	if !updating {
 		e.ID = newID()
 	} else {
 		var kind string
 		if err = tx.QueryRow("SELECT json_extract(body,'$.kind') FROM story_entries WHERE id=? LIMIT 1", e.ID).Scan(&kind); err != nil || kind != e.Kind {
 			return errors.New("原记录不存在或类型不一致")
+		}
+	}
+	if validate {
+		if prior, err = storyIssues(tx); err != nil {
+			return err
 		}
 	}
 	all, err := storySnapshot(tx, e.From, "作者")
@@ -248,13 +255,8 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 		return err
 	}
 	// 修改已有档案会影响后章引用。合并编辑要按还原后的原始编号校验。
-	if updating {
-		if err = checkStoryTiming(tx); err != nil {
-			return err
-		}
-	}
-	if e.Kind == "关系" || e.Kind == "路线" {
-		return validateStoryEdges(tx, order, e.From)
+	if validate {
+		return checkStoryChanges(tx, prior)
 	}
 	return nil
 }
@@ -308,53 +310,72 @@ func invalidateSummaries(tx *sql.Tx, chapter string) error {
  (SELECT id FROM sections WHERE sort_key>=(SELECT sort_key FROM sections WHERE id=?))`, chapter)
 	return err
 }
-func validateStoryEdges(tx *sql.Tx, order map[string]int, start string) error {
-	// 合并生效时，早先建立的两条关系也可能首次指向同一人。
-	rows, err := tx.Query(`SELECT chapter FROM story_entries WHERE json_extract(body,'$.kind') IN ('关系','路线')
-		UNION SELECT chapter FROM story_merges UNION SELECT ?`, start)
+func collectEdgeIssues(tx *sql.Tx, issues map[string]error) error {
+	// 关系、端点和合并开始生效，或合并一方退场，都可能改变已有关系的指向。
+	rows, err := tx.Query(`WITH edges AS (
+		SELECT chapter,body->>'left' AS l,body->>'right' AS r FROM story_entries WHERE body->>'kind' IN ('关系','路线')
+	), people AS (SELECT src AS id FROM story_merges UNION SELECT dst FROM story_merges),
+	points AS (
+		SELECT chapter FROM edges UNION SELECT chapter FROM story_merges
+		UNION SELECT chapter FROM story_entries WHERE id IN (SELECT l FROM edges UNION SELECT r FROM edges UNION SELECT id FROM people)
+		UNION SELECT n.id FROM story_entries e JOIN sections s ON s.id=e.body->>'to'
+			JOIN sections n ON n.sort_key=s.sort_key+1 WHERE e.id IN people
+	)
+	SELECT s.id,s.sort_key FROM sections s JOIN points p ON p.chapter=s.id WHERE EXISTS(SELECT 1 FROM edges)`)
 	if err != nil {
 		return err
 	}
-	chapters := []string{}
+	chapters := map[string]int{}
 	for rows.Next() {
 		var c string
-		if err = rows.Scan(&c); err != nil {
+		var pos int
+		if err = rows.Scan(&c, &pos); err != nil {
 			rows.Close()
 			return err
 		}
-		if order[c] >= order[start] {
-			chapters = append(chapters, c)
-		}
+		chapters[c] = pos
 	}
 	if err = rows.Err(); err != nil {
 		return err
 	}
-	for _, c := range chapters {
+	for c, pos := range chapters {
 		all, err := storySnapshot(tx, c, "作者")
 		if err != nil {
 			return err
 		}
 		parents := map[string]string{}
-		seen := map[[3]string]bool{}
+		seen := map[[3]string]string{}
 		for _, e := range all {
 			if e.Left == "" || e.Status != "已确认" || e.Stale {
 				continue
 			}
-			if seen[[3]string{e.Left, e.Name, e.Right}] || e.Left == e.Right {
-				return fmt.Errorf("第 %d 章存在重复关系或自身指向", order[c])
+			report := func(reason, other string) {
+				key := fmt.Sprintf("%q", []string{reason, c, e.ID, e.Left, e.Right, other})
+				issues[key] = fmt.Errorf("第 %d 章%s", pos, reason)
 			}
-			seen[[3]string{e.Left, e.Name, e.Right}] = true
+			other := seen[[3]string{e.Left, e.Name, e.Right}]
+			if e.Both && other == "" {
+				other = seen[[3]string{e.Right, e.Name, e.Left}]
+			}
+			if other != "" || e.Left == e.Right {
+				report("存在重复关系或自身指向", other)
+				continue
+			}
+			seen[[3]string{e.Left, e.Name, e.Right}] = e.ID
 			if e.Both {
-				seen[[3]string{e.Right, e.Name, e.Left}] = true
+				seen[[3]string{e.Right, e.Name, e.Left}] = e.ID
 			}
 			if e.Name == "归属" || e.Name == "隶属" {
 				if parents[e.Left] != "" {
-					return fmt.Errorf("第 %d 章已有归属，请编辑原关系或设置结束章节", order[c])
+					report("已有归属，请编辑原关系或设置结束章节", parents[e.Left])
+					continue
 				}
 				parents[e.Left] = e.Right
 				for p := e.Right; p != ""; p = parents[p] {
 					if p == e.Left {
-						return errors.New("禁止循环隶属")
+						report("禁止循环隶属", p)
+						delete(parents, e.Left)
+						break
 					}
 				}
 			}
@@ -436,14 +457,14 @@ func (a *App) MergeCharacters(p, c, src, dst, alias, detail, token string) error
 	if err != nil {
 		return err
 	}
-	if _, err = tx.Exec("INSERT INTO story_merges VALUES(?,?,?,?)", src, dst, c, string(raw)); err != nil {
-		return err
-	}
-	order, err := storyOrder(tx)
+	prior, err := storyIssues(tx)
 	if err != nil {
 		return err
 	}
-	if err = validateStoryEdges(tx, order, c); err != nil {
+	if _, err = tx.Exec("INSERT INTO story_merges VALUES(?,?,?,?)", src, dst, c, string(raw)); err != nil {
+		return err
+	}
+	if err = checkStoryChanges(tx, prior); err != nil {
 		return err
 	}
 	if err = invalidateSummaries(tx, c); err != nil {
@@ -458,62 +479,81 @@ type UndoMergeImpact struct {
 	Name    string `json:"name"`
 }
 
-func checkStoryTiming(tx *sql.Tx) error {
-	if err := checkMergeTiming(tx); err != nil {
-		return err
-	}
-	var pos int
-	var name, kind string
-	err := tx.QueryRow(`SELECT s.sort_key,e.body->>'name',e.body->>'kind' FROM story_entries e JOIN sections s ON s.id=e.chapter
-	LEFT JOIN sections last ON last.id=e.body->>'to'
-	WHERE last.sort_key<s.sort_key OR EXISTS (
-		SELECT 1 FROM (
-			SELECT value AS id,1 AS person FROM json_each(e.body,'$.people') WHERE value IS NOT NULL
-			UNION ALL SELECT e.body->>'left',0 WHERE e.body->>'kind' IN ('关系','路线')
-			UNION ALL SELECT e.body->>'right',0 WHERE e.body->>'kind' IN ('关系','路线')
-		) ref WHERE NOT EXISTS (
-			SELECT 1 FROM story_entries h LEFT JOIN sections finish ON finish.id=h.body->>'to'
-			WHERE h.id=ref.id AND (ref.person=0 OR h.body->>'kind'='人物') AND h.chapter=(
-				SELECT v.chapter FROM story_entries v JOIN sections c ON c.id=v.chapter
-				WHERE v.id=ref.id AND c.sort_key<=s.sort_key ORDER BY c.sort_key DESC LIMIT 1)
-			AND (coalesce(h.body->>'to','')='' OR finish.sort_key>=s.sort_key)))
-	ORDER BY s.sort_key LIMIT 1`).Scan(&pos, &name, &kind)
-	if err == sql.ErrNoRows {
-		return nil
-	}
+// 旧作品可逐条修正。按记录、版本和引用对象比较，不能用修好一处来抵消新错误。
+func checkStoryChanges(tx *sql.Tx, prior map[string]error) error {
+	issues, err := storyIssues(tx)
 	if err != nil {
 		return err
 	}
-	if kind == "关系" || kind == "路线" {
-		return fmt.Errorf("第 %d 章%s《%s》时间异常，请核对起止章节和两端档案的有效期", pos, kind, name)
+	for key, issue := range issues {
+		if prior[key] == nil {
+			return issue
+		}
 	}
-	return fmt.Errorf("第 %d 章《%s》时间异常，请核对起止章节和原参与人的有效期", pos, name)
+	return nil
 }
 
-// 与 storySnapshot 一致，先找生效点当时的最新档案，再判断结束章，不能回退到已被替代的旧版本。
-func checkMergeTiming(tx *sql.Tx) error {
-	var chapter int
-	err := tx.QueryRow(`WITH points AS (
+// 与 storySnapshot 一致，先找当时最新的档案，再判断结束章。
+func storyIssues(tx *sql.Tx) (map[string]error, error) {
+	rows, err := tx.Query(`WITH points AS (
 		SELECT src,dst,chapter,NULL AS version FROM story_merges
 		UNION ALL SELECT m.src,m.dst,m.chapter,v.key FROM story_merges m,json_each(m.body,'$.versions') v
+	), refs(id,chapter,target,person) AS (
+		SELECT e.id,e.chapter,p.value,1 FROM story_entries e,json_each(e.body,'$.people') p WHERE p.value IS NOT NULL
+		UNION ALL SELECT id,chapter,body->>'left',0 FROM story_entries WHERE body->>'kind' IN ('关系','路线')
+		UNION ALL SELECT id,chapter,body->>'right',0 FROM story_entries WHERE body->>'kind' IN ('关系','路线')
+		UNION ALL SELECT dst,coalesce(version,chapter),src,1 FROM points
+		UNION ALL SELECT dst,coalesce(version,chapter),dst,1 FROM points
+	), clues AS (
+		SELECT e.id,e.chapter,s.sort_key AS pos,e.body->>'name' AS name,e.body->>'due' AS due,
+			coalesce(nullif(e.body->>'phase',''),'埋设') AS phase,
+			min(s.sort_key) OVER (PARTITION BY e.id) AS first,
+			lag(e.body->>'phase') OVER (PARTITION BY e.id ORDER BY s.sort_key) AS previous
+		FROM story_entries e JOIN sections s ON s.id=e.chapter WHERE e.body->>'kind'='伏笔'
 	)
-	SELECT coalesce(s.sort_key,start.sort_key) FROM points p JOIN sections start ON start.id=p.chapter
-	LEFT JOIN sections s ON s.id=coalesce(p.version,p.chapter)
-	WHERE s.id IS NULL OR (p.version IS NOT NULL AND (s.sort_key<=start.sort_key OR NOT EXISTS(
-		SELECT 1 FROM story_entries WHERE id=p.dst AND chapter=p.version)))
-	OR (SELECT count(*) FROM story_entries e LEFT JOIN sections finish ON finish.id=e.body->>'to'
-		WHERE e.id IN (p.src,p.dst) AND e.body->>'kind'='人物'
-		AND e.chapter=(SELECT v.chapter FROM story_entries v JOIN sections t ON t.id=v.chapter
-			WHERE v.id=e.id AND t.sort_key<=s.sort_key ORDER BY t.sort_key DESC LIMIT 1)
-		AND (coalesce(e.body->>'to','')='' OR finish.sort_key>=s.sort_key))<>2
-	ORDER BY 1 LIMIT 1`).Scan(&chapter)
-	if err == sql.ErrNoRows {
-		return nil
-	}
+	SELECT json_array('伏笔进度',id,chapter,phase),pos,'伏笔《'||name||'》须先埋设，后续可推进、回收或放弃，结束后不能再追加进度'
+	FROM clues WHERE (pos=first AND phase<>'埋设')
+		OR (pos>first AND (phase NOT IN ('推进','回收','放弃') OR previous IN ('回收','放弃')))
+	UNION ALL
+	SELECT json_array('伏笔期限',c.id,c.chapter,c.due),c.pos,'伏笔《'||c.name||'》的预期回收章不能早于首次埋设章'
+	FROM clues c JOIN sections d ON d.id=c.due WHERE d.sort_key<c.first
+	UNION ALL
+	SELECT json_array('合并',p.dst,p.version),coalesce(s.sort_key,start.sort_key),'人物合并版本顺序异常'
+	FROM points p JOIN sections start ON start.id=p.chapter LEFT JOIN sections s ON s.id=p.version
+	WHERE p.version IS NOT NULL AND (s.id IS NULL OR s.sort_key<=start.sort_key OR NOT EXISTS(
+		SELECT 1 FROM story_entries WHERE id=p.dst AND chapter=p.version))
+	UNION ALL
+	SELECT json_array('区间',e.id,e.chapter),s.sort_key,'《'||(e.body->>'name')||'》结束章早于生效章'
+	FROM story_entries e JOIN sections s ON s.id=e.chapter JOIN sections last ON last.id=e.body->>'to'
+	WHERE last.sort_key<s.sort_key
+	UNION ALL
+	SELECT json_array('引用',r.id,r.chapter,r.target),s.sort_key,
+	CASE WHEN r.person=1 AND (e.id IS NULL OR e.body->>'kind'='人物') THEN '人物合并时间异常，请核对双方档案'
+	ELSE '《'||(e.body->>'name')||'》引用的档案不在有效期内' END
+	FROM refs r JOIN sections s ON s.id=r.chapter LEFT JOIN story_entries e ON e.id=r.id AND e.chapter=r.chapter
+	WHERE NOT EXISTS (
+		SELECT 1 FROM story_entries h LEFT JOIN sections finish ON finish.id=h.body->>'to'
+		WHERE h.id=r.target AND (r.person=0 OR h.body->>'kind'='人物') AND h.chapter=(
+			SELECT v.chapter FROM story_entries v JOIN sections c ON c.id=v.chapter
+			WHERE v.id=r.target AND c.sort_key<=s.sort_key ORDER BY c.sort_key DESC LIMIT 1)
+		AND (coalesce(h.body->>'to','')='' OR finish.sort_key>=s.sort_key))`)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	return fmt.Errorf("第 %d 章人物合并时间异常，请核对双方登场章、结束章、合并章和后续版本", chapter)
+	defer rows.Close()
+	issues := map[string]error{}
+	for rows.Next() {
+		var key, reason string
+		var pos int
+		if err = rows.Scan(&key, &pos, &reason); err != nil {
+			return nil, err
+		}
+		issues[key] = fmt.Errorf("第 %d 章%s", pos, reason)
+	}
+	if err = rows.Err(); err != nil {
+		return nil, err
+	}
+	return issues, collectEdgeIssues(tx, issues)
 }
 
 func (a *App) PreviewUndoMerge(p, dst string) (impact UndoMergeImpact, err error) {
@@ -553,15 +593,15 @@ func (a *App) UndoMerge(p, dst, token string) error {
 	if err = a.confirmation.consume(tx, token, "撤销合并", p, dst); err != nil {
 		return err
 	}
+	prior, err := storyIssues(tx)
+	if err != nil {
+		return err
+	}
 	var chapter string
 	if err = tx.QueryRow("DELETE FROM story_merges WHERE dst=? RETURNING chapter", dst).Scan(&chapter); err != nil {
 		return err
 	}
-	order, err := storyOrder(tx)
-	if err != nil {
-		return err
-	}
-	if err = validateStoryEdges(tx, order, chapter); err != nil {
+	if err = checkStoryChanges(tx, prior); err != nil {
 		return err
 	}
 	if err = invalidateSummaries(tx, chapter); err != nil {

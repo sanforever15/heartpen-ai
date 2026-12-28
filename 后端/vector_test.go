@@ -15,7 +15,8 @@ func TestBGE(t *testing.T) {
 	for _, tc := range recallCases {
 		notes = append(notes, LibraryNote{ID: newID(), Evidence: tc[1], Title: "笔记"})
 	}
-	got, e := vectorRank(context.Background(), "build/bin/向量模型", notes, "多年未见的两人再次碰面")
+	const modelDir = "../build/bin/向量模型"
+	got, e := vectorRank(context.Background(), modelDir, notes, "多年未见的两人再次碰面")
 	must(t, e)
 	hit := false
 	for i, n := range got[:min(len(got), 5)] {
@@ -27,14 +28,14 @@ func TestBGE(t *testing.T) {
 	if !hit {
 		t.Fatal("前五项未定位重逢段落")
 	}
-	got, e = vectorRank(context.Background(), "build/bin/向量模型", notes, notes[0].Evidence)
+	got, e = vectorRank(context.Background(), modelDir, notes, notes[0].Evidence)
 	must(t, e)
 	if len(got) == 0 || got[0].ID != notes[0].ID {
 		t.Fatal("未将原文命中排在首位")
 	}
 	needle := "琉璃塔的第七层藏着一张朱砂写成的藏宝图"
 	long := []LibraryNote{{ID: "近似", Body: "琉璃塔的第五层刻着经文"}, {ID: "原文", Body: strings.Repeat("岸边雨声未歇。", 180) + needle}}
-	got, e = vectorRank(context.Background(), "build/bin/向量模型", long, needle)
+	got, e = vectorRank(context.Background(), modelDir, long, needle)
 	must(t, e)
 	if len(got) != 2 || got[0].ID != "原文" {
 		t.Fatal("长卡尾部未命中")

@@ -1,3 +1,4 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd 前端
 exec pnpm exec vite --port "$PORT" --host

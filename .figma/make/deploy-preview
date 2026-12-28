@@ -1,4 +1,5 @@
 #!/usr/bin/env bash
 set -euo pipefail
+cd 前端
 pnpm exec vite build --outDir dist-preview --emptyOutDir
 exec figma make deploy-preview --build-dir dist-preview

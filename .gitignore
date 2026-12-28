@@ -1,7 +1,8 @@
 node_modules/
 dist/
 build/
-/本地写作/
+/安装/本地写作/
+/安装/向量模型/
 .cache/
 .env*
 .vite/

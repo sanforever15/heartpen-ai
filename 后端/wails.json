@@ -1,10 +1,11 @@
 {
   "name": "heartpen-ai",
   "outputfilename": "心笔AI",
-  "frontend:dir": ".",
-  "frontend:install": "pnpm install --frozen-lockfile",
+  "frontend:dir": "../前端",
+  "frontend:install": "pnpm install --frozen-lockfile --ignore-scripts",
   "frontend:build": "pnpm build",
   "frontend:dev:watcher": "pnpm dev",
   "frontend:dev:serverUrl": "auto",
-  "wailsjsdir": "build"
+  "build:dir": "../build",
+  "wailsjsdir": "../build"
 }

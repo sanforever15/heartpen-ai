@@ -4,6 +4,18 @@
 
 心笔AI 是面向短篇、中长篇和长篇小说的对话式创作工作台。Windows 桌面测试版已接入本机存储、章节修订、图谱、记忆、素材及模型服务。浏览器预览仍使用示例数据，刷新后会丢失输入。重要手稿请保留独立副本。
 
+## 目录导航
+
+| 目录 | 内容 | 常用入口 |
+|---|---|---|
+| [前端](前端/) | React 页面、样式、依赖和保存测试 | [页面](前端/src/pages/) · [应用入口](前端/src/App.tsx) |
+| [后端](后端/) | Go 桌面程序、业务逻辑、测试及可选 Python 计算进程 | [桌面入口](后端/main.go) · [Python 进程](后端/python/) |
+| [安装](安装/) | 构建、安装、模型准备和桌面验收脚本 | [构建脚本](安装/构建.ps1) |
+| [文档](文档/) | 设计方案、架构图、页面清单和验收记录 | [开发方案](文档/后端开发方案.md) · [验收矩阵](文档/后端验收矩阵.md) |
+| `build/` | 本机生成的程序、压缩包和测试环境，不提交到仓库 | `build/bin/心笔AI.exe` |
+
+下方开发命令均从仓库根目录执行。Vite 将网页写入 `后端/dist/`，Go 编译时将其嵌入桌面程序。此目录会在前端构建时清空。
+
 ## 内部开发版创作流程
 
 在「创作中心 → 大纲与目录」填写全书总纲、卷纲、章纲和场景。卷纲按完整卷名共享。修改卷名后，未关联的卷纲仍可在总纲下方查看。拆章时先选原章保留的段数，核对两侧原文，再确认新章标题。原章保留拆分前的历史稿。章纲、场景和证据留在原章，拆分后请重新核对。
@@ -17,8 +29,8 @@
 在 Windows x64 上准备 WebView2、Go 1.27.2、Node.js 24 和 pnpm。在仓库根目录执行以下命令。构建脚本直接用 Go 编译 Wails 应用，无需额外安装 Wails 命令行。
 
 ```powershell
-pnpm install --frozen-lockfile --ignore-scripts
-.\构建.ps1
+pnpm -C 前端 install --frozen-lockfile --ignore-scripts
+.\安装\构建.ps1
 & '.\build\bin\心笔AI.exe'
 ```
 
@@ -70,30 +82,30 @@ pnpm install --frozen-lockfile --ignore-scripts
 
 ## 前端开发
 
-后续前端统一使用 **React + TypeScript + Vite**。在项目根目录运行 `pnpm install --frozen-lockfile --ignore-scripts` 安装锁定依赖，`pnpm dev` 启动开发服务，`pnpm build` 生成前端构建产物。
+后续前端统一使用 **React + TypeScript + Vite**。在项目根目录运行 `pnpm -C 前端 install --frozen-lockfile --ignore-scripts` 安装锁定依赖，`pnpm -C 前端 dev` 启动开发服务，`pnpm -C 前端 build` 生成前端构建产物。
 
-新增页面沿用 `src/pages` 与 `src/App.tsx` 中的页面编号。共享状态由 `src/store.tsx` 管理，复用 `src/ui.tsx` 和 `src/styles.css`。
+新增页面沿用 `前端/src/pages` 与 `前端/src/App.tsx` 中的页面编号。共享状态由 `前端/src/store.tsx` 管理，复用 `前端/src/ui.tsx` 和 `前端/src/styles.css`。
 
 ## 后端开发
 
-[后端开发方案](docs/后端开发方案.md) 记录 44 个界面的目标与当前交付边界。桌面端用 Wails 绑定调用 Go，每部作品一个 SQLite 文件。可选的 Python 3 分句进程使用标准库，启用时需能从系统路径找到 `python`。
+[后端开发方案](文档/后端开发方案.md) 记录 44 个界面的目标与当前交付边界。桌面端用 Wails 绑定调用 Go，每部作品一个 SQLite 文件。可选的 Python 3 分句进程使用标准库，启用时需能从系统路径找到 `python`。
 
 以下检查在 Windows 上运行。最后一项会用构建好的前端启动隐藏的 WebView2 窗口，使用临时作品库。
 
 ```powershell
-go test -count=1 ./...
-go vet ./...
-node 保存测试.mjs
-python python/test_worker.py
-go test -tags desktop,production,smoke -count=1 -run TestDesktop .
+go -C 后端 test -count=1 ./...
+go -C 后端 vet ./...
+node 前端/保存测试.mjs
+python 后端/python/test_worker.py
+go -C 后端 test -tags desktop,production,smoke -count=1 -run TestDesktop .
 $env:HEARTPEN_TEST_READER='1'
-go test -tags desktop,production,smoke -count=1 -run TestDesktop .
+go -C 后端 test -tags desktop,production,smoke -count=1 -run TestDesktop .
 Remove-Item Env:HEARTPEN_TEST_READER
 ```
 
 可选专项测试在运行 Go 测试前设置环境变量。`HEARTPEN_TEST_CODEX` 指定上述程序的绝对路径，仅连接本地模拟服务。`HEARTPEN_TEST_BGE=1` 读取 `build/bin/向量模型` 并在本机推理。`HEARTPEN_TEST_CATALOG=1` 会联网查询公开书目《红楼梦》和《简·爱》。默认测试不请求付费模型。
 
-启动本地千问后，在单独的 PowerShell 窗口设置 `$env:HEARTPEN_TEST_PROVIDER='local'`，运行 `go test -count=1 -v -run '^TestWritingProvider$' .`。测试使用临时作品和固定短句，核对生成、原稿保护、采纳、撤销及用量回执。测试后关闭该终端。
+启动本地千问后，在单独的 PowerShell 窗口设置 `$env:HEARTPEN_TEST_PROVIDER='local'`，运行 `go -C 后端 test -count=1 -v -run '^TestWritingProvider$' .`。测试使用临时作品和固定短句，核对生成、原稿保护、采纳、撤销及用量回执。测试后关闭该终端。
 
 云端验收默认关闭。仅在获准消费的独立测试环境中选择 `openai`、`claude` 或 `codex` 作为 `HEARTPEN_TEST_PROVIDER`，设置 `HEARTPEN_TEST_MODEL`，从安全渠道注入 `HEARTPEN_TEST_API_KEY`，明确设置 `HEARTPEN_TEST_PAID=1` 后单独运行上述测试。Codex 还需指定 `HEARTPEN_TEST_CODEX`。每次运行发起一轮生成，输出上限 96 个词元。请勿把密钥写入仓库或命令历史。
 
@@ -101,7 +113,7 @@ Remove-Item Env:HEARTPEN_TEST_READER
 
 ```powershell
 python -m venv build/向量环境
-.\build\向量环境\Scripts\python.exe -m pip install --only-binary=:all: --no-deps -r python/向量依赖.txt
+.\build\向量环境\Scripts\python.exe -m pip install --only-binary=:all: --no-deps -r 后端/python/向量依赖.txt
 .\build\向量环境\Scripts\python.exe -m pip check
 $env:Path = (Resolve-Path build/向量环境/Scripts).Path + ';' + $env:Path
 .\build\bin\心笔AI.exe
@@ -112,13 +124,13 @@ $env:Path = (Resolve-Path build/向量环境/Scripts).Path + ';' + $env:Path
 推送到 `dev` 后，在 [GitHub Actions](https://github.com/sanforever15/heartpen-ai/actions) 找到与提交号一致的“Windows 桌面验收”。仅当该任务成功时，才算通过独立 Windows Server 2025 验收。流程使用未签名包和回滚占位文件，不上传安装包，不调用付费模型。验收会启动安装后的主程序，确认其在临时目录创建数据库、初始化 WebView2 并正常退出。真实旧版升级、消费版 Windows 与中文输入法仍需另测。
 
 - 使用独立终端设置 `$env:HEARTPEN_TEST_NOVEL='full'`，运行 `.\build\窗口测试.exe -test.run=^TestDesktop$ -test.v`，实测百万字合成稿的 100 次切章、保存与素材关键词检索。设为 `cold` 可单测 WebView2 新配置下打开至正文可编辑的耗时。
-- 新终端中设置 `$env:HEARTPEN_TEST_GRAPH='1'` 后执行 `go test -tags desktop,production,smoke -count=1 -v -run '^TestDesktop$' .`，测量 20 次翻页，每页 100 条关系、200 个节点。窗口测试使用最新的前端构建产物。
-- 执行 `.\构建.ps1 -Acceptance` 同时生成测试版压缩包和 `build/心笔AI-内部验收.zip`。后者仅供内部测试。将它解压到装有 WebView2 的 Windows x64 测试机，退出心笔AI，运行 `.\桌面验收.ps1 -PreviousPackage 'D:\旧版\心笔AI-Windows.zip'`。省略旧包时仅用占位文件验证回滚。测试在临时目录检查安装和程序替换，再通过同次编译的测试程序验证读写与只读窗口。
-- 签名构建使用 `.\构建.ps1 -Thumbprint $指纹 -TimestampServer $时间戳地址 -Acceptance`。需在当前用户或本机个人证书库提供带私钥的有效代码签名证书。主程序及三个脚本通过 SHA-256 签名、证书身份与时间戳验证后生成 `build/心笔AI-Windows-已签名.zip`。验收时传入独立核实的 `-Thumbprint $指纹`。默认生成的未签名包限内部测试。
+- 新终端中设置 `$env:HEARTPEN_TEST_GRAPH='1'` 后执行 `go -C 后端 test -tags desktop,production,smoke -count=1 -v -run '^TestDesktop$' .`，测量 20 次翻页，每页 100 条关系、200 个节点。窗口测试使用最新的前端构建产物。
+- 执行 `.\安装\构建.ps1 -Acceptance` 同时生成测试版压缩包和 `build/心笔AI-内部验收.zip`。后者仅供内部测试。将它解压到装有 WebView2 的 Windows x64 测试机，退出心笔AI，运行 `.\桌面验收.ps1 -PreviousPackage 'D:\旧版\心笔AI-Windows.zip'`。省略旧包时仅用占位文件验证回滚。测试在临时目录检查安装和程序替换，再通过同次编译的测试程序验证读写与只读窗口。
+- 签名构建使用 `.\安装\构建.ps1 -Thumbprint $指纹 -TimestampServer $时间戳地址 -Acceptance`。需在当前用户或本机个人证书库提供带私钥的有效代码签名证书。主程序及三个脚本通过 SHA-256 签名、证书身份与时间戳验证后生成 `build/心笔AI-Windows-已签名.zip`。验收时传入独立核实的 `-Thumbprint $指纹`。默认生成的未签名包限内部测试。
 
 项目采用独立开发路线。其他小说软件仅用于竞品研究，核心业务代码、作品格式和交互设计由项目自主实现。
 
-[阅读实施方案](docs/软件实施方案.md) · 包含 GitHub 竞品调研、技术选型、开发计划与商业发行验收标准。
+[阅读实施方案](文档/软件实施方案.md) · 包含 GitHub 竞品调研、技术选型、开发计划与商业发行验收标准。
 
 ## 八大功能模块
 
@@ -135,17 +147,17 @@ $env:Path = (Resolve-Path build/向量环境/Scripts).Path + ';' + $env:Path
 
 ## 软件设计
 
-[后端验收矩阵](docs/后端验收矩阵.md) · 44 个界面的后端验收条件、对应测试和待验证的发行事项。
+[后端验收矩阵](文档/后端验收矩阵.md) · 44 个界面的后端验收条件、对应测试和待验证的发行事项。
 
-[桌面兼容性验证](docs/桌面兼容性验证.md) · Wails、Go 与 Python 的实测范围、结果和待验证事项。
+[桌面兼容性验证](文档/桌面兼容性验证.md) · Wails、Go 与 Python 的实测范围、结果和待验证事项。
 
-[前端页面功能清单](docs/前端页面功能清单.md) · [可筛选的界面设计清单](docs/前端页面功能清单.xlsx)
+[前端页面功能清单](文档/前端页面功能清单.md) · [可筛选的界面设计清单](文档/前端页面功能清单.xlsx)
 
-[设计评审版 PDF](docs/软件设计方案.pdf) · [软件设计方案](docs/软件设计方案.md) · [高清架构图](docs/软件架构图.png) · [可编辑架构图](docs/软件架构图.drawio)
+[设计评审版 PDF](文档/软件设计方案.pdf) · [软件设计方案](文档/软件设计方案.md) · [高清架构图](文档/软件架构图.png) · [可编辑架构图](文档/软件架构图.drawio)
 
-现有架构图及设计评审版 V1.2 保留了此前的 Electron 方案。下一阶段桌面集成与接口开发以[后端开发方案](docs/后端开发方案.md)为准。
+现有架构图及设计评审版 V1.2 保留了此前的 Electron 方案。下一阶段桌面集成与接口开发以[后端开发方案](文档/后端开发方案.md)为准。
 
-![心笔AI 软件架构（V1.2 历史方案）](docs/软件架构图.png)
+![心笔AI 软件架构（V1.2 历史方案）](文档/软件架构图.png)
 
 ## 文档规范
 

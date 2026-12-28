@@ -20,7 +20,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          go-version-file: go.mod
+          go-version-file: 后端/go.mod
           cache: false
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
@@ -29,16 +29,16 @@ jobs:
         run: |
           npm install --global pnpm@11.25.0
           if ($LASTEXITCODE) { throw '安装 pnpm 失败' }
-          pnpm install --frozen-lockfile --ignore-scripts
+          pnpm -C 前端 install --frozen-lockfile --ignore-scripts
       - name: 保存与分句测试
         run: |
-          node 保存测试.mjs
+          node 前端/保存测试.mjs
           if ($LASTEXITCODE) { throw '保存测试失败' }
-          python python/test_worker.py
+          python 后端/python/test_worker.py
       - name: 后端测试
-        run: go test -count=1 ./...
+        run: go -C 后端 test -count=1 ./...
       - name: 构建内部验收包
-        run: .\构建.ps1 -Acceptance
+        run: .\安装\构建.ps1 -Acceptance
       - name: 检查 WebView2 运行环境
         run: |
           $client = 'HKLM:\SOFTWARE\WOW6432Node\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}'

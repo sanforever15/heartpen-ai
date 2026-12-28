@@ -59,22 +59,26 @@ func TestIncompleteRewrite(t *testing.T) {
 	}
 }
 
-func TestDialogueDependencies(t *testing.T) {
+func dialogueRuns(t *testing.T, history ...bool) (*desktop.App, string, models.AIRequest, []string) {
 	a, p, c := testutil.StoryFixture(t, 1)
 	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		fmt.Fprint(w, "data: {\"choices\":[{\"delta\":{\"content\":\"红莲。\\n晚风。\"},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n")
 	}))
-	defer s.Close()
+	t.Cleanup(s.Close)
 	pr, err := a.SaveProvider(models.Provider{Channel: "local", URL: s.URL, Model: "test", Enabled: true, Currency: "CNY"}, "")
 	testutil.Must(t, err)
 	q := models.AIRequest{ProjectID: p, ChapterID: c[0], Task: "续写", ProviderID: pr.ID, Observer: "作者", Limit: 100}
 	var ids []string
-	for i := 0; i < 3; i++ {
-		q.History = i < 2
+	for i, useHistory := range history {
+		q.History = useHistory
 		v, err := a.PreviewContext(q)
 		testutil.Must(t, err)
 		q.Thread = v.Request.Thread
-		if v.Turns != []int{0, 1, 0}[i] {
+		want := 0
+		if useHistory {
+			want = min(6, i)
+		}
+		if v.Turns != want {
 			t.Fatal("引用历史轮数不符", i, v.Turns)
 		}
 		id, err := a.StartRun(v.ID, v.Token, store.NewID())
@@ -82,6 +86,39 @@ func TestDialogueDependencies(t *testing.T) {
 		a.Models.Jobs.WG.Wait()
 		ids = append(ids, id)
 	}
+	return a, p, q, ids
+}
+
+func TestIndirectDialogueDependencies(t *testing.T) {
+	// 第八轮引用第二轮和五轮独立回复，第一轮已在窗口之外。
+	a, p, q, ids := dialogueRuns(t, true, true, false, false, false, false, false, true)
+	testutil.Must(t, a.RejectCandidate(p, ids[0], []int{0}))
+	v, err := a.PreviewContext(q)
+	testutil.Must(t, err)
+	if v.Turns != 5 {
+		t.Errorf("应只保留独立回复，实际引用 %d 轮", v.Turns)
+	}
+	scope, err := a.PreviewChangeScope(p, ids[7])
+	testutil.Must(t, err)
+	if scope == "" {
+		t.Fatal("未提示间接引用的首轮已被部分拒绝")
+	}
+	if _, err = a.ApplyChange(p, ids[7], 0, []int{0}, store.NewID()); err == nil {
+		t.Fatal("未确认就采纳间接依赖稿")
+	}
+	testutil.Must(t, a.RejectCandidate(p, ids[0], []int{1}))
+	if _, err = a.ApplyChangeAt(p, ids[7], 0, []int{0}, store.NewID(), scope); err == nil {
+		t.Fatal("首轮全部拒绝后仍沿用旧确认")
+	}
+	scope, err = a.PreviewChangeScope(p, ids[7])
+	testutil.Must(t, err)
+	_, err = a.ApplyChangeAt(p, ids[7], 0, []int{0}, store.NewID(), scope)
+	testutil.Must(t, err)
+}
+
+func TestDialogueDependencies(t *testing.T) {
+	a, p, _, ids := dialogueRuns(t, true, true, false)
+	var err error
 	scope := func(id string) string {
 		value, err := a.PreviewChangeScope(p, id)
 		testutil.Must(t, err)
@@ -122,8 +159,8 @@ func TestDialogueScope(t *testing.T) {
 	testutil.Must(t, e)
 	db, e := a.Store.Project(b.ID)
 	testutil.Must(t, e)
-	r := ai.AIRun{ID: store.NewID(), Request: q, Destination: v.Destination, Scope: v.Scope, Text: "灯塔守卫", Status: "completed"}
-	for i := 0; i < 5; i++ {
+	r := ai.AIRun{ID: store.NewID(), Request: q, HistoryIDs: []string{}, Destination: v.Destination, Scope: v.Scope, Text: "灯塔守卫", Status: "completed"}
+	for i := 0; i < 6; i++ {
 		if i > 0 {
 			r.Text = "禁止出站"
 		}
@@ -139,6 +176,9 @@ func TestDialogueScope(t *testing.T) {
 		case 4:
 			r.Request = q
 			r.Destination = "别家"
+		case 5:
+			r.Destination = v.Destination
+			r.HistoryIDs = nil // 旧版开启了历史，但无法确认引用范围。
 		}
 		raw, _ := json.Marshal(r)
 		_, e = db.Exec("INSERT INTO ai_runs(id,thread,chapter,data) VALUES(?,?,?,?)", store.NewID(), q.Thread, b.LastID, string(raw))

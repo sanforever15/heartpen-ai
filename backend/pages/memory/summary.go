@@ -1,8 +1,10 @@
 package memory
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"errors"
+	"fmt"
 	"strings"
 
 	"heartpen-ai/internal/store"
@@ -13,16 +15,18 @@ type Memory struct {
 }
 
 type StorySummary struct {
-	Pending  []StoryPending `json:"pending,omitempty"`
-	RunID    string         `json:"runId"`
-	Chapter  string         `json:"chapter"`
-	Observer string         `json:"observer"`
-	Revision string         `json:"revision"`
-	Current  string         `json:"current"`
-	Text     string         `json:"text"`
-	Locked   bool           `json:"locked"`
-	Stale    bool           `json:"stale"`
-	Updated  string         `json:"updated"`
+	Snapshot      string         `json:"snapshot"`
+	ConfirmLocked bool           `json:"confirmLocked"`
+	Pending       []StoryPending `json:"pending,omitempty"`
+	RunID         string         `json:"runId"`
+	Chapter       string         `json:"chapter"`
+	Observer      string         `json:"observer"`
+	Revision      string         `json:"revision"`
+	Current       string         `json:"current"`
+	Text          string         `json:"text"`
+	Locked        bool           `json:"locked"`
+	Stale         bool           `json:"stale"`
+	Updated       string         `json:"updated"`
 }
 
 type StoryPending struct {
@@ -30,20 +34,33 @@ type StoryPending struct {
 	State   string `json:"state"`
 }
 
-func (a *Memory) GetSummary(p, c, who string) (StorySummary, error) {
+func summaryRow(db store.StoryReader, p, c, who string) (StorySummary, error) {
 	s := StorySummary{Chapter: c, Observer: who}
+	err := db.QueryRow(`SELECT coalesce(s.revision,''),coalesce(s.body,''),coalesce(s.locked,0),coalesce(s.stale,0),coalesce(s.updated,''),
+ CASE WHEN f.stale=0 THEN f.revision ELSE '' END FROM story_finals f LEFT JOIN summaries s ON f.chapter=s.chapter AND s.observer=? WHERE f.chapter=?`, who, c).Scan(&s.Revision, &s.Text, &s.Locked, &s.Stale, &s.Updated, &s.Current)
+	if err == sql.ErrNoRows {
+		return s, nil
+	}
+	// 同一秒内可多次修改同一定稿的摘要，时间戳不足以判断冲突。
+	if s.Revision != "" {
+		key := fmt.Sprintf("%q %q %q %q %q %q %t %t %q", p, c, who, s.Revision, s.Current, s.Text, s.Locked, s.Stale, s.Updated)
+		s.Snapshot = fmt.Sprintf("%x", sha256.Sum256([]byte(key)))
+	}
+	return s, err
+}
+
+func (a *Memory) GetSummary(p, c, who string) (StorySummary, error) {
 	db, err := a.Store.Project(p)
 	if err != nil {
-		return s, err
+		return StorySummary{}, err
 	}
 	if who != "作者" && who != "读者" {
 		if _, err = store.StorySnapshot(db, c, who); err != nil {
-			return s, err
+			return StorySummary{}, err
 		}
 	}
-	err = db.QueryRow(`SELECT coalesce(s.revision,''),coalesce(s.body,''),coalesce(s.locked,0),coalesce(s.stale,0),coalesce(s.updated,''),
- CASE WHEN f.stale=0 THEN f.revision ELSE '' END FROM story_finals f LEFT JOIN summaries s ON f.chapter=s.chapter AND s.observer=? WHERE f.chapter=?`, who, c).Scan(&s.Revision, &s.Text, &s.Locked, &s.Stale, &s.Updated, &s.Current)
-	if err != nil && err != sql.ErrNoRows {
+	s, err := summaryRow(db, p, c, who)
+	if err != nil {
 		return s, err
 	}
 	if who != "作者" {
@@ -95,6 +112,16 @@ func (a *Memory) SaveSummary(p string, s StorySummary) error {
 		if _, err := store.StorySnapshot(tx, s.Chapter, s.Observer); err != nil {
 			return err
 		}
+	}
+	current, err := summaryRow(tx, p, s.Chapter, s.Observer)
+	if err != nil {
+		return err
+	}
+	if current.Snapshot != s.Snapshot {
+		return errors.New("REV_CONFLICT 目标摘要已变化，请重新核对后保存")
+	}
+	if current.Locked && !s.ConfirmLocked {
+		return errors.New("目标摘要已锁定，请先确认是否覆盖")
 	}
 	if s.RunID != "" {
 		if s.Observer != "作者" {
@@ -173,7 +200,7 @@ func rebuildStory(tx *sql.Tx, c, revision string, blocks []store.Block) error {
 	return err
 }
 
-func (a *Memory) RebuildSummary(p, c string) error {
+func (a *Memory) RebuildSummary(p, c, snapshot string) error {
 	db, err := a.Store.Project(p)
 	if err != nil {
 		return err
@@ -183,6 +210,13 @@ func (a *Memory) RebuildSummary(p, c string) error {
 		return err
 	}
 	defer tx.Rollback()
+	current, err := summaryRow(tx, p, c, "作者")
+	if err != nil {
+		return err
+	}
+	if current.Snapshot != snapshot {
+		return errors.New("REV_CONFLICT 目标摘要已变化，请重新核对后重建")
+	}
 	var rev, raw string
 	err = tx.QueryRow("SELECT f.revision,r.blocks_json FROM story_finals f JOIN revisions r ON r.id=f.revision WHERE f.chapter=? AND f.stale=0", c).Scan(&rev, &raw)
 	if err != nil {

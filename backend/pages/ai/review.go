@@ -401,25 +401,12 @@ func changedScope(tx *sql.Tx, r AIRun, c creation.Chapter) (string, error) {
 		return "", err
 	}
 	scope := memory.ContextScope(story, facts, data)
-	// 只检查当时实际放入提示词的回复。新对话和因窗口限制被裁掉的轮次不影响旧稿。
-	if q.History && r.HistoryIDs == nil {
-		return scope, nil // 旧版未记录引用轮次，请作者核对。
+	changes, err := historyChanges(tx, r)
+	if err != nil {
+		return "", err
 	}
-	if len(r.HistoryIDs) > 0 {
-		ids, err := json.Marshal(r.HistoryIDs)
-		if err != nil {
-			return "", err
-		}
-		var changes string
-		err = tx.QueryRow(`SELECT json_group_array(json_array(h.value, r.data->>'status', r.data->>'undone', r.data->>'rejected') ORDER BY h.key)
-			FROM json_each(?) h LEFT JOIN ai_runs r ON r.id=h.value
-			WHERE r.data->>'status' IS NOT 'completed' OR r.data->>'undone' OR json_array_length(r.data,'$.rejected')>0`, string(ids)).Scan(&changes)
-		if err != nil {
-			return "", err
-		}
-		if changes != "[]" {
-			return fmt.Sprintf("%x", sha256.Sum256([]byte(r.ID+scope+changes))), nil
-		}
+	if changes != "" {
+		return fmt.Sprintf("%x", sha256.Sum256([]byte(r.ID+scope+changes))), nil
 	}
 	if scope == r.Scope {
 		return "", nil

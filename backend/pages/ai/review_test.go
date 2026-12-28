@@ -277,7 +277,7 @@ func TestUndoDraftEvidence(t *testing.T) {
 	if plan.Entries != 1 || plan.Summaries != 3 {
 		t.Errorf("预览应包含一条记录和三份摘要，实际 %d、%d", plan.Entries, plan.Summaries)
 	}
-	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: ids[1], Observer: "作者", Revision: next.RevisionID, Text: "青鸾守城", Locked: true}))
+	testutil.SaveAuthorSummary(t, a, p, ids[1], "青鸾守城", true)
 	_, e = a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, store.NewID())
 	s, err := a.GetSummary(p, ids[1], "作者")
 	testutil.Must(t, err)
@@ -368,7 +368,7 @@ func TestUndoAfterEdit(t *testing.T) {
 	}
 	_, e = db.Exec("UPDATE ai_runs SET data=json_set(data,'$.request.observer','作者') WHERE id=?", r.ID)
 	testutil.Must(t, e)
-	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: c.ID, Revision: c.RevisionID, Observer: "作者", Text: "预览后锁定的摘要", Locked: true}))
+	testutil.SaveAuthorSummary(t, a, p, c.ID, "预览后锁定的摘要", true)
 	if _, e = a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, store.NewID()); e == nil {
 		t.Fatal("正文不变但摘要已修改，撤销未重新确认")
 	}
@@ -379,7 +379,7 @@ func TestUndoAfterEdit(t *testing.T) {
 	if _, e = a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, store.NewID()); e == nil {
 		t.Fatal("关联事实发生变化仍允许撤销")
 	}
-	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: c.ID, Revision: c.RevisionID, Observer: "作者", Text: "重新确认", Locked: true}))
+	testutil.SaveAuthorSummary(t, a, p, c.ID, "重新确认", true)
 	plan, e = a.PreviewUndoChange(p, r.ID)
 	testutil.Must(t, e)
 	op := store.NewID()

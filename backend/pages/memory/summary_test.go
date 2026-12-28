@@ -12,26 +12,73 @@ import (
 	"heartpen-ai/pages/models"
 )
 
+func TestSummaryConflict(t *testing.T) {
+	a, p, c := testutil.StoryFixture(t, 2)
+	testutil.MemoryFinal(t, a, p, c[0], "渡船开了。")
+	old, err := a.GetSummary(p, c[0], "作者")
+	testutil.Must(t, err)
+	locked := old
+	locked.Text, locked.Locked = "手工锁定的摘要", true
+	testutil.Must(t, a.SaveSummary(p, locked))
+	testutil.MemoryFinal(t, a, p, c[1], "渡船靠岸。")
+	old.Text = "未刷新的旧稿"
+	if err = a.SaveSummary(p, old); err == nil {
+		t.Fatal("旧稿覆盖了已锁定的摘要")
+	}
+	if err = a.RebuildSummary(p, c[0], old.Snapshot); err == nil {
+		t.Fatal("旧窗口误报已重建")
+	}
+	now, err := a.GetSummary(p, c[0], "作者")
+	testutil.Must(t, err)
+	later, err := a.GetSummary(p, c[1], "作者")
+	testutil.Must(t, err)
+	if now.Text != locked.Text || !now.Locked || later.Stale {
+		t.Fatal(now, later)
+	}
+	now.Text = "修改后的摘要"
+	if err = a.SaveSummary(p, now); err == nil {
+		t.Fatal("锁定稿未确认就被覆盖")
+	}
+	now.ConfirmLocked = true
+	testutil.Must(t, a.SaveSummary(p, now))
+	if err = a.SaveSummary(p, now); err == nil {
+		t.Fatal("过期的覆盖确认仍有效")
+	}
+	reader := memory.StorySummary{Chapter: c[0], Revision: now.Current, Observer: "读者", Text: "读者前情", Locked: true}
+	testutil.Must(t, a.SaveSummary(p, reader))
+	now.Observer = "读者"
+	if err = a.SaveSummary(p, now); err == nil {
+		t.Fatal("作者确认可用于读者视角")
+	}
+	reader, err = a.GetSummary(p, c[0], "读者")
+	testutil.Must(t, err)
+	if reader.Text != "读者前情" || !reader.Locked {
+		t.Fatal(reader)
+	}
+	reader.ConfirmLocked, reader.Locked = true, false
+	testutil.Must(t, a.SaveSummary(p, reader))
+	if err = a.SaveSummary(p, reader); err == nil {
+		t.Fatal("锁状态变化后未检测到过期版本")
+	}
+}
+
 func TestSummaryChangeInvalidatesLaterContext(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 3)
-	first := testutil.MemoryFinal(t, a, p, c[0], "出发。")
+	testutil.MemoryFinal(t, a, p, c[0], "出发。")
 	next := testutil.MemoryFinal(t, a, p, c[1], "途中。")
-	s := memory.StorySummary{Chapter: c[0], Revision: first.RevisionID, Observer: "作者", Text: "前往云城"}
-	locked := memory.StorySummary{Chapter: c[1], Revision: next.RevisionID, Observer: "作者", Text: "即将到达云城", Locked: true}
-	testutil.Must(t, a.SaveSummary(p, s))
-	testutil.Must(t, a.SaveSummary(p, locked))
+	testutil.SaveAuthorSummary(t, a, p, c[0], "前往云城", false)
+	testutil.SaveAuthorSummary(t, a, p, c[1], "即将到达云城", true)
 	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: c[1], Revision: next.RevisionID, Observer: "读者", Text: "仍在途中"}))
-	testutil.Must(t, a.SaveSummary(p, s))
+	testutil.SaveAuthorSummary(t, a, p, c[0], "前往云城", false)
 	got, err := a.GetSummary(p, c[1], "作者")
 	testutil.Must(t, err)
 	if got.Stale {
 		t.Fatal("重复保存相同文本不应影响后章")
 	}
-	s.Text = "前往雪城"
-	testutil.Must(t, a.SaveSummary(p, s))
+	testutil.SaveAuthorSummary(t, a, p, c[0], "前往雪城", false)
 	got, err = a.GetSummary(p, c[1], "作者")
 	testutil.Must(t, err)
-	if !got.Stale || !got.Locked || got.Text != locked.Text || len(got.Pending) != 1 || got.Pending[0].State != "待核对" {
+	if !got.Stale || !got.Locked || got.Text != "即将到达云城" || len(got.Pending) != 1 || got.Pending[0].State != "待核对" {
 		t.Error(got)
 	}
 	reader, err := a.GetSummary(p, c[1], "读者")
@@ -44,8 +91,10 @@ func TestSummaryChangeInvalidatesLaterContext(t *testing.T) {
 	if strings.Contains(msg, "云城") || !strings.Contains(msg, "雪城") {
 		t.Error(msg)
 	}
-	testutil.Must(t, a.SaveSummary(p, locked))
-	testutil.Must(t, a.RebuildSummary(p, c[0]))
+	testutil.SaveAuthorSummary(t, a, p, c[1], "即将到达云城", true)
+	current, err := a.GetSummary(p, c[0], "作者")
+	testutil.Must(t, err)
+	testutil.Must(t, a.RebuildSummary(p, c[0], current.Snapshot))
 	got, err = a.GetSummary(p, c[1], "作者")
 	testutil.Must(t, err)
 	if !got.Stale {
@@ -61,7 +110,7 @@ func TestDraftEvidenceSummary(t *testing.T) {
 	testutil.Must(t, e)
 	next := testutil.MemoryFinal(t, a, p, c[1], "来客过桥。")
 	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: c[1], Revision: next.RevisionID, Observer: "读者", Text: "青鸾守城"}))
-	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: c[1], Revision: next.RevisionID, Observer: "作者", Text: "青鸾守城", Locked: true}))
+	testutil.SaveAuthorSummary(t, a, p, c[1], "青鸾守城", true)
 	_, e = a.SaveDraft(p, c[0], first.Version, []store.Block{{ID: "p", Text: "城内无人。"}}, store.NewID())
 	testutil.Must(t, e)
 	_, e = a.GetCharacter(p, c[2], "读者", hero.ID)

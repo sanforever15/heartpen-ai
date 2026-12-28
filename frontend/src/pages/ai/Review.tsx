@@ -111,7 +111,7 @@ export function Candidates({ plot }: { plot: boolean }) {
         {!grouped && <button className="btn" disabled={busy || !selected.length} onClick={()=>reject(selected)}>拒绝所选</button>}
         {grouped && <span className="sm muted">原文与候选段数不同，只能整组处理。</span>}
         <button className="btn" disabled={busy} onClick={()=>reject(remaining)}>拒绝整稿</button>
-        <span className="sm muted">拒绝后仅供查阅，此轮不再作为历史发送。</span>
+        <span className="sm muted">拒绝后，本轮及直接或间接引用它的回复都不再自动发送。</span>
       </div>}
     </section>
     {scope && <Modal title="请重新核对候选稿" onClose={() => setScope('')}

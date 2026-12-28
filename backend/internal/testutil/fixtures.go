@@ -44,6 +44,14 @@ func RevokeForTest(a *desktop.App, book, source, rev string) error {
 	return a.RevokeGrant(book, source, rev, impact.Token)
 }
 
+func SaveAuthorSummary(t *testing.T, a *desktop.App, p, chapter, text string, locked bool) {
+	t.Helper()
+	s, err := a.GetSummary(p, chapter, "作者")
+	Must(t, err)
+	s.Text, s.ConfirmLocked, s.Locked, s.Revision = text, s.Locked, locked, s.Current
+	Must(t, a.SaveSummary(p, s))
+}
+
 func MemoryFinal(t *testing.T, a *desktop.App, p, id, text string, facts ...store.StoryEntry) creation.Chapter {
 	t.Helper()
 	b := store.Block{ID: store.NewID(), Text: text}

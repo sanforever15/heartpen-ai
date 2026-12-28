@@ -201,8 +201,8 @@ func TestMemoryDependents(t *testing.T) {
 	testutil.MemoryFinal(t, a, p, ids[0], "序章。")
 	source := testutil.MemoryFinal(t, a, p, ids[1], "他仍在雾港。")
 	next := testutil.MemoryFinal(t, a, p, ids[2], "异乡来客。")
-	locked := testutil.MemoryFinal(t, a, p, ids[3], "密信。")
-	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: ids[3], Observer: "作者", Revision: locked.RevisionID, Text: "留在雾港", Locked: true}))
+	testutil.MemoryFinal(t, a, p, ids[3], "密信。")
+	testutil.SaveAuthorSummary(t, a, p, ids[3], "留在雾港", true)
 	testutil.Must(t, a.SaveSummary(p, memory.StorySummary{Chapter: ids[2], Observer: "读者", Revision: next.RevisionID, Text: "船离港"}))
 	got, err := ai.StoryContext(a.AI, p, ids[3], "作者")
 	testutil.Must(t, err)
@@ -233,13 +233,17 @@ func TestMemoryDependents(t *testing.T) {
 			t.Errorf("过期摘要仍可用 %s", got)
 		}
 	}
-	testutil.Must(t, a.RebuildSummary(p, ids[2]))
 	s, err := a.GetSummary(p, ids[2], "作者")
+	testutil.Must(t, err)
+	testutil.Must(t, a.RebuildSummary(p, ids[2], s.Snapshot))
+	s, err = a.GetSummary(p, ids[2], "作者")
 	testutil.Must(t, err)
 	if s.Stale || s.Text != "异乡来客。" {
 		t.Fatal(s)
 	}
-	if err = a.RebuildSummary(p, ids[1]); err == nil {
+	s, err = a.GetSummary(p, ids[1], "作者")
+	testutil.Must(t, err)
+	if err = a.RebuildSummary(p, ids[1], s.Snapshot); err == nil {
 		t.Error("从过期修订重建")
 	}
 	_, err = a.MoveSection(p, ids[3], -1)
@@ -249,7 +253,9 @@ func TestMemoryDependents(t *testing.T) {
 	if !s.Stale {
 		t.Error("重排未使后续摘要过期")
 	}
-	testutil.Must(t, a.RebuildSummary(p, ids[3]))
+	s, err = a.GetSummary(p, ids[3], "作者")
+	testutil.Must(t, err)
+	testutil.Must(t, a.RebuildSummary(p, ids[3], s.Snapshot))
 	s, err = a.GetSummary(p, ids[3], "作者")
 	testutil.Must(t, err)
 	if !s.Locked || !s.Stale || s.Text != "留在雾港" {

@@ -109,9 +109,7 @@ func TestStoryFinalizeRollbackAndStale(t *testing.T) {
 	if _, err = a.GetEvidence(p, c[1], "读者", id); err == nil {
 		t.Fatal("未披露证据泄漏")
 	}
-	if err = a.SaveSummary(p, memory.StorySummary{Chapter: c[0], Revision: final.RevisionID, Text: "秘密前情", Observer: "作者", Locked: true}); err != nil {
-		t.Fatal(err)
-	}
+	testutil.SaveAuthorSummary(t, a, p, c[0], "秘密前情", true)
 	txt, err := ai.StoryContext(a.AI, p, c[1], "作者")
 	if err != nil || !strings.Contains(txt, "秘密前情") {
 		t.Fatal(txt, err)

@@ -16,6 +16,8 @@
 
 工程目录、源码、测试、脚本及代码标识符采用含义明确的英文名称，遵循各语言和工具的命名惯例。文档名称、正文和界面文案使用中文。根目录保留 `README.md` 和 `version.md`。
 
+按页面查代码可直接打开[页面与后端对照](docs/后端开发方案.md#页面与后端对照)。例如 C04 大纲与目录对应 [Outline.tsx](frontend/src/pages/creation/Outline.tsx) 和 [creation_outline.go](backend/creation_outline.go)。前端各模块的 `Demo.tsx` 供浏览器演示使用，桌面版入口在 `App.tsx` 的 `DESKTOP_VIEWS` 中。
+
 下方开发命令均从仓库根目录执行。Vite 将网页写入 `backend/dist/`，Go 编译时将其嵌入桌面程序。此目录会在前端构建时清空。
 
 ## 内部开发版创作流程

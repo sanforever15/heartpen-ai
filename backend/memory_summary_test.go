@@ -1,0 +1,162 @@
+package main
+
+import (
+	"encoding/json"
+	"strings"
+	"testing"
+)
+
+func TestDraftEvidenceSummary(t *testing.T) {
+	a, p, c := storyFixture(t, 3)
+	first, e := a.SaveDraft(p, c[0], 0, []Block{{"p", "守城人是青鸾。"}}, newID())
+	must(t, e)
+	hero, e := a.SaveCharacter(p, StoryEntry{Name: "青鸾", From: c[0], Read: c[0], Block: "p"})
+	must(t, e)
+	next := memoryFinal(t, a, p, c[1], "来客过桥。")
+	must(t, a.SaveSummary(p, StorySummary{Chapter: c[1], Revision: next.RevisionID, Observer: "读者", Text: "青鸾守城"}))
+	must(t, a.SaveSummary(p, StorySummary{Chapter: c[1], Revision: next.RevisionID, Observer: "作者", Text: "青鸾守城", Locked: true}))
+	_, e = a.SaveDraft(p, c[0], first.Version, []Block{{"p", "城内无人。"}}, newID())
+	must(t, e)
+	_, e = a.GetCharacter(p, c[2], "读者", hero.ID)
+	if e == nil {
+		t.Fatal("人物证据未过期")
+	}
+	locked, e := a.GetSummary(p, c[1], "作者")
+	must(t, e)
+	if !locked.Stale || !locked.Locked || locked.Text != "青鸾守城" {
+		t.Error("锁定摘要应保留并待核对", locked)
+	}
+	s, e := a.GetSummary(p, c[1], "读者")
+	must(t, e)
+	got, e := a.prompt(AIRequest{ProjectID: p, ChapterID: c[2], Observer: "读者", Task: "构思", Text: "继续", Limit: 1024}, Provider{})
+	must(t, e)
+	if !s.Stale || s.Text != "" || strings.Contains(got, "青鸾") {
+		t.Errorf("后章摘要过期=%v，读者请求 %s", s.Stale, got)
+	}
+}
+
+func TestStoryOfflineSummary(t *testing.T) {
+	a, p, c := storyFixture(t, 2)
+	blocks := []Block{{newID(), "开头。" + strings.Repeat("很久以前。", 150)}, {newID(), "中途发现了线索。"}, {newID(), "凶手逃走了。"}}
+	ch, err := a.SaveDraft(p, c[0], 0, blocks, newID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = a.FinalizeChapter(p, StoryFinal{Chapter: c[0], Version: ch.Version, Operation: newID()}); err != nil {
+		t.Fatal(err)
+	}
+	s, err := a.GetSummary(p, c[0], "作者")
+	if err != nil || !strings.Contains(s.Text, "开头") || !strings.Contains(s.Text, "线索") || !strings.Contains(s.Text, "逃走") {
+		t.Fatal(s, err)
+	}
+	current, err := a.priorStoryContext(p, c[0], "作者")
+	if err != nil || current != "" {
+		t.Fatal("生成摘要时重复了本章摘要", current, err)
+	}
+	next, err := a.priorStoryContext(p, c[1], "作者")
+	if err != nil || !strings.Contains(next, "逃走") {
+		t.Fatal(next, err)
+	}
+}
+
+func TestStoryModelCandidate(t *testing.T) {
+	a, p, c := storyFixture(t, 2)
+	ch, err := a.SaveDraft(p, c[0], 0, []Block{{newID(), "他回到了故乡。"}}, newID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ch, err = a.FinalizeChapter(p, StoryFinal{Chapter: c[0], Version: ch.Version, Operation: newID()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	db, err := a.runDB(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	provider, err := a.SaveProvider(Provider{Channel: "local", URL: "http://127.0.0.1:18521/v1", Model: "heartpen-qwen", Enabled: true, Currency: "CNY"}, "")
+	must(t, err)
+	must(t, a.SavePlan(p, "总纲", "未来剧情"))
+	candidate := func(task, text string) AIRun {
+		v, err := a.PreviewContext(AIRequest{ProjectID: p, ChapterID: c[0], Version: ch.Version, Observer: "作者", Task: task, Limit: 200, ProviderID: provider.ID})
+		must(t, err)
+		if strings.Contains(v.Prompt, "未来剧情") {
+			t.Fatal("记忆任务夹带规划")
+		}
+		return AIRun{ID: newID(), Status: "completed", Text: text, Request: v.Request, Scope: v.scope}
+	}
+	run := candidate("前情摘要", "他重返故乡。")
+	insert := func(r AIRun) {
+		buffer, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, c[0], string(buffer)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert(run)
+	obsolete := run
+	obsolete.ID, obsolete.Scope = newID(), "旧上下文"
+	insert(obsolete)
+	review := candidate("一致性检查", "动机待核实。第1段「他回到了故乡」；第1段「捏造的话」；第9段「他回到了故乡」。")
+	insert(review)
+	notes, err := a.StoryCandidates(p, c[0], "作者", "一致性检查")
+	if err != nil || len(notes) != 1 || len(notes[0].Evidence) != 1 || notes[0].Evidence[0].Block != ch.Blocks[0].ID || notes[0].Evidence[0].Text != "他回到了故乡" {
+		t.Fatal("模型引文未与原文对照", notes, err)
+	}
+	wrong := run
+	wrong.ID = newID()
+	wrong.Request.ChapterID = c[1]
+	insert(wrong)
+	wrong = run
+	wrong.ID = newID()
+	wrong.Request.Observer = "读者"
+	insert(wrong)
+	wrong = run
+	wrong.ID = newID()
+	wrong.Status = "cancelled"
+	insert(wrong)
+	candidates, err := a.StoryCandidates(p, c[0], "作者", "前情摘要")
+	if err != nil || len(candidates) != 1 || candidates[0].ID != run.ID {
+		t.Fatal(candidates, err)
+	}
+	hidden, err := a.StoryCandidates(p, c[0], "读者", "前情摘要")
+	if len(hidden) != 0 {
+		t.Fatal("读者看到作者候选", hidden, err)
+	}
+	s, err := a.GetSummary(p, c[0], "作者")
+	if err != nil || s.Text == run.Text {
+		t.Fatal("自动采纳了候选", err)
+	}
+	s.RunID = wrong.ID
+	s.Text = run.Text
+	if err = a.SaveSummary(p, s); err == nil {
+		t.Fatal("采纳了取消的请求")
+	}
+	s.RunID = run.ID
+	if err = a.SaveSummary(p, s); err != nil {
+		t.Fatal(err)
+	}
+	old := s
+	saved, err := a.GetSummary(p, c[0], "作者")
+	must(t, err)
+	if saved.Text != run.Text {
+		t.Fatal("采纳的摘要未保存")
+	}
+	_, err = a.SaveCharacter(p, StoryEntry{Name: "后来者", From: c[0]})
+	must(t, err)
+	if err = a.SaveSummary(p, old); err == nil {
+		t.Fatal("设定变化后仍能采纳原候选")
+	}
+	ch, err = a.SaveDraft(p, c[0], ch.Version, ch.Blocks, newID())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = a.SaveSummary(p, old); err == nil {
+		t.Fatal("旧候选覆盖新版本")
+	}
+	candidates, err = a.StoryCandidates(p, c[0], "作者", "前情摘要")
+	if err != nil || len(candidates) != 0 {
+		t.Fatal(candidates, err)
+	}
+}

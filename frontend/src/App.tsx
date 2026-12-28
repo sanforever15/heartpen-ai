@@ -2,19 +2,28 @@ import { BookOpenText, MessageSquareText, Globe2, Users, Share2, Library, Brain,
 import { MODULES, BOOKS } from './data'
 import { useApp } from './store'
 import { Empty } from './ui'
-import { Bookshelf, WritingDesk, Outline, Versions } from './pages/creation'
-import { ChatPage, ReviewPage, PlotPage, PreviewDrawer } from './pages/ai'
-import { WorldOverview, WorldHistory, WorldMap, PowerSystem } from './pages/world'
-import { Roster, Profile, Growth } from './pages/people'
-import { GraphPage, GraphList } from './pages/graph'
-import { SearchPage, AnalysisPage, CardsPage } from './pages/library'
-import { Summaries, Foreshadows, Consistency } from './pages/memory'
-import { Providers, TaskModels, Costs } from './pages/models'
-import { SettingsModal, BackupModal, EvidenceDrawer, FinalizeDrawer, ConfirmHost } from './pages/global'
-import { DesktopAI } from './pages/desktopAI'
-import { DesktopStory } from './pages/desktopStory'
-import { DesktopLibrary } from './pages/desktopLibrary'
-import { DesktopCreation, DesktopSettings } from './pages/desktopCreation'
+import { Bookshelf, WritingDesk, Outline, Versions } from './pages/creation/Demo'
+import { ChatPage, ReviewPage, PlotPage, PreviewDrawer } from './pages/ai/Demo'
+import { WorldOverview, WorldHistory, WorldMap, PowerSystem } from './pages/world/Demo'
+import { Roster, Profile, Growth } from './pages/people/Demo'
+import { GraphPage, GraphList } from './pages/graph/Demo'
+import { SearchPage, AnalysisPage, CardsPage } from './pages/library/Demo'
+import { Summaries, Foreshadows, Consistency } from './pages/memory/Demo'
+import { Providers, TaskModels, Costs } from './pages/models/Demo'
+import { SettingsModal, BackupModal, EvidenceDrawer, FinalizeDrawer, ConfirmHost } from './pages/shared/Dialogs'
+
+import { DesktopBookshelf } from './pages/creation/Bookshelf'
+import { DesktopWritingDesk } from './pages/creation/WritingDesk'
+import { DesktopOutline } from './pages/creation/Outline'
+import { DesktopVersions } from './pages/creation/Versions'
+import { DesktopAI } from './pages/ai/Chat'
+import { DesktopProviders } from './pages/models/Providers'
+import { DesktopCosts } from './pages/models/Costs'
+import { Catalog } from './pages/library/Catalog'
+import { Analysis } from './pages/library/Analysis'
+import { Cards } from './pages/library/Cards'
+import { DesktopStory } from './pages/shared/StoryWorkspace'
+import { DesktopSettings } from './pages/shared/Settings'
 
 const ICONS: Record<string, any> = { creation: BookOpenText, ai: MessageSquareText, world: Globe2, people: Users, graph: Share2, library: Library, memory: Brain, models: Cpu }
 
@@ -28,13 +37,23 @@ const VIEWS: Record<string, () => any> = {
   M01: Summaries, M03: Foreshadows, M04: Consistency,
   P01: Providers, P03: TaskModels, P04: Costs,
 }
+const DESKTOP_VIEWS: Record<string, () => any> = {
+  C01: DesktopBookshelf, C03: DesktopWritingDesk, C04: DesktopOutline, C05: DesktopVersions,
+  A01: DesktopAI, A04: DesktopAI, A05: DesktopAI,
+  W01: DesktopStory, W03: DesktopStory, W04: DesktopStory, W05: DesktopStory,
+  H01: DesktopStory, H02: DesktopStory, H03: DesktopStory,
+  G01: DesktopStory, G04: DesktopStory,
+  L01: Catalog, L04: Analysis, L05: Cards,
+  M01: DesktopStory, M02: DesktopStory, M03: DesktopStory, M04: DesktopStory,
+  P01: DesktopProviders, P03: DesktopProviders, P04: DesktopCosts,
+}
 const NEEDS_BOOK = (code: string) => !['C01', 'P01', 'P03', 'P04'].includes(code)
 
 export default function App() {
   const a = useApp()
   const { page, go, module, book, setBook, prefs, saveState, savedAt, observer, setObserver, viewChapter, setViewChapter, providers, ui, open, toast, setToast, undoCommit } = a
   const mod = MODULES.find((m) => m.id === module)!
-  const View = !a.desktop ? VIEWS[page] : module === 'creation' ? DesktopCreation : module === 'library' ? DesktopLibrary : ['models','ai'].includes(module) ? DesktopAI : DesktopStory
+  const View = (a.desktop ? DESKTOP_VIEWS : VIEWS)[page]
   const bookInfo = a.desktop ? a.project : BOOKS.find((b) => b.id === book)
   const connected = providers.filter((p: any) => p.status === 'ok' && !(prefs.offline && p.kind === '云端')).length
   const fullBleed = page === 'C03'
@@ -117,7 +136,7 @@ export default function App() {
           ) : !a.desktop && book && book !== 'b1' && !['creation', 'models'].includes(module) ? (
             <Empty title="这部作品还没有设定内容" desc="示例数据只在《雾港》中提供。可以切换到《雾港》体验完整流程。"
               action={<button className="btn primary" onClick={() => setBook('b1')}>切换到《雾港》</button>} />
-          ) : <View key={a.desktop ? book : undefined} />}
+          ) : <View key={a.desktop ? (module === 'models' ? page : book) : undefined} />}
         </main>
       </div>
 

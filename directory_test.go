@@ -52,6 +52,51 @@ func TestMissingChapterDraft(t *testing.T) {
 	}
 }
 
+func TestDraftIntegrity(t *testing.T) {
+	a, p, c := storyFixture(t, 2)
+	_, err := a.SaveDraft(p, c[0], 0, []Block{{"ok", "雨 🌧"}}, newID())
+	must(t, err)
+	db, err := a.project(p)
+	must(t, err)
+	_, err = a.archive(p)
+	must(t, err)
+	for _, raw := range []string{"[]", "null", "{", `[{"id":"","text":""}]`, `[{"id":"x"},{"id":"y","text":""}]`,
+		`[{"id":"x","text":null}]`, `[{"id":"x","text":1}]`, `[{"id":"x","text":""},{"id":"x","text":""}]`,
+		`[{"id":"x","text":"字数不符"}]`, `[{"id":"x","text":1},{"id":"y","text":"可读段落"}]`} {
+		t.Run(raw, func(t *testing.T) {
+			_, err := db.Exec("UPDATE drafts SET blocks_json=?,version=0 WHERE chapter_id=?", raw, c[1])
+			must(t, err)
+			books, err := a.ListProjects()
+			must(t, err)
+			if books[0].Status != "异常" || !strings.Contains(books[0].Summary, "第2章") {
+				t.Error("书架未定位损坏章节")
+			}
+			if _, err = a.ReadChapter(p, c[1]); err == nil {
+				t.Error("损坏的章节仍可打开")
+			}
+			if text, err := a.rangeText(p, c[0], c[1], false); err == nil || text != "" {
+				t.Error("仍可导出残缺正文")
+			}
+			text, err := a.rangeText(p, c[0], c[0], false)
+			must(t, err)
+			if !strings.Contains(text, "雨 🌧") {
+				t.Fatal("未能单独导出完好章节")
+			}
+			text, err = a.rescueText(p)
+			must(t, err)
+			if !strings.Contains(text, "【正文") || !strings.Contains(text, "雨 🌧") {
+				t.Error("抢救副本未标明异常或丢失正常正文")
+			}
+			if strings.Contains(raw, "可读段落") && !strings.Contains(text, "可读段落") {
+				t.Error("坏段落导致同章其他文字丢失")
+			}
+			if _, err = a.SaveDraft(p, c[1], 0, []Block{{"new", "覆盖"}}, newID()); err == nil {
+				t.Error("覆盖了损坏的章节")
+			}
+		})
+	}
+}
+
 func TestStorageFailure(t *testing.T) {
 	a, e := openApp(t.TempDir())
 	must(t, e)

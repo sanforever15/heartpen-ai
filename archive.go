@@ -73,7 +73,11 @@ func (a *App) archive(id string) ([]byte, error) {
 	if len(raw)+65 > maxArchive {
 		return nil, errors.New("作品归档超过 128 MiB，请使用扩展备份")
 	}
-	return append([]byte(fmt.Sprintf("%x\n", sha256.Sum256(raw))), raw...), nil
+	backup := append([]byte(fmt.Sprintf("%x\n", sha256.Sum256(raw))), raw...)
+	if _, e = verifyRestore(backup); e != nil {
+		return nil, e
+	}
+	return backup, nil
 }
 func verifyChecksum(data []byte) error {
 	if len(data) <= 65 || len(data) > maxArchiveFile {
@@ -152,26 +156,11 @@ func (a *App) restore(data []byte) (Project, error) {
 		if e := checkChapters(tx); e != nil {
 			return e
 		}
-		for _, table := range []string{"drafts", "revisions"} {
-			rows, e := tx.Query("SELECT blocks_json FROM " + table)
-			if e != nil {
-				return e
-			}
-			for rows.Next() {
-				var raw string
-				var b []Block
-				if e = rows.Scan(&raw); e != nil || json.Unmarshal([]byte(raw), &b) != nil {
-					rows.Close()
-					return errors.New("正文格式错误")
-				}
-				if _, _, e = encodeBlocks(b); e != nil {
-					rows.Close()
-					return e
-				}
-			}
-			if e = rows.Err(); e != nil {
-				return e
-			}
+		if e := checkBodies(tx, false); e != nil {
+			return e
+		}
+		if e := checkBodies(tx, true); e != nil {
+			return e
 		}
 		_, e := chapterRow(tx, ar.Book.LastID)
 		return e
@@ -445,9 +434,6 @@ func writeNewFile(path, ext string, data []byte) (bool, error) {
 func (a *App) CreateBackup(id string) (bool, error) {
 	data, e := a.archive(id)
 	if e != nil {
-		return false, e
-	}
-	if _, e = verify(data); e != nil {
 		return false, e
 	}
 	return a.writeFile("心笔作品备份", ".heartpen", data)

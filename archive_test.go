@@ -158,6 +158,34 @@ func TestArchiveExtended(t *testing.T) {
 	}
 }
 
+func TestBackupInvalidRevision(t *testing.T) {
+	a, p, c := storyFixture(t, 1)
+	db, err := a.project(p)
+	must(t, err)
+	path := filepath.Join(t.TempDir(), "失败.heartpen")
+	for _, raw := range []string{"[]", `[{"id":"x"}]`} {
+		_, err = db.Exec("INSERT OR REPLACE INTO revisions VALUES('bad',?,1,'手动保存',?,?)", c[0], raw, nowText())
+		must(t, err)
+		if _, err = a.CompareRevisions(p, c[0], "bad"); err == nil {
+			t.Error("损坏修订仍能读取")
+		}
+		if data, err := a.archive(p); err == nil || len(data) > 0 {
+			t.Error("普通备份没有拦截坏修订")
+		}
+		if _, err = a.writeExtendedBackup(p, path, libraryToday()); err == nil {
+			t.Error("扩展备份没有拦截坏修订")
+		}
+		if _, err = os.Stat(path); !os.IsNotExist(err) {
+			t.Fatal("试恢复失败仍创建文件")
+		}
+		books, err := a.ListProjects()
+		must(t, err)
+		if len(books) != 1 || books[0].ID != p || books[0].Status != "在写" {
+			t.Fatal("试恢复影响原书架")
+		}
+	}
+}
+
 func TestArchiveLarge(t *testing.T) {
 	if testing.Short() {
 		t.Skip("跳过 132 MiB 压缩备份演练")

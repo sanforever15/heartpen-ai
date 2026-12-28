@@ -86,7 +86,7 @@ func (a *App) PreviewWorldChange(p string, e StoryEntry) ([]WorldImpact, error) 
 	if err = rows.Err(); err != nil {
 		return nil, err
 	}
-	rows, err = tx.Query("SELECT id,blocks_json FROM sections JOIN drafts ON chapter_id=id ORDER BY sort_key")
+	rows, err = tx.Query("SELECT id,blocks_json,words FROM sections JOIN drafts ON chapter_id=id ORDER BY sort_key")
 	if err != nil {
 		return nil, err
 	}
@@ -96,7 +96,8 @@ func (a *App) PreviewWorldChange(p string, e StoryEntry) ([]WorldImpact, error) 
 	out := []WorldImpact{}
 	for rows.Next() {
 		var c, raw string
-		if err = rows.Scan(&c, &raw); err != nil {
+		var words int
+		if err = rows.Scan(&c, &raw, &words); err != nil {
 			return nil, err
 		}
 		if order[c] > end {
@@ -113,8 +114,8 @@ func (a *App) PreviewWorldChange(p string, e StoryEntry) ([]WorldImpact, error) 
 		if order[c] < start {
 			continue
 		}
-		var blocks []Block
-		if err = json.Unmarshal([]byte(raw), &blocks); err != nil {
+		blocks, err := decodeBlocks(raw, &words)
+		if err != nil {
 			return nil, err
 		}
 		hit := WorldImpact{Chapter: c}

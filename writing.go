@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"strings"
 	"unicode"
+	"unicode/utf8"
 )
 
 type Block struct {
@@ -41,16 +42,25 @@ type Revision struct {
 }
 
 func encodeBlocks(blocks []Block) (string, int, error) {
+	words, err := validateBlocks(blocks)
+	if err != nil {
+		return "", 0, err
+	}
+	data, err := json.Marshal(blocks)
+	return string(data), words, err
+}
+
+func validateBlocks(blocks []Block) (int, error) {
 	words := 0
 	seen := map[string]bool{}
 	if len(blocks) < 1 || len(blocks) > 100000 {
-		return "", 0, errors.New("INVALID_INPUT 段落数量无效，请分章")
+		return 0, errors.New("INVALID_INPUT 段落数量无效，请分章")
 	}
 	size := 0
 	for _, b := range blocks {
 		size += len(b.Text)
-		if b.ID == "" || len(b.ID) > 128 || seen[b.ID] || size > 16<<20 {
-			return "", 0, errors.New("INVALID_INPUT 段落标识重复或单章超过 16 MB")
+		if strings.TrimSpace(b.ID) == "" || len(b.ID) > 128 || seen[b.ID] || size > 16<<20 {
+			return 0, errors.New("INVALID_INPUT 段落标识无效、重复或单章超过 16 MB")
 		}
 		seen[b.ID] = true
 		for _, r := range b.Text {
@@ -59,8 +69,33 @@ func encodeBlocks(blocks []Block) (string, int, error) {
 			}
 		}
 	}
-	data, e := json.Marshal(blocks)
-	return string(data), words, e
+	return words, nil
+}
+
+func decodeBlocks(raw string, words *int) ([]Block, error) {
+	// 空字符串是合法的空白段落，缺失字段和 null 则不能当成空白。
+	var stored []struct {
+		ID   string  `json:"id"`
+		Text *string `json:"text"`
+	}
+	if !utf8.ValidString(raw) || json.Unmarshal([]byte(raw), &stored) != nil {
+		return nil, errors.New("正文格式错误")
+	}
+	blocks := make([]Block, len(stored))
+	for i, b := range stored {
+		if b.Text == nil {
+			return nil, errors.New("段落缺少文本")
+		}
+		blocks[i] = Block{b.ID, *b.Text}
+	}
+	n, err := validateBlocks(blocks)
+	if err != nil {
+		return nil, err
+	}
+	if words != nil && n != *words {
+		return nil, errors.New("正文字数与记录不符")
+	}
+	return blocks, nil
 }
 func insertSection(tx *sql.Tx, s Section, blocks []Block) error {
 	body, n, e := encodeBlocks(blocks)
@@ -140,6 +175,30 @@ func checkChapters(db rowReader) error {
 	return nil
 }
 
+// 书架、打开作品和恢复时逐章检查。切章时只校验当前章。
+func checkBodies(db storyReader, history bool) error {
+	query := "SELECT title,blocks_json,coalesce(words,-1) FROM sections JOIN drafts ON chapter_id=id"
+	if history {
+		query = "SELECT s.title || '（历史版本 ' || r.version || '）', r.blocks_json, NULL FROM revisions r LEFT JOIN sections s ON s.id=r.chapter_id"
+	}
+	rows, err := db.Query(query)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var title, raw string
+		var words *int
+		if err = rows.Scan(&title, &raw, &words); err != nil {
+			return err
+		}
+		if _, err = decodeBlocks(raw, words); err != nil {
+			return fmt.Errorf("《%s》正文异常，请核对备份：%w", title, err)
+		}
+	}
+	return rows.Err()
+}
+
 func (a *App) ListSections(id string) ([]Section, error) {
 	db, e := a.project(id)
 	if e != nil {
@@ -202,9 +261,13 @@ type rowReader interface{ QueryRow(string, ...any) *sql.Row }
 
 func chapterRow(db rowReader, cid string) (c Chapter, e error) {
 	var raw string
-	e = db.QueryRow("SELECT id,title,volume,outline,version,blocks_json,updated_at FROM sections JOIN drafts ON id=chapter_id WHERE id=?", cid).Scan(&c.ID, &c.Title, &c.Volume, &c.Outline, &c.Version, &raw, &c.Updated)
+	var words int
+	e = db.QueryRow("SELECT id,title,volume,outline,version,blocks_json,updated_at,words FROM sections JOIN drafts ON id=chapter_id WHERE id=?", cid).Scan(&c.ID, &c.Title, &c.Volume, &c.Outline, &c.Version, &raw, &c.Updated, &words)
 	if e == nil {
-		e = json.Unmarshal([]byte(raw), &c.Blocks)
+		c.Blocks, e = decodeBlocks(raw, &words)
+		if e != nil {
+			e = fmt.Errorf("《%s》正文异常，请核对备份：%w", c.Title, e)
+		}
 	}
 	return
 }
@@ -346,7 +409,7 @@ func (a *App) CompareRevisions(id, cid, revision string) (blocks []Block, e erro
 func revisionBlocks(db rowReader, cid, revision string) (blocks []Block, e error) {
 	var raw string
 	if e = db.QueryRow("SELECT blocks_json FROM revisions WHERE id=? AND chapter_id=?", revision, cid).Scan(&raw); e == nil {
-		e = json.Unmarshal([]byte(raw), &blocks)
+		blocks, e = decodeBlocks(raw, nil)
 	}
 	return
 }

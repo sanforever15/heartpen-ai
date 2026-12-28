@@ -36,7 +36,7 @@ func (a *App) FinalizeChapter(p string, req StoryFinal) (Chapter, error) {
 	if err != nil {
 		return ch, err
 	}
-	var previous, result, raw string
+	var previous, result string
 	err = tx.QueryRow("SELECT request,result FROM story_receipts WHERE operation=?", req.Operation).Scan(&previous, &result)
 	if err == nil {
 		if previous != string(payload) {
@@ -48,10 +48,7 @@ func (a *App) FinalizeChapter(p string, req StoryFinal) (Chapter, error) {
 	if err != sql.ErrNoRows {
 		return ch, err
 	}
-	if err = tx.QueryRow("SELECT blocks_json FROM drafts WHERE chapter_id=?", req.Chapter).Scan(&raw); err != nil {
-		return ch, err
-	}
-	if err = json.Unmarshal([]byte(raw), &ch.Blocks); err != nil {
+	if ch, err = chapterRow(tx, req.Chapter); err != nil {
 		return ch, err
 	}
 	ch, err = saveTx(tx, req.Chapter, req.Version, ch.Blocks, newID(), "定稿")
@@ -318,8 +315,8 @@ func (a *App) RebuildSummary(p, c string) error {
 	if err != nil {
 		return errors.New("请先定稿")
 	}
-	var blocks []Block
-	if err = json.Unmarshal([]byte(raw), &blocks); err != nil {
+	blocks, err := decodeBlocks(raw, nil)
+	if err != nil {
 		return err
 	}
 	if err = rebuildStory(tx, c, rev, blocks); err != nil {
@@ -530,8 +527,8 @@ func storyEvidence(tx *sql.Tx, entry StoryEntry) (StoryEvidence, error) {
 	if err := tx.QueryRow("SELECT chapter_id,blocks_json FROM revisions WHERE id=?", entry.Revision).Scan(&evidence.Chapter, &raw); err != nil {
 		return evidence, err
 	}
-	var blocks []Block
-	if err := json.Unmarshal([]byte(raw), &blocks); err != nil {
+	blocks, err := decodeBlocks(raw, nil)
+	if err != nil {
 		return evidence, err
 	}
 	evidence.Block, evidence.Revision, evidence.Stale = entry.Block, entry.Revision, entry.Stale

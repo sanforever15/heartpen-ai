@@ -226,7 +226,6 @@ func inverseEdit(before, applied, current []Block) UndoImpact {
 }
 
 func undoPlan(tx *sql.Tx, c Chapter, r AIRun, before string) (UndoImpact, error) {
-	var original, applied []Block
 	if r.Applied <= 0 || r.Applied > c.Version || r.Undone || r.Status != "completed" {
 		return UndoImpact{}, errors.New("当前记录无法撤销")
 	}
@@ -234,13 +233,13 @@ func undoPlan(tx *sql.Tx, c Chapter, r AIRun, before string) (UndoImpact, error)
 	if err := tx.QueryRow("SELECT blocks_json FROM revisions WHERE chapter_id=? AND version=? AND source=?", c.ID, r.Applied, "AI 采纳 · "+r.Request.Task).Scan(&raw); err != nil {
 		return UndoImpact{}, errors.New("未找到采纳修订，请查看版本历史")
 	}
-	if json.Unmarshal([]byte(raw), &applied) != nil || json.Unmarshal([]byte(before), &original) != nil {
-		return UndoImpact{}, errors.New("缺少完整的采纳记录")
+	applied, err := decodeBlocks(raw, nil)
+	if err != nil {
+		return UndoImpact{}, err
 	}
-	for _, blocks := range [][]Block{original, applied} {
-		if _, _, err := encodeBlocks(blocks); err != nil {
-			return UndoImpact{}, err
-		}
+	original, err := decodeBlocks(before, nil)
+	if err != nil {
+		return UndoImpact{}, errors.New("缺少完整的采纳记录")
 	}
 	out := inverseEdit(original, applied, c.Blocks)
 	out.Version = c.Version

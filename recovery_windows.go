@@ -110,7 +110,7 @@ func (a *App) rescueText(id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	rows, err := db.Query(`SELECT title,blocks_json FROM sections LEFT JOIN drafts ON id=chapter_id ORDER BY sort_key`)
+	rows, err := db.Query(`SELECT title,blocks_json,words FROM sections LEFT JOIN drafts ON id=chapter_id ORDER BY sort_key`)
 	if err != nil {
 		return "", err
 	}
@@ -121,17 +121,32 @@ func (a *App) rescueText(id string) (string, error) {
 	for rows.Next() {
 		var title string
 		var raw []byte
-		if err = rows.Scan(&title, &raw); err != nil {
+		var words *int
+		if err = rows.Scan(&title, &raw, &words); err != nil {
 			return "", err
 		}
 		text.WriteString(title + "\n")
-		var blocks []Block
 		if raw == nil {
 			text.WriteString("【缺少正文】\n\n")
 			continue
 		}
-		if json.Unmarshal(raw, &blocks) != nil || len(blocks) == 0 {
-			text.WriteString("【正文无法解析】\n\n")
+		blocks, decodeErr := decodeBlocks(string(raw), words)
+		if decodeErr != nil {
+			text.WriteString("【正文异常，请核对原稿】\n")
+			var parts []json.RawMessage
+			if json.Unmarshal(raw, &parts) != nil {
+				continue
+			}
+			for _, part := range parts {
+				var b struct{ Text *string }
+				if json.Unmarshal(part, &b) == nil && b.Text != nil {
+					text.WriteString(*b.Text + "\n")
+					readable = true
+				} else {
+					text.WriteString("【段落无法读取】\n")
+				}
+			}
+			text.WriteByte('\n')
 			continue
 		}
 		for _, b := range blocks {

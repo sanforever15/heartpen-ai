@@ -151,28 +151,45 @@ func writeStory(tx *sql.Tx, e *StoryEntry) error {
 				return err
 			}
 		}
-		var blocks []Block
 		var raw, section string
 		if err = tx.QueryRow("SELECT r.blocks_json,r.chapter_id FROM revisions r JOIN drafts d ON r.chapter_id=d.chapter_id AND r.blocks_json=d.blocks_json WHERE r.id=?", e.Revision).Scan(&raw, &section); err != nil {
 			return errors.New("原文已变更，请重新绑定证据")
 		}
-		if order[section] > order[e.From] || json.Unmarshal([]byte(raw), &blocks) != nil || !slices.ContainsFunc(blocks, func(b Block) bool { return b.ID == e.Block && strings.TrimSpace(b.Text) != "" }) {
+		blocks, err := decodeBlocks(raw, nil)
+		if order[section] > order[e.From] || err != nil || !slices.ContainsFunc(blocks, func(b Block) bool { return b.ID == e.Block && strings.TrimSpace(b.Text) != "" }) {
 			return errors.New("证据须指向生效时已经存在的非空段落")
 		}
 	}
 	e.Stale = false
 	record := *e
 	if e.Kind == "人物" {
-		// 在合并生效章修改人物时，合并字段单独保存，撤销后仍保留新的披露设置。
-		result, err := tx.Exec(`UPDATE story_merges SET body=json_set(body,'$.alias',?,'$.detail',?) WHERE dst=? AND chapter=?`, e.Alias, e.Detail, e.ID, e.From)
-		if err != nil {
+		// 各章的合并字段只存入合并记录，撤销时保留独立档案中的其他修改。
+		var from, body string
+		err = tx.QueryRow("SELECT chapter,body FROM story_merges WHERE dst=?", e.ID).Scan(&from, &body)
+		if err != nil && err != sql.ErrNoRows {
 			return err
 		}
-		n, err := result.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if n > 0 {
+		if err == nil && order[e.From] >= order[from] {
+			var profile mergeProfile
+			if err = json.Unmarshal([]byte(body), &profile); err != nil {
+				return err
+			}
+			fields := mergeFields{e.Alias, e.Detail}
+			if e.From == from {
+				profile.mergeFields = fields
+			} else {
+				if profile.Versions == nil {
+					profile.Versions = make(map[string]mergeFields)
+				}
+				profile.Versions[e.From] = fields
+			}
+			data, err := json.Marshal(profile)
+			if err != nil {
+				return err
+			}
+			if _, err = tx.Exec("UPDATE story_merges SET body=? WHERE dst=?", string(data), e.ID); err != nil {
+				return err
+			}
 			err = tx.QueryRow(`SELECT json_extract(body,'$.alias'),json_extract(body,'$.detail') FROM story_entries e JOIN sections s ON s.id=e.chapter
  WHERE e.id=? AND s.sort_key<=(SELECT sort_key FROM sections WHERE id=?) ORDER BY s.sort_key DESC LIMIT 1`, e.ID, e.From).Scan(&record.Alias, &record.Detail)
 			if err != nil {
@@ -327,8 +344,7 @@ func (a *App) MergeCharacters(p, c, src, dst, alias, detail, token string) error
 	if err = a.confirmation.consume(tx, token, "合并", p, c, src, dst); err != nil {
 		return err
 	}
-	m, err := previewStoryMerge(tx, c, src, dst)
-	if err != nil {
+	if _, err := previewStoryMerge(tx, c, src, dst); err != nil {
 		return err
 	}
 	var n int
@@ -338,8 +354,7 @@ func (a *App) MergeCharacters(p, c, src, dst, alias, detail, token string) error
 	if n > 0 {
 		return errors.New("请先撤销涉及这两人的合并")
 	}
-	m.Into.From, m.Into.Alias, m.Into.Detail = c, alias, detail
-	raw, err := json.Marshal(m.Into)
+	raw, err := json.Marshal(mergeFields{alias, detail})
 	if err != nil {
 		return err
 	}

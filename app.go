@@ -263,6 +263,9 @@ func (a *App) metadata(id string) (p Project, e error) {
 	if e == nil {
 		e = checkChapters(db)
 	}
+	if e == nil {
+		e = checkBodies(db, false)
+	}
 	return
 }
 func (a *App) ListProjects() ([]Project, error) {

@@ -75,7 +75,7 @@ function Shelf(){
       <button className="btn" onClick={()=>run(async()=>{const p=await api.VerifyBackup();if(p.id)showToast('备份试恢复成功，书架未变更')})}>仅校验备份</button>
       {books.filter(b=>b.status!=='异常').map(p=><div className="row gap mt wrap" key={p.id}>
         <span className="grow">{p.title}</span>
-        <button className="btn" onClick={()=>run(async()=>{setReport('');if(await api.CreateBackup(p.id))showToast('备份已保存')})}>普通备份</button>
+        <button className="btn" onClick={()=>run(async()=>{setReport('');if(await api.CreateBackup(p.id))showToast('普通备份已试恢复并保存')})}>普通备份</button>
         <button className="btn" onClick={()=>run(async()=>{
           setReport('')
           const result=await api.CreateExtendedBackup(p.id)

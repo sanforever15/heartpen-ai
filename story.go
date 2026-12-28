@@ -111,6 +111,16 @@ func storyOrder(db storyReader) (map[string]int, error) {
 	return order, rows.Err()
 }
 
+type mergeFields struct {
+	Alias  string `json:"alias"`
+	Detail string `json:"detail"`
+}
+
+type mergeProfile struct {
+	mergeFields
+	Versions map[string]mergeFields `json:"versions,omitempty"`
+}
+
 func storySnapshot(db storyReader, chapter, observer string) ([]StoryEntry, error) {
 	order, err := storyOrder(db)
 	if err != nil {
@@ -186,13 +196,17 @@ func storySnapshot(db storyReader, chapter, observer string) ([]StoryEntry, erro
 		}
 		redirects[src] = dst
 		delete(visible, src)
-		if target := latest[dst]; order[target.From] <= order[from] {
-			// 合并只覆盖别名和描述，披露时间、知情人、证据状态始终取实时档案。
-			var mergedFields StoryEntry
-			if err = json.Unmarshal([]byte(raw), &mergedFields); err != nil {
-				return nil, err
-			}
-			target.From, target.Alias, target.Detail = from, mergedFields.Alias, mergedFields.Detail
+		var profile mergeProfile
+		if err = json.Unmarshal([]byte(raw), &profile); err != nil {
+			return nil, err
+		}
+		target := latest[dst]
+		fields, ok := profile.Versions[target.From]
+		if order[target.From] <= order[from] {
+			target.From, fields, ok = from, profile.mergeFields, true
+		}
+		if ok {
+			target.Alias, target.Detail = fields.Alias, fields.Detail
 			latest[dst] = target
 		}
 	}

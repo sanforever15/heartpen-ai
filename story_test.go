@@ -179,6 +179,59 @@ func TestMergeHiddenAlias(t *testing.T) {
 	}
 }
 
+func TestMergeLaterVersion(t *testing.T) {
+	a, p, c := storyFixture(t, 4)
+	person, e := a.SaveCharacter(p, StoryEntry{Name: "船夫", From: c[0]})
+	must(t, e)
+	src, e := a.SaveCharacter(p, StoryEntry{Name: "夜行者", From: c[0], Read: c[3], Known: map[string]string{person.ID: c[3]}})
+	must(t, e)
+	dst, e := a.SaveCharacter(p, StoryEntry{Name: "渡客", Alias: "旅人", Detail: "白衣", From: c[0], Read: c[0], Known: map[string]string{person.ID: c[0]}})
+	must(t, e)
+	m, e := a.PreviewMerge(p, c[1], src.ID, dst.ID)
+	must(t, e)
+	must(t, a.MergeCharacters(p, c[1], src.ID, dst.ID, "夜行者", "密令", m.Token))
+	changed, e := a.GetCharacter(p, c[2], "作者", dst.ID)
+	must(t, e)
+	changed.From, changed.Name = c[2], "渡客乙"
+	_, e = a.SaveCharacter(p, changed)
+	must(t, e)
+	check := func(book string) {
+		t.Helper()
+		for _, who := range []string{"读者", person.ID} {
+			got, e := a.prompt(AIRequest{ProjectID: book, ChapterID: c[2], Observer: who, Task: "构思", Text: "下一场怎么写", Limit: 1024}, Provider{})
+			must(t, e)
+			if strings.Contains(got, "夜行者") || strings.Contains(got, "密令") || !strings.Contains(got, "渡客乙") {
+				t.Errorf("受限视角包含错误信息 %s", got)
+			}
+		}
+	}
+	check(p)
+	changed.Detail = "新密令"
+	_, e = a.SaveCharacter(p, changed)
+	must(t, e)
+	backup, e := a.archive(p)
+	must(t, e)
+	copy, e := a.restore(backup)
+	must(t, e)
+	check(copy.ID)
+	earlier, e := a.GetCharacter(copy.ID, c[1], "作者", dst.ID)
+	must(t, e)
+	later, e := a.GetCharacter(copy.ID, c[3], "读者", dst.ID)
+	must(t, e)
+	if earlier.Detail != "密令" || later.Detail != "新密令" || later.Alias != "夜行者" {
+		t.Fatal(earlier, later)
+	}
+	u, e := a.PreviewUndoMerge(copy.ID, dst.ID)
+	must(t, e)
+	must(t, a.UndoMerge(copy.ID, dst.ID, u.Token))
+	check(copy.ID)
+	after, e := a.GetCharacter(copy.ID, c[2], "作者", dst.ID)
+	must(t, e)
+	if after.Alias != "旅人" || after.Detail != "白衣" || after.Name != "渡客乙" {
+		t.Fatal("撤销后人物档案错误", after)
+	}
+}
+
 func TestMergeRequiresConfirmation(t *testing.T) {
 	a, p, c := storyFixture(t, 1)
 	from, err := a.SaveCharacter(p, StoryEntry{Name: "砚", From: c[0]})

@@ -1,4 +1,4 @@
-"""只在本机运行量化中文 BGE，返回素材序号，不保存文本或向量。"""
+"""只在本机运行量化中文 BGE，返回素材序号或段落相似度，不保存文本或向量。"""
 import hashlib
 import json
 import pathlib
@@ -50,7 +50,8 @@ model = verified("model.onnx", "15b717c382bcb518ba457b93ea6850ede7f4f1cd8937454a
 opts = ort.SessionOptions()
 opts.intra_op_num_threads = 2
 session = ort.InferenceSession(model, opts, providers=["CPUExecutionProvider"])
-texts = [request["query"], *request["notes"]]
+split = request.get("split", 0)
+texts = request["notes"] if split else [request["query"], *request["notes"]]
 vectors = []
 for start in range(0, len(texts), 12):
     rows = [encode(s) for s in texts[start:start+12]]
@@ -62,5 +63,9 @@ for start in range(0, len(texts), 12):
     outputs = (outputs * (batch != 0)[:, :, None]).sum(axis=1)
     vectors.append(outputs / np.linalg.norm(outputs, axis=1, keepdims=True))
 matrix = np.concatenate(vectors)
-scores = matrix[1:] @ matrix[0]
-print(json.dumps({"jobId": request["jobId"], "order": np.argsort(-scores)[:20].tolist()}))
+if split:
+    scores = matrix[:split] @ matrix[split:].T
+    print(json.dumps({"jobId": request["jobId"], "scores": scores.clip(-1, 1).round(4).tolist()}, allow_nan=False))
+else:
+    scores = matrix[1:] @ matrix[0]
+    print(json.dumps({"jobId": request["jobId"], "order": np.argsort(-scores)[:20].tolist()}))

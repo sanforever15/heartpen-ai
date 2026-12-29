@@ -15,6 +15,33 @@ import (
 	"heartpen-ai/pages/shared"
 )
 
+func TestContinuationReview(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 4)
+	testutil.MemoryFinal(t, a, p, ids[0], "雾港今日封渡。")
+	testutil.MemoryFinal(t, a, p, ids[1], "在灯芯下找到船票。")
+	testutil.MemoryFinal(t, a, p, ids[3], "明日有人来接应。")
+	_, err := a.SaveSection(p, creation.Section{ID: ids[2], Title: "渡口", Outline: "拿船票去渡口寻找船夫。检查船舱。"})
+	testutil.Must(t, err)
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Text: "沈砚从灯芯下找到船票。\n雾港今日封渡。\n明日有人来接应。\n检查船舱。", Rejected: []int{1}, Request: models.AIRequest{ProjectID: p, ChapterID: ids[2], Observer: "作者", Task: "续写"}}
+	raw, _ := json.Marshal(r)
+	_, err = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, ids[2], string(raw))
+	testutil.Must(t, err)
+	report, err := a.CheckContinuation(p, r.ID)
+	testutil.Must(t, err)
+	if len(report.Repeats) != 1 || report.Repeats[0].Line != 0 || len(report.Outline) != 2 || report.Outline[0].Line != -1 || report.Outline[1].Line != 3 {
+		t.Fatal(report)
+	}
+	_, err = db.Exec("UPDATE summaries SET stale=1 WHERE chapter=?", ids[1])
+	testutil.Must(t, err)
+	report, err = a.CheckContinuation(p, r.ID)
+	testutil.Must(t, err)
+	if len(report.Repeats) != 0 {
+		t.Fatal("引用了过期摘要", report)
+	}
+}
+
 func TestAIChangeRestore(t *testing.T) {
 	a, p, c := testutil.StoryFixture(t, 1)
 	old, e := a.CreateRevision(p, c[0], 0, []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "乙"}, {ID: "c", Text: "丙"}}, store.NewID())

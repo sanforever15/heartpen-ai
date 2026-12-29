@@ -4,6 +4,9 @@ import { useApp } from '../../store'
 import { Badge, Empty, Modal, PageHead } from '../../ui'
 import { pre } from './messageStyle'
 
+type Match = { source:string, text:string, line:number }
+type Report = { id:string, outline:Match[], repeats:Match[], semantic:boolean, chapters:number, clipped:boolean }
+
 export function Candidates({ plot }: { plot: boolean }) {
   const { book, chapter, draft, setDraft, go, reload, flush, observer, showToast } = useApp()
   const [list, setList] = useState<any[]>([])
@@ -12,13 +15,17 @@ export function Candidates({ plot }: { plot: boolean }) {
   const [impact, setImpact] = useState<any>()
   const [scope, setScope] = useState('')
   const [busy, setBusy] = useState(false)
+  const [result, setResult] = useState<Report>()
+  const [checking, setChecking] = useState(false)
   const r = list.find(row => row.id === draft.review) || list[0]
   const title = plot ? '剧情推演' : '改稿审阅'
   const q = r?.request
   const stale = q?.version !== chapter.version
+  const report = result && result.id === r?.id && !stale && !r.applied && observer === '作者' ? result : undefined
   const lines = r?.text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '').split(/\r?\n/) || []
   const remaining = lines.map((_,i)=>i).filter(i=>!r.rejected?.includes(i))
   const repeated = new Set<number>(r?.repeated)
+  report?.repeats.forEach(m => repeated.add(m.line))
   const hasRepeats = !r?.applied && remaining.some(i => repeated.has(i))
   const selectedRepeats = selected.filter(i => repeated.has(i)).length
   const original = q?.selection?.text.split('\n') || []
@@ -34,13 +41,25 @@ export function Candidates({ plot }: { plot: boolean }) {
       row.request.observer === (observer || '作者') && (plot ? row.request.task === '剧情推演' : ['改写', '续写', '润色'].includes(row.request.task))
     ))).catch(fail)
   }
-  useEffect(load, [book, chapter.id, chapter.version])
+  useEffect(() => {setResult(undefined); load()}, [book, chapter.id, chapter.version, observer])
   const start = <button className="btn primary" onClick={() => { setDraft({ ...draft, task: plot ? '剧情推演' : '润色', model: '' }); go(plot ? 'A01' : 'C03') }}>{plot ? '推演新分支' : '去写作台选段'}</button>
   if (!r) return <Empty title={'本章暂无' + title + '结果'} action={start} />
+  async function checkContinuation() {
+    setBusy(true)
+    setChecking(true)
+    setResult(undefined)
+    try {
+      await flush()
+      const data = await api.CheckContinuation(book, r.id)
+      setResult({...data, id:r.id})
+    } catch (e) { fail(e) }
+    finally { setBusy(false); setChecking(false) }
+  }
   async function reject(indexes:number[]) {
     setBusy(true)
     try {
       await api.RejectCandidate(book,r.id,indexes)
+      setResult(undefined)
       choose([]); confirm(false); load()
       showToast('已拒绝，原稿未改动')
     } catch (e) { fail(e) }
@@ -91,7 +110,7 @@ export function Candidates({ plot }: { plot: boolean }) {
   const current = first >= 0 && last >= first ? chapter.blocks.slice(first, last + 1) : chapter.blocks
   return <>
     <PageHead title={title} desc={plot ? '选择一个分支，仅追加到待审章纲。' : '逐段核对后生成新修订。候选稿不会自动写入事实。'} actions={start} />
-    <select className="select" aria-label="候选记录" value={r.id} onChange={e => { setDraft({ ...draft, review: e.target.value }); choose([]); confirm(false) }}>
+    <select className="select" disabled={busy} aria-label="候选记录" value={r.id} onChange={e => { setResult(undefined); setDraft({ ...draft, review: e.target.value }); choose([]); confirm(false) }}>
       {list.map(x => <option key={x.id} value={x.id}>{x.stamp} · {x.request.task} · {x.destination}</option>)}
     </select>
     {stale && !r.applied && <label className="callout warn mt"><input type="checkbox" checked={ok} onChange={e => confirm(e.target.checked)} />正文已变化。我已核对差异，同意在原段中重新定位唯一未变的选区。选区已改动时请重新生成。</label>}
@@ -99,6 +118,24 @@ export function Candidates({ plot }: { plot: boolean }) {
       <summary>当前章纲{q.skipPlan ? ' · 生成时未引用规划' : ''}</summary>
       <p className="mt-sm" style={{...pre, maxHeight:150, overflow:'auto'}}>{chapter.outline}</p>
     </details>}
+    {q.task === '续写' && !r.applied && !stale && remaining.length>0 && <section className="card mt">
+      <div className="row gap wrap">
+        <h4 className="grow">章纲与前情对照</h4>
+        <button className="btn sm" disabled={busy} onClick={checkContinuation}>{checking?'正在本机检查…':report?'重新检查':'检查续写'}</button>
+      </div>
+      {!report ? <p className="sm muted mt-sm">仅在本机比对待审段落、当前章纲、原选区或章末及最近五章有效作者摘要。</p> :
+        <div aria-live="polite">
+          <p className="sm muted mt-sm">{report.semantic?'本地语义比对':'向量模型不可用，已用本地字词比对'} · 对照了 {report.chapters} 章前情。相似段落仅供核对，情节是否完成由你判断。</p>
+          {report.clipped && <p className="callout warn sm">仅检查前 16 条章纲、每份前文前 8 句和候选前 64 句，每句最多 240 字。</p>}
+          {report.outline.map((m,i)=><div key={i} className="row gap wrap mt-sm">
+            {m.line<0 ? <Badge tone="amber">未找到对应段落</Badge> :
+              <button className="btn sm" onClick={()=>document.getElementById('candidate-'+m.line)?.focus()}>查看第 {m.line+1} 段</button>}
+            <span className="grow">{m.text}</span>
+          </div>)}
+          {!report.outline.length && <p className="sm muted mt-sm">尚未填写章纲，仅检查前文重复。</p>}
+          {!report.repeats.length && !hasRepeats && <p className="sm mt-sm">已检查的段落中未发现明显重复。</p>}
+        </div>}
+    </section>}
     {!plot && <div className="grid g2 mt">
       <section className="card"><h4>生成基线 · v{q.version}</h4><p style={pre}>{s?.text || '章末续写'}</p></section>
       <section className="card"><h4>当前稿 · v{chapter.version}</h4><div style={{ ...pre, maxHeight: 240, overflow: 'auto' }}>{current.map(b => b.text).join('\n')}</div></section>
@@ -108,12 +145,15 @@ export function Candidates({ plot }: { plot: boolean }) {
         {!plot && !r.applied && <button className="btn sm" onClick={() => choose(selected.length === remaining.length ? [] : remaining)}>全选 / 清空</button>}
       </div>
       {hasRepeats && <div className="callout warn row gap wrap mt-sm">
-        <span className="grow">标记段落与生成时引用的前文整段相同，或有至少 8 字重合（含中间多一个字）。请核对后决定是否保留。</span>
+        <span className="grow">标记段落与前文有文字重合或内容相似。请核对后决定是否保留。</span>
         <button className="btn sm" disabled={busy} onClick={()=>choose(remaining.filter(i=>!repeated.has(i)))}>仅选未标记段落</button>
       </div>}
       {lines.map((text, i) => <label key={i} className="fact mt-sm" style={pre}>
         {repeated.has(i) && !r.rejected?.includes(i) && <Badge tone="amber">疑似重复</Badge>}
-        <input type={plot ? 'radio' : 'checkbox'} disabled={!!r.applied || r.inOutline || r.rejected?.includes(i)} checked={selected.includes(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />{r.rejected?.includes(i)?<del>已拒绝 · {text}</del>:blank(i)?'空白候选，无法覆盖原文':text}
+        <input id={'candidate-'+i} type={plot ? 'radio' : 'checkbox'} disabled={!!r.applied || r.inOutline || r.rejected?.includes(i)} checked={selected.includes(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />
+        <span className="grow">{r.rejected?.includes(i)?<del>已拒绝 · {text}</del>:blank(i)?'空白候选，无法覆盖原文':text}
+          {report?.repeats.filter(m=>m.line===i).map(m=><span key={i} className="sm muted" style={{display:'block'}}>相似前文 · {m.source} 「{m.text}」</span>)}
+        </span>
       </label>)}
       {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>
         {!r.undone && <button className="btn" disabled={busy} onClick={previewUndo}>预览撤销</button>}

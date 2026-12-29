@@ -136,6 +136,35 @@ var termGroups = func() [][]string {
 	return groups
 }()
 
+func WordScores(refs, lines []string) [][]float64 {
+	unit := func(text string) map[string]float64 {
+		v := noteVector(text)
+		sum := 0.0
+		for _, x := range v {
+			sum += x * x
+		}
+		for k := range v {
+			v[k] /= math.Sqrt(sum)
+		}
+		return v
+	}
+	parts := make([]map[string]float64, len(lines))
+	for i, s := range lines {
+		parts[i] = unit(s)
+	}
+	rows := make([][]float64, len(refs))
+	for i, s := range refs {
+		v := unit(s)
+		rows[i] = make([]float64, len(lines))
+		for j, part := range parts {
+			for k, x := range v {
+				rows[i][j] += x * part[k]
+			}
+		}
+	}
+	return rows
+}
+
 func RankNotes(notes []LibraryNote, q string) []LibraryNote {
 	q = strings.ToLower(q)
 	query := noteVector(q)

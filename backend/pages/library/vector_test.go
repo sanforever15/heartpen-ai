@@ -20,6 +20,11 @@ func TestBGE(t *testing.T) {
 		notes = append(notes, library.LibraryNote{ID: store.NewID(), Evidence: tc[1], Title: "笔记"})
 	}
 	const modelDir = "../../../build/bin/向量模型"
+	scores, err := library.PassageScores(context.Background(), modelDir, []string{"在灯芯下找到船票。", "拿船票去渡口寻找船夫。"}, []string{"沈砚从灯芯下找到船票。", "沈砚揣着船票到了渡口，打听船夫下落。"})
+	testutil.Must(t, err)
+	if scores[0][0] < 0.80 || scores[1][0] >= 0.73 || scores[1][1] < 0.73 {
+		t.Fatal("换词重复或章纲对照异常", scores)
+	}
 	got, e := library.VectorRank(context.Background(), modelDir, notes, "多年未见的两人再次碰面")
 	testutil.Must(t, e)
 	hit := false

@@ -22,13 +22,6 @@ func VectorRank(ctx context.Context, dir string, notes []LibraryNote, q string) 
 	if len(notes) == 0 {
 		return []LibraryNote{}, nil
 	}
-	dir, e := filepath.Abs(dir)
-	if e != nil {
-		return nil, e
-	}
-	if _, e = os.Stat(filepath.Join(dir, "model.onnx")); e != nil {
-		return nil, errVector
-	}
 	// ponytail: 大库先用本地字词召回候选，超过 256 张后再按需考虑持久化向量索引。
 	if len(notes) > 256 {
 		pool := RankNotes(notes, q)
@@ -72,24 +65,8 @@ func VectorRank(ctx context.Context, dir string, notes []LibraryNote, q string) 
 			}
 		}
 	}
-	job := store.NewID()
-	data, e := json.Marshal(map[string]any{"v": 1, "jobId": job, "query": q, "notes": texts})
-	if e != nil {
-		return nil, e
-	}
-	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
-	defer cancel()
-	cmd := exec.CommandContext(ctx, "python", "-I", "-X", "utf8", "-c", python.VectorWorker, dir)
-	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "TEMP=" + os.TempDir(), "TMP=" + os.TempDir()}
-	cmd.Dir = os.TempDir()
-	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
-	cmd.Stdin = bytes.NewReader(data)
-	raw, e := cmd.Output()
-	var result struct {
-		Job   string `json:"jobId"`
-		Order []int  `json:"order"`
-	}
-	if e != nil || len(raw) > 4096 || json.Unmarshal(raw, &result) != nil || result.Job != job || len(result.Order) != min(20, len(notes)) {
+	result, e := vectorJob(ctx, dir, texts, q, 0)
+	if e != nil || len(result.Order) != min(20, len(notes)) {
 		return nil, errVector
 	}
 	seen := map[int]bool{}
@@ -108,6 +85,61 @@ func VectorRank(ctx context.Context, dir string, notes []LibraryNote, q string) 
 		}
 	}
 	return ranked, nil
+}
+
+type vectorReply struct {
+	Job    string      `json:"jobId"`
+	Order  []int       `json:"order"`
+	Scores [][]float64 `json:"scores"`
+}
+
+func vectorJob(ctx context.Context, dir string, texts []string, q string, split int) (*vectorReply, error) {
+	dir, e := filepath.Abs(dir)
+	if e != nil {
+		return nil, e
+	}
+	if _, e = os.Stat(filepath.Join(dir, "model.onnx")); e != nil {
+		return nil, errVector
+	}
+	job := store.NewID()
+	data, e := json.Marshal(map[string]any{"v": 1, "jobId": job, "query": q, "notes": texts, "split": split})
+	if e != nil {
+		return nil, e
+	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, "python", "-I", "-X", "utf8", "-c", python.VectorWorker, dir)
+	cmd.Env = []string{"SystemRoot=" + os.Getenv("SystemRoot"), "TEMP=" + os.TempDir(), "TMP=" + os.TempDir()}
+	cmd.Dir = os.TempDir()
+	cmd.SysProcAttr = &syscall.SysProcAttr{HideWindow: true}
+	cmd.Stdin = bytes.NewReader(data)
+	raw, e := cmd.Output()
+	var result vectorReply
+	if e != nil || len(raw) > 65536 || json.Unmarshal(raw, &result) != nil || result.Job != job {
+		return nil, errVector
+	}
+	return &result, nil
+}
+
+func PassageScores(ctx context.Context, dir string, refs, lines []string) ([][]float64, error) {
+	if len(refs) == 0 || len(lines) == 0 || len(refs)+len(lines) > 128 {
+		return nil, errVector
+	}
+	reply, err := vectorJob(ctx, dir, append(refs, lines...), "", len(refs))
+	if err != nil || len(reply.Scores) != len(refs) {
+		return nil, errVector
+	}
+	for _, row := range reply.Scores {
+		if len(row) != len(lines) {
+			return nil, errVector
+		}
+		for _, score := range row {
+			if score < -1 || score > 1 {
+				return nil, errVector
+			}
+		}
+	}
+	return reply.Scores, nil
 }
 
 func (a *Library) VectorNotes(book, q string) ([]LibraryNote, error) {

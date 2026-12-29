@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Plus, PanelRight, PanelLeft, History } from 'lucide-react'
 import { Modal } from '../../ui'
 import { useApp } from '../../store'
@@ -55,7 +55,7 @@ function ChapterPicker({close}:{close:()=>void}){
   </Modal>
 }
 
-type DraftMatch={chapter:string,version:number,block:string,paragraph:number,offset:number,before:string,after:string}
+type DraftMatch={chapter:string,version:number,block:string,paragraph:number,offset:number,before:string,after:string,number:number}
 
 function DraftSearch({close}:{close:()=>void}){
   const {book,sections,sel,switchChapter,run,flush,busy}=useApp()
@@ -93,7 +93,7 @@ function DraftSearch({close}:{close:()=>void}){
     {page&&<div className="side-list mt-sm" role="group" aria-label="正文匹配结果" style={{maxHeight:'45vh',overflowY:'auto'}}>
       {page.items.map((hit,i)=>{
         const s=sections.find(s=>s.id===hit.chapter)
-        return <button key={i} disabled={busy} onClick={()=>switchChapter(hit.chapter,{block:hit.block,version:hit.version,offset:hit.offset,query})}>
+        return <button key={i} disabled={busy} onClick={()=>switchChapter(hit.chapter,{...hit,query,total:page.total})}>
           <span className="grow" style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>
             <span className="sm muted">{s?.volume&&s.volume+' · '}{s?.title} · 第 {hit.paragraph} 段</span><br/>
             {hit.before}<mark>{query}</mark>{hit.after}
@@ -116,11 +116,16 @@ function revealSelection(el:HTMLTextAreaElement){
 }
 
 export function DesktopWritingDesk(){
-  const {book,sections,chapter,paras,edit,manual,go,run,flush,busy,composing,showToast,setSel,focus,setFocus,switchChapter,viewChapter,editor:input}=useApp()
+  const {book,sections,chapter,paras,edit,manual,go,run,flush,busy,composing,showToast,sel,setSel,focus,setFocus,switchChapter,stepDraft,viewChapter,editor:input}=useApp()
   const [chat,toggle]=useState(true)
   const [tree,fold]=useState(true)
   const [picking,pick]=useState(false)
   const [searching,search]=useState(false)
+  const [match,setMatch]=useState<(DraftMatch&{query:string,total:number})|null>(null)
+  const atMatch=match&&match.chapter===chapter.id&&match.version===chapter.version&&sel?.text===match.query&&sel.start+1===match.paragraph&&sel.from===match.offset
+  const closeMatch=()=>{setMatch(null);input.current.focus()}
+  // 首次显示查找导航会缩小正文视口，按布局完成后的高度定位。
+  useLayoutEffect(()=>{if(match)revealSelection(input.current)},[match])
   const current=useRef<HTMLButtonElement>(null)
   const jumpButton=useRef<HTMLButtonElement>(null)
   useEffect(()=>{current.current?.scrollIntoView({block:'nearest'})},[chapter.id,tree])
@@ -153,10 +158,11 @@ export function DesktopWritingDesk(){
     if(hit&&(i<0||hit.version!==chapter.version||!paras[i].startsWith(hit.query,hit.offset)))showToast('正文已变化，请重新查找')
     else if(i<0)showToast('原段落已变化，请核对历史版本')
     else{
+      setMatch(hit)
       const start=paras.slice(0,i).join('\n').length+(i?1:0)+(hit?.offset??0)
       input.current.setSelectionRange(start,start+(hit?.query.length??paras[i].length))
       input.current.focus()
-      revealSelection(input.current)
+      if(!hit)revealSelection(input.current)
       select(input.current)
     }
     setFocus('')
@@ -177,7 +183,14 @@ export function DesktopWritingDesk(){
     </aside>}
     <section className="editor-wrap" onKeyDown={e=>{
       const key=e.key.toLowerCase()
-      if((e.ctrlKey||e.metaKey)&&(key==='g'||key==='f')){
+      if(key==='f3'&&!e.ctrlKey&&!e.metaKey&&!e.altKey){
+        e.preventDefault()
+        if(busy||composing.current||e.nativeEvent.isComposing)return
+        if(match)stepDraft(match.query,e.shiftKey)
+        else search(true)
+      }else if(key==='escape'&&match&&!busy&&!composing.current&&!e.nativeEvent.isComposing){
+        closeMatch()
+      }else if((e.ctrlKey||e.metaKey)&&(key==='g'||key==='f')){
         e.preventDefault()
         if(!busy&&!composing.current&&!e.nativeEvent.isComposing)(key==='g'?pick:search)(true)
       }
@@ -192,6 +205,13 @@ export function DesktopWritingDesk(){
         <button className="btn sm primary" onClick={()=>go('M02')}>定稿</button>
         <button className="icon-btn" aria-label="随文对话" onClick={()=>toggle(!chat)}><PanelRight size={16}/></button>
       </div>
+      {match&&<nav className="ed-tool" aria-label="正文查找导航">
+        <span className="grow sm" title={match.query} style={{overflow:'hidden',textOverflow:'ellipsis',whiteSpace:'pre'}}>{match.query}</span>
+        <span className="sm muted" role="status">{atMatch?match.number+' / '+match.total:'从光标查找'}</span>
+        <button className="btn sm" disabled={busy} aria-keyshortcuts="Shift+F3" title="上一处（Shift+F3）" onClick={()=>stepDraft(match.query,true)}>上一处</button>
+        <button className="btn sm" disabled={busy} aria-keyshortcuts="F3" title="下一处（F3）" onClick={()=>stepDraft(match.query,false)}>下一处</button>
+        <button className="btn sm" disabled={busy} aria-keyshortcuts="Escape" title="结束查找（Esc）" onClick={closeMatch}>结束查找</button>
+      </nav>}
       <div className="ed-scroll col">
         <div className="page-sheet col" style={{width:'100%',height:'100%'}}>
           <h2 className="ed-title">{chapter.title}</h2>

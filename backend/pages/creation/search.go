@@ -11,6 +11,7 @@ import (
 )
 
 type DraftMatch struct {
+	Number    int    `json:"number"`
 	Chapter   string `json:"chapter"`
 	Version   int    `json:"version"`
 	Block     string `json:"block"`
@@ -28,6 +29,20 @@ type DraftMatches struct {
 
 // ponytail: 按目录逐章扫描当前稿，若大作品实测变慢再引入随草稿更新的索引。
 func (a *Creation) SearchDrafts(book, query string, offset int) (DraftMatches, error) {
+	return a.searchDrafts(book, query, offset, nil)
+}
+
+type draftCursor struct {
+	chapter           string
+	paragraph, offset int
+	backward          bool
+}
+
+func (a *Creation) StepDraft(book, query, chapter string, paragraph, offset int, backward bool) (DraftMatches, error) {
+	return a.searchDrafts(book, query, 0, &draftCursor{chapter, paragraph, offset, backward})
+}
+
+func (a *Creation) searchDrafts(book, query string, offset int, cursor *draftCursor) (DraftMatches, error) {
 	var out DraftMatches
 	if book == "" || book != a.Store.ActiveProject() {
 		return out, errors.New("请先打开当前作品")
@@ -53,7 +68,12 @@ func (a *Creation) SearchDrafts(book, query string, offset int) (DraftMatches, e
 	}
 	defer rows.Close()
 	out.Limit = 30
+	if cursor != nil {
+		out.Limit = 1
+	}
 	out.Items = []DraftMatch{}
+	var passed bool
+	var target, wrap DraftMatch
 	queryUnits := len(utf16.Encode([]rune(query)))
 	for rows.Next() {
 		var id, title, raw string
@@ -66,9 +86,19 @@ func (a *Creation) SearchDrafts(book, query string, offset int) (DraftMatches, e
 			return DraftMatches{}, fmt.Errorf("《%s》正文异常，请核对备份：%w", title, e)
 		}
 		for i, b := range blocks {
+			here := cursor != nil && id == cursor.chapter && i+1 == cursor.paragraph
+			if here && store.ByteAt(b.Text, cursor.offset) < 0 {
+				return DraftMatches{}, errors.New("正文光标无效，请重新定位")
+			}
+			behind := !passed
+			passed = passed || here
 			first := out.Total
 			out.Total += strings.Count(b.Text, query)
 			if out.Total <= offset || first == out.Total || len(out.Items) == out.Limit {
+				continue
+			}
+			// 正向只需保留光标之前的第一处。确定目标后其余段落只统计总数。
+			if cursor != nil && !here && ((passed && target.Number != 0) || (!passed && !cursor.backward && first > 0)) {
 				continue
 			}
 			// Go 按字节查找，浏览器文本框按 UTF-16 定位。只为命中当前页的段落生成片段。
@@ -79,7 +109,24 @@ func (a *Creation) SearchDrafts(book, query string, offset int) (DraftMatches, e
 				for _, r := range b.Text[pos:at] {
 					units += utf16.RuneLen(r)
 				}
-				if n >= offset {
+				hit := DraftMatch{Number: n + 1, Chapter: id, Version: version, Block: b.ID, Paragraph: i + 1, Offset: units}
+				if cursor != nil {
+					// 到达首尾时循环。反向查找仍按正向非重叠的匹配顺序选取。
+					if cursor.backward {
+						wrap = hit
+						if behind && (!here || units+queryUnits <= cursor.offset) {
+							target = hit
+						}
+					} else {
+						if n == 0 {
+							wrap = hit
+						}
+						if passed && (!here || units >= cursor.offset) {
+							target = hit
+							break
+						}
+					}
+				} else if n >= offset {
 					left, right := at, end
 					for j := 0; j < 24 && left > 0; j++ {
 						_, size := utf8.DecodeLastRuneInString(b.Text[:left])
@@ -89,7 +136,8 @@ func (a *Creation) SearchDrafts(book, query string, offset int) (DraftMatches, e
 						_, size := utf8.DecodeRuneInString(b.Text[right:])
 						right += size
 					}
-					out.Items = append(out.Items, DraftMatch{id, version, b.ID, i + 1, units, b.Text[left:at], b.Text[end:right]})
+					hit.Before, hit.After = b.Text[left:at], b.Text[end:right]
+					out.Items = append(out.Items, hit)
 				}
 				units += queryUnits
 				pos = end
@@ -101,6 +149,17 @@ func (a *Creation) SearchDrafts(book, query string, offset int) (DraftMatches, e
 	}
 	if book != a.Store.ActiveProject() {
 		return DraftMatches{}, errors.New("作品已切换，请重新查找")
+	}
+	if cursor != nil {
+		if !passed {
+			return DraftMatches{}, errors.New("光标所在段落已变化，请重新查找")
+		}
+		if target.Number == 0 {
+			target = wrap
+		}
+		if target.Number != 0 {
+			out.Items = append(out.Items, target)
+		}
 	}
 	return out, nil
 }

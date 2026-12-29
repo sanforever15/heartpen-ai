@@ -4,7 +4,7 @@ import { selection } from './pages/library/selection'
 import { Ctx, moduleOf } from './store'
 
 const newDraft=()=>({task:'改写',text:'',refs:[],words:600,perspective:'作者'})
-type EditorFocus=string|{block:string,version:number,offset:number,query:string}
+type EditorFocus=string|{block:string,version:number,offset:number,query:string,number:number,total:number}
 
 export function DesktopProvider({children}:{children:ReactNode}) {
   const [page,setPage]=useState('C01')
@@ -93,6 +93,18 @@ export function DesktopProvider({children}:{children:ReactNode}) {
       if(block){setFocus(block);setPage('C03')}
     })
   }
+  function stepDraft(query:string,backward:boolean){
+    return run(async()=>{
+      const el=editor.current
+      const prefix=el.value.slice(0,backward?el.selectionStart:el.selectionEnd).split('\n')
+      await flush()
+      const {items,total}=await api.StepDraft(book,query,chapter.id,prefix.length,prefix[prefix.length-1].length,backward)
+      const hit=items[0]
+      if(!hit){showToast('正文中已找不到这个关键词');return}
+      if(hit.chapter!==chapter.id)await load(book,hit.chapter)
+      setFocus({...hit,query,total})
+    })
+  }
   function go(code:string){
     return run(async()=>{
       await flush()
@@ -121,7 +133,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   },[])
   const paras=chapter?.blocks.map(b=>b.text)??[]
   const value={
-    desktop:true,editor,page,module:moduleOf(page),go,book,project,chapter,books,sections,paras,openBook,switchChapter,
+    desktop:true,editor,page,module:moduleOf(page),go,book,project,chapter,books,sections,paras,openBook,switchChapter,stepDraft,
     viewChapter:sections.findIndex(s=>s.id===chapter?.id)+1,setViewChapter:(n:number)=>switchChapter(sections[n-1].id),
     jump:switchChapter,focus,setFocus,observer,setObserver,sel,setSel,draft,setDraft,prefs,setPrefs,providers,
     ui,open:(k:string,v=true)=>setUi(u=>({...u,[k]:v})),close:(k:string)=>setUi(u=>({...u,[k]:false})),

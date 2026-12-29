@@ -4,45 +4,83 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"strconv"
 	"strings"
-
-	"heartpen-ai/internal/store"
 )
 
 func (a *Library) SaveNote(book, id, title string) (string, error) {
 	return a.SaveChapterNote(book, id, -1, title)
 }
 
+type ChapterNote struct {
+	Chapter int    `json:"chapter"`
+	Title   string `json:"title"`
+}
+
 func (a *Library) SaveChapterNote(book, id string, chapter int, title string) (string, error) {
-	title = strings.TrimSpace(title)
-	if title == "" || len(title) > 512 {
-		return "", errors.New("请核对素材卡标题")
-	}
-	r, err := a.GetAnalysisRun(book, id)
-	if err != nil || r.Status != "completed" {
-		return "", errGrant
-	}
-	if len(r.Results) > 0 {
-		if chapter < 0 || chapter >= len(r.Results) || r.Results[chapter].Status != "completed" {
-			return "", errors.New("请选择已完成分析的章节")
-		}
-		r.ChapterAnalysis = r.Results[chapter]
-	} else if chapter != -1 {
-		return "", errors.New("本次分析为单章")
-	}
-	tx, err := a.editLibrary(book)
+	ids, err := a.SaveChapterNotes(book, id, []ChapterNote{{Chapter: chapter, Title: title}})
 	if err != nil {
 		return "", err
 	}
+	return ids[0], nil
+}
+
+func (a *Library) SaveChapterNotes(book, id string, items []ChapterNote) ([]string, error) {
+	if len(items) == 0 || len(items) > 10000 {
+		return nil, errors.New("请选择已核实的章节")
+	}
+	r, err := a.GetAnalysisRun(book, id)
+	if err != nil || r.Status != "completed" {
+		return nil, errGrant
+	}
+	tx, err := a.editLibrary(book)
+	if err != nil {
+		return nil, err
+	}
 	defer tx.Rollback()
-	note := store.NewID()
-	if _, err = tx.Exec("INSERT INTO notes VALUES(?,?,?,?)", note, title, r.Body, r.Evidence); err != nil {
-		return "", err
+	var source string
+	if err = tx.QueryRow("SELECT source_id FROM grants g WHERE source_id=? AND revision=? AND "+LocalRights, r.source, r.Revision, LibraryToday()).Scan(&source); err != nil {
+		return nil, errGrant
 	}
-	if err = libraryChanged(tx.Exec("INSERT INTO note_sources SELECT ?,source_id FROM grants g WHERE source_id=? AND revision=? AND "+LocalRights, note, r.source, r.Revision, LibraryToday())); err != nil {
-		return "", err
+	ids := make([]string, len(items))
+	seen := map[int]bool{}
+	for i, item := range items {
+		number, title := item.Chapter, strings.TrimSpace(item.Title)
+		if title == "" || len(title) > 512 || seen[number] {
+			return nil, errors.New("请检查标题和重复选择的章节")
+		}
+		seen[number] = true
+		part := r.ChapterAnalysis
+		if len(r.Results) > 0 {
+			if number < 0 || number >= len(r.Results) || r.Results[number].Status != "completed" {
+				return nil, errors.New("请选择已完成分析的章节")
+			}
+			part = r.Results[number]
+		} else if number != -1 {
+			return nil, errors.New("本次分析为单章")
+		}
+		// 同一轮分析每章一张卡，重试只接受内容相同的原请求。
+		note := r.ID + "-" + strconv.Itoa(number)
+		ids[i] = note
+		var same bool
+		err = tx.QueryRow("SELECT title=? AND body=? AND evidence=? AND source_id=? FROM notes JOIN note_sources ON note_id=id WHERE id=?", title, part.Body, part.Evidence, source, note).Scan(&same)
+		if err == nil {
+			if !same {
+				return nil, errors.New("该章已保存，不能覆盖原素材卡")
+			}
+			continue
+		}
+		if err != sql.ErrNoRows {
+			return nil, err
+		}
+		if _, err = tx.Exec("INSERT INTO notes VALUES(?,?,?,?)", note, title, part.Body, part.Evidence); err != nil {
+			return nil, err
+		}
+		if _, err = tx.Exec("INSERT INTO note_sources VALUES(?,?)", note, source); err != nil {
+			return nil, err
+		}
 	}
-	return note, tx.Commit()
+	return ids, tx.Commit()
 }
 
 func (a *Library) SearchNotes(book, q string) ([]LibraryNote, error) {

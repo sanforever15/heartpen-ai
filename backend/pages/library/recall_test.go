@@ -120,6 +120,24 @@ func TestLibraryRecall(t *testing.T) {
 	if cards, err := a.SearchNotes(book, ""); err != nil || len(cards) != 0 {
 		t.Fatal("批量分析不能自动入库")
 	}
+	batch := []library.ChapterNote{{Chapter: 0, Title: "笔记1"}, {Chapter: 50, Title: "空章"}}
+	if _, err = a.SaveChapterNotes(book, job, batch); err == nil {
+		t.Fatal("不应保存含失败章节的整批素材卡")
+	}
+	if cards, err := a.SearchNotes(book, ""); err != nil || len(cards) != 0 {
+		t.Fatal("部分写入", cards, err)
+	}
+	batch[1] = library.ChapterNote{Chapter: 1, Title: "笔记2"}
+	ids, err := a.SaveChapterNotes(book, job, batch)
+	testutil.Must(t, err)
+	again, err := a.SaveChapterNotes(book, job, batch)
+	testutil.Must(t, err)
+	if len(ids) != 2 || len(again) != 2 || ids[0] != again[0] || ids[1] != again[1] || ids[0] == ids[1] {
+		t.Fatal(ids, again)
+	}
+	if _, err = a.SaveChapterNote(book, job, 0, "新标题"); err == nil {
+		t.Fatal("重复提交覆盖旧标题")
+	}
 	for i, tc := range recallCases {
 		if !strings.Contains(r.Results[i].Evidence, tc[1]) {
 			t.Fatal("证据错章", i)
@@ -127,6 +145,9 @@ func TestLibraryRecall(t *testing.T) {
 		if _, err = a.SaveChapterNote(book, job, i, fmt.Sprintf("笔记%d", i+1)); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if cards, err := a.SearchNotes(book, ""); err != nil || len(cards) != len(recallCases) {
+		t.Fatal("逐章保存与批量保存生成了重复卡片", len(cards), err)
 	}
 	count := func(cards []library.LibraryNote, want string) int {
 		for i, n := range cards[:min(len(cards), 5)] {

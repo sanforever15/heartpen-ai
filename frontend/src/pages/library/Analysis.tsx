@@ -15,15 +15,22 @@ export function Analysis() {
   const [id, setId] = useState('')
   const [chapter, setChapter] = useState(0)
   const [kind, setKind] = useState('节奏')
-  const [title, setTitle] = useState('')
+  const [titles,setTitles]=useState<Record<number,string>>({})
+  const [reviewed,setReviewed]=useState(new Set<number>())
+  const [filter,setFilter]=useState('')
   const [python, setPython] = useState(false)
   const [job, setJob] = useState('')
   const [result, setResult] = useState<any>()
   const [whole, setWhole] = useState(false)
-  const [saved, setSaved] = useState<number[]>([])
+  const [saved, setSaved] = useState(new Set<number>())
   const [saving, setSaving] = useState(false)
   const candidate = result?.results?.[chapter] || result
   const source = sources.find(s => s.id === id)
+  const titleFor=(i:number)=>titles[i]??((source?.chapters[i]||'')+' · '+kind)
+  const title=titleFor(chapter)
+  const states:string[]=result?.results?.map((part:any,i:number)=>part.status==='failed'?'失败':saved.has(i)?'已保存':reviewed.has(i)?'已核实':'待核对')||[]
+  const next=states.indexOf('待核对',chapter+1)
+  const pending=next<0?states.indexOf('待核对'):next
   const provider = usable.find(p => p.url+' · '+p.model === source?.grant.destination)
   const running = useRef('')
   const mounted = useRef(true)
@@ -33,7 +40,10 @@ export function Analysis() {
     setJob('')
     setPreview(undefined)
     setResult(undefined)
-    setSaved([])
+    setSaved(new Set())
+    setReviewed(new Set())
+    setTitles({})
+    setFilter('')
   }
   useEffect(() => {
     mounted.current = true
@@ -83,7 +93,6 @@ export function Analysis() {
         if (running.current !== run) return
         setResult(res)
         if (res.status !== 'running') {
-          setTitle((res.results?.[chapter] || res).chapter + ' · ' + kind)
           setJob('')
           return
         }
@@ -91,14 +100,16 @@ export function Analysis() {
       }
     } catch(e) { stop(); showToast(String(e)) }
   }
-  const save = async () => {
+  const save = async (numbers=[chapter]) => {
     setSaving(true)
     try {
       if (whole) {
-        await api.SaveChapterNote(book,result.id,chapter,title)
-        setSaved(items => [...items,chapter])
+        await api.SaveChapterNotes(book,result.id,numbers.map(i=>({chapter:i,title:titleFor(i)})))
+        setSaved(new Set([...saved,...numbers]))
+        setReviewed(new Set([...reviewed].filter(i=>!numbers.includes(i))))
+        setFilter('')
       } else await api.SaveNote(book,result.id,title)
-      showToast('素材卡已保存')
+      showToast('已保存 '+numbers.length+' 张素材卡')
       if (!whole) go('L05')
     } catch(e) { showToast(String(e)) }
     finally { setSaving(false) }
@@ -108,42 +119,71 @@ export function Analysis() {
       actions={<><button className="btn" onClick={() => go('L01')}>管理书目与授权</button>
         <button className="btn" onClick={() => go('L05')}>我的素材卡</button></>} />
     {!!entries.length && <div className="row gap card">
-      <select className="select grow" disabled={!!job} value={entry} aria-label="书目" onChange={e => {stop();setEntry(e.target.value)}}>
+      <select className="select grow" disabled={!!job||saving} value={entry} aria-label="书目" onChange={e => {stop();setEntry(e.target.value)}}>
         {entries.map(e => <option key={e.id} value={e.id}>{[e.title,e.author,e.edition].filter(Boolean).join(' · ')}</option>)}
       </select>
-      {!!sources.length && <select className="select grow" disabled={!!job} value={id} aria-label="资料来源" onChange={e => {stop();setChapter(0);setId(e.target.value)}}>
+      {!!sources.length && <select className="select grow" disabled={!!job||saving} value={id} aria-label="资料来源" onChange={e => {stop();setChapter(0);setId(e.target.value)}}>
         {sources.map(s => <option key={s.id} value={s.id}>{s.name} · {s.chapters.length} 章</option>)}
       </select>}
     </div>}
     {!source ? <Empty title="暂无可分析的资料" desc="请在小说搜索中关联有权使用的文本，或为待授权的资料更新本地许可。" /> :
       <div className="grid mt" style={{gridTemplateColumns:'minmax(145px,25%) minmax(0,1fr)'}}>
         <div className="card side-list" style={{maxHeight:'60vh',overflow:'auto'}}>
-          {source.chapters.map((ch,i) => <button key={i} className={chapter === i ? 'on' : ''} disabled={!!job} onClick={() => {
-            if (whole) setTitle(ch+' · '+kind)
-            else stop()
+          {!!states.length&&<select className="select" disabled={saving} aria-label="核对状态" value={filter} onChange={e=>{
+            const value=e.target.value
+            setFilter(value)
+            if(value&&states[chapter]!==value)setChapter(states.indexOf(value))
+          }}>
+            <option value="">全部章节（{states.length}）</option>
+            {['待核对','已核实','已保存','失败'].map(state=>{
+              const count=states.filter(s=>s===state).length
+              return <option key={state} value={state} disabled={!count}>{state}（{count}）</option>
+            })}
+          </select>}
+          {source.chapters.map((ch,i) => (!filter||states[i]===filter)&&<button key={i} className={chapter === i ? 'on' : ''} disabled={!!job||saving} onClick={() => {
+            if (!whole) stop()
             setChapter(i)
-          }}>{ch}{result?.results?.[i]?.status === 'failed' ? '（失败）' : saved.includes(i) ? '（已存）' : ''}</button>)}
+          }}>{ch}{states[i]&&states[i]!=='待核对'?'（'+states[i]+'）':''}</button>)}
         </div>
         <div className="card">
           <div className="row gap wrap">
-            {['节奏','冲突','人物入场','视角','伏笔'].map(k => <button key={k} className={'chip '+(kind===k?'on':'')} disabled={!!job} onClick={() => {stop();setKind(k)}}>{k}</button>)}
+            {['节奏','冲突','人物入场','视角','伏笔'].map(k => <button key={k} className={'chip '+(kind===k?'on':'')} disabled={!!job||saving} onClick={() => {if(k!==kind){stop();setKind(k)}}}>{k}</button>)}
             <span className="grow"/>
             {job ? <button className="btn" disabled={job==='pending'} onClick={stop}>取消分析</button> : <>
               {!whole && source.grant.sendChapter && <button className="btn" disabled={!provider} onClick={prepare}>预览模型拆书</button>}
-              <button className="btn primary" onClick={() => start()}>本地分析</button>
+              <button className="btn primary" disabled={saving} onClick={() => start()}>本地分析</button>
             </>}
           </div>
           {!whole && (!source.grant.sendChapter || !provider) && <p className="sm mt muted">{source.grant.sendChapter ? '已授权的模型不可用，请检查通道与离线设置。' : '如需云端拆书，请在书目授权中指定模型并允许发送单章正文。'}</p>}
-          <label className="check mt"><input type="checkbox" checked={whole} disabled={!!job} onChange={e=>{stop();setWhole(e.target.checked)}}/>分析整书（共 {source.chapters.length} 章），逐章核实后保存</label>
+          <label className="check mt"><input type="checkbox" checked={whole} disabled={!!job||saving} onChange={e=>{stop();setWhole(e.target.checked)}}/>分析整书（共 {source.chapters.length} 章），逐章核实后保存</label>
           {kind === '节奏' && <label className="check mt"><input type="checkbox" checked={python} disabled={!!job} onChange={e=>{stop();setPython(e.target.checked)}}/>使用系统 Python 分句，缺失时回退至标点统计</label>}
           {!!job && <p role="status" className="sm muted mt">{job==='pending'?'正在准备':'正在分析'} {source.chapters[whole ? result?.done || 0 : chapter]}…{whole && result && (' 已完成 '+result.done+' / '+result.total+' 章')}</p>}
-          {result?.results && <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {result.results.filter((r:any)=>r.status==='failed').length} 章。点击左侧章节查看证据。切换任务会清除未保存的结果。</p>}
+          {!!states.length&&<>
+            <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {states.filter(s=>s==='失败').length} 章，已保存 {saved.size} 张。离开页面、切换任务或重新分析会清除未保存的结果。</p>
+            <div className="row gap wrap mt">
+              <button className="btn sm" disabled={saving||pending<0||pending===chapter} onClick={()=>{setFilter('');setChapter(pending)}}>下一待核对章</button>
+              <button className="btn sm primary" disabled={saving||!reviewed.size} onClick={()=>save([...reviewed])}>保存已核实（{reviewed.size}）</button>
+            </div>
+            <h4 className="mt">{source.chapters[chapter]} · {states[chapter]}</h4>
+          </>}
           {candidate?.warning && <p role="status" className="callout warn mt">{candidate.warning}</p>}
           {candidate?.status === 'completed' && <>
             <p className="mt" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{candidate.body}</p>
             <p className="callout info sm mt" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{candidate.evidence}</p>
-            <label className="label">素材卡标题<input className="input" value={title} maxLength={150} onChange={e=>setTitle(e.target.value)}/></label>
-            <button className="btn primary mt" disabled={saving || !title.trim() || saved.includes(chapter)} onClick={save}>{saved.includes(chapter) ? '本章已保存' : '核实并保存素材卡'}</button>
+            <label className="label">素材卡标题<input className="input" aria-label="素材卡标题" value={title} maxLength={150} disabled={saving||saved.has(chapter)} onChange={e=>{
+              setTitles({...titles,[chapter]:e.target.value})
+              if(reviewed.has(chapter)){const remaining=new Set(reviewed);remaining.delete(chapter);setReviewed(remaining);setFilter('')}
+            }}/></label>
+            <div className="row gap wrap mt">
+              {whole&&!saved.has(chapter)&&<button className="btn" disabled={saving||!title.trim()} aria-pressed={reviewed.has(chapter)} onClick={()=>{
+                const checked=new Set(reviewed)
+                if(checked.has(chapter))checked.delete(chapter)
+                else checked.add(chapter)
+                setReviewed(checked)
+                setFilter('')
+              }}>{reviewed.has(chapter)?'取消核实':'标为已核实'}</button>}
+              <button className="btn primary" disabled={saving || !title.trim() || saved.has(chapter)} onClick={()=>save()}>{saved.has(chapter) ? '本章已保存' : '核实并保存素材卡'}</button>
+            </div>
           </>}
         </div>
       </div>}

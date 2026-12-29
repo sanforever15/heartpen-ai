@@ -29,7 +29,22 @@ type DraftMatches struct {
 
 // ponytail: 按目录逐章扫描当前稿，若大作品实测变慢再引入随草稿更新的索引。
 func (a *Creation) SearchDrafts(book, query string, offset int) (DraftMatches, error) {
-	return a.searchDrafts(book, query, offset, nil)
+	return a.searchDrafts(book, query, offset, nil, "")
+}
+
+// 只读预览时的那一版正文，不改变写作台当前章节。
+func (a *Creation) ReviewReplacement(book, chapter, query string, version, offset int) (DraftMatches, error) {
+	if chapter == "" || version < 0 {
+		return DraftMatches{}, errors.New("请先选择预览中的章节")
+	}
+	page, err := a.searchDrafts(book, query, offset, nil, chapter)
+	if err != nil {
+		return DraftMatches{}, err
+	}
+	if len(page.Items) == 0 || page.Items[0].Version != version {
+		return DraftMatches{}, errors.New("章节或匹配位置已变化，请重新预览")
+	}
+	return page, nil
 }
 
 type draftCursor struct {
@@ -39,10 +54,10 @@ type draftCursor struct {
 }
 
 func (a *Creation) StepDraft(book, query, chapter string, paragraph, offset int, backward bool) (DraftMatches, error) {
-	return a.searchDrafts(book, query, 0, &draftCursor{chapter, paragraph, offset, backward})
+	return a.searchDrafts(book, query, 0, &draftCursor{chapter, paragraph, offset, backward}, "")
 }
 
-func (a *Creation) searchDrafts(book, query string, offset int, cursor *draftCursor) (DraftMatches, error) {
+func (a *Creation) searchDrafts(book, query string, offset int, cursor *draftCursor, only string) (DraftMatches, error) {
 	var out DraftMatches
 	if book == "" || book != a.Store.ActiveProject() {
 		return out, errors.New("请先打开当前作品")
@@ -62,7 +77,7 @@ func (a *Creation) searchDrafts(book, query string, offset int, cursor *draftCur
 	if err = CheckChapters(tx); err != nil {
 		return out, err
 	}
-	rows, err := tx.Query("SELECT id,title,version,blocks_json,words FROM sections JOIN drafts ON id=chapter_id ORDER BY sort_key")
+	rows, err := tx.Query("SELECT id,title,version,blocks_json,words FROM sections JOIN drafts ON id=chapter_id WHERE ?='' OR id=? ORDER BY sort_key", only, only)
 	if err != nil {
 		return out, err
 	}

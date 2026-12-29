@@ -56,13 +56,15 @@ function ChapterPicker({close}:{close:()=>void}){
 }
 
 type DraftMatch={chapter:string,version:number,block:string,paragraph:number,offset:number,before:string,after:string,number:number}
+type MatchPage={total:number,limit:number,items:DraftMatch[],offset:number}
+type ReplacementChapter={id:string,title:string,volume:string,version:number,count:number,before:string,after:string,final:boolean,excluded?:boolean}
 type ReplacementPreview={scope:string,query:string,value:string,stamp:string,total:number,undo?:boolean,conflict?:string,
-  chapters:{id:string,title:string,volume:string,count:number,before:string,after:string,final:boolean,excluded?:boolean}[]}
+  chapters:ReplacementChapter[],detail?:MatchPage&{chapter:ReplacementChapter}}
 
 function DraftSearch({close,replacing}:{close:()=>void,replacing:boolean}){
   const {book,sections,sel,switchChapter,run,flush,busy}=useApp()
   const [query,setQuery]=useState<string>(()=>sel?.text&&!sel.text.includes('\n')&&Array.from(sel.text).length<=128?sel.text:'')
-  const [page,setPage]=useState<{total:number,limit:number,items:DraftMatch[],offset:number}|null>(null)
+  const [page,setPage]=useState<MatchPage|null>(null)
   const tooLong=Array.from(query).length>128
   const valid=query.trim()&&!tooLong
   const search=(offset=0)=>{
@@ -134,9 +136,22 @@ export function DesktopWritingDesk(){
   const selectable=preview?.scope==='*'&&!preview.undo
   const included=preview?.chapters.filter(c=>!c.excluded)??[]
   const count=included.reduce((n,c)=>n+c.count,0)
-  const choose=(exclude:(c:ReplacementPreview['chapters'][number])=>boolean)=>{
+  const choose=(exclude:(c:ReplacementChapter)=>boolean)=>{
     setPreview({...preview,chapters:preview.chapters.map(c=>({...c,excluded:exclude(c)}))})
   }
+  const detail=preview?.detail
+  const reviewButton=useRef<HTMLButtonElement>(null)
+  const reviewList=useRef<HTMLDivElement>(null)
+  useLayoutEffect(()=>{reviewList.current?.focus()},[detail])
+  const review=(c:ReplacementChapter,offset=0)=>run(async()=>{
+    try{
+      const data=await api.ReviewReplacement(book,c.id,preview.query,c.version,offset)
+      if(data.total!==c.count)throw Error('匹配数量已变化，请重新预览')
+      setPreview(current=>current===preview?{...preview,detail:{...data,chapter:c,offset}}:current)
+    }catch(error){
+      setPreview(current=>current===preview?{...preview,detail:undefined,conflict:String(error)}:current)
+    }
+  })
   const [hasBatch,setHasBatch]=useState(false)
   useEffect(()=>{
     let live=true
@@ -158,7 +173,7 @@ export function DesktopWritingDesk(){
     setPreview(data)
   })
   const confirmBatch=()=>run(async()=>{
-    if(!count)return
+    if(!count||detail||preview.conflict)return
     applying.current=true
     try{
       const ids=included.length<preview.chapters.length?included.map(c=>c.id):undefined
@@ -221,10 +236,30 @@ export function DesktopWritingDesk(){
   }
   return <>
     {preview&&<Modal title={preview.undo?'撤销最近一次批量替换':'批量替换预览'} onClose={()=>{if(!applying.current)setPreview(null)}}
-      footer={<>
+      footer={detail?<button className="btn" onClick={()=>{
+        setPreview({...preview,detail:undefined})
+        requestAnimationFrame(()=>reviewButton.current?.focus())
+      }}>返回章节</button>:<>
         <button className="btn" disabled={busy} onClick={()=>setPreview(null)}>取消</button>
         <button className="btn danger" disabled={busy||!count||!!preview.conflict} onClick={confirmBatch}>{busy?'正在处理…':preview.undo?'确认撤销':'确认替换'}</button>
       </>}>
+      {detail&&<>
+        <strong style={{overflowWrap:'anywhere'}}>{detail.chapter.volume&&detail.chapter.volume+' · '}{detail.chapter.title}{detail.chapter.excluded?' · 未勾选':''}</strong>
+        <div className="row gap-sm mt-sm">
+          <span className="grow sm muted" role="status">第 {detail.offset+1}–{detail.offset+detail.items.length} 处，共 {detail.total} 处</span>
+          {detail.total>detail.limit&&<>
+            <button className="btn sm" disabled={busy||!detail.offset} onClick={()=>review(detail.chapter,detail.offset-detail.limit)}>上一页</button>
+            <button className="btn sm" disabled={busy||detail.offset+detail.limit>=detail.total} onClick={()=>review(detail.chapter,detail.offset+detail.limit)}>下一页</button>
+          </>}
+        </div>
+        <div key={detail.offset} ref={reviewList} role="region" tabIndex={0} aria-label="章内匹配明细" style={{maxHeight:'45vh',overflowY:'auto'}}>
+          {detail.items.map(hit=><div key={hit.number} className="mt-sm">
+            <span className="sm muted">第 {hit.number} 处 · 第 {hit.paragraph} 段</span>
+            <p style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>{hit.before}<del>{preview.query}</del> → <mark>{preview.value}</mark>{hit.after}</p>
+          </div>)}
+        </div>
+      </>}
+      <div hidden={!!detail}>
       <strong role="status">{selectable?'全书 · 已选':preview.scope==='*'?'涉及':'本章'} {included.length} 章，共 {count} 处</strong>
       {preview.conflict&&<p className="callout bad mt-sm" role="alert">{preview.conflict}</p>}
       <p className="mt-sm" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}><del>{preview.undo?preview.value:preview.query}</del> → <mark>{preview.undo?preview.query:preview.value}</mark></p>
@@ -238,12 +273,17 @@ export function DesktopWritingDesk(){
       {included.some(c=>c.final)&&<p className="callout warn mt-sm">替换前已定稿的章节需重新定稿，相关记忆需核对。</p>}
       <div style={{maxHeight:'40vh',overflowY:'auto'}} tabIndex={0} aria-label="涉及章节">
         {preview.chapters.map(c=><div className="mt-sm" key={c.id} style={{overflowWrap:'anywhere'}}>
-          <label className="row gap-sm">
-            {selectable&&<input type="checkbox" disabled={busy} checked={!c.excluded} onChange={()=>choose(item=>item===c?!c.excluded:!!item.excluded)}/>}
-            <strong>{c.volume&&c.volume+' · '}{c.title} · {c.count} 处{c.final?' · 已定稿':''}</strong>
-          </label>
+          <div className="row gap-sm">
+            <label className="row gap-sm grow">
+              {selectable&&<input type="checkbox" disabled={busy} checked={!c.excluded} onChange={()=>choose(item=>item===c?!c.excluded:!!item.excluded)}/>}
+              <strong>{c.volume&&c.volume+' · '}{c.title} · {c.count} 处{c.final?' · 已定稿':''}</strong>
+            </label>
+            {!preview.undo&&<button className="btn sm" disabled={busy||!!preview.conflict} aria-label={'逐处核对 '+c.volume+' '+c.title}
+              onClick={e=>{reviewButton.current=e.currentTarget;review(c)}}>逐处核对</button>}
+          </div>
           <p className="sm" style={{whiteSpace:'pre-wrap'}}>{c.before}<mark>{preview.query}</mark>{c.after}</p>
         </div>)}
+      </div>
       </div>
     </Modal>}
     <div className={'desk'+(tree?'':' no-tree')+(chat?'':' no-chat')} ref={el=>{if(el)el.inert=!!preview}}>

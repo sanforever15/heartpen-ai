@@ -3,7 +3,11 @@ import { useApp } from '../../store'
 import { Empty, Modal, PageHead } from '../../ui'
 import { api } from '../../desktop'
 import { money, useModels } from '../models/useModels'
-import { selection, kinds, type Source, type Entry } from './selection'
+import { selection, kinds, type Source, type Entry, type Resume } from './selection'
+
+function chapterState(part:{status:string}, i:number, saved:Set<number>, reviewed:Set<number>) {
+  return part.status==='failed'?'失败':saved.has(i)?'已保存':reviewed.has(i)?'已核实':'待核对'
+}
 
 function discardReview() {
   const review = selection.review
@@ -37,7 +41,7 @@ export function Analysis() {
   const savedKinds = kinds.filter(k => source?.reviews[k])
   const titleFor=(i:number)=>titles[i]??((source?.chapters[i]||'')+' · '+kind)
   const title=titleFor(chapter)
-  const states:string[]=result?.results?.map((part:any,i:number)=>part.status==='failed'?'失败':saved.has(i)?'已保存':reviewed.has(i)?'已核实':'待核对')||[]
+  const states:string[]=result?.results?.map((part:any,i:number)=>chapterState(part,i,saved,reviewed))||[]
   const next=states.indexOf('待核对',chapter+1)
   const pending=next<0?states.indexOf('待核对'):next
   const provider = usable.find(p => p.url+' · '+p.model === source?.grant.destination)
@@ -78,7 +82,7 @@ export function Analysis() {
       const ready=entries.filter(e=>e.availableCount>0)
       const selected=ready.find(e => selection.book===book&&e.id===selection.entry)?.id || ready[0]?.id || ''
       if(selection.resume && (selection.book!==book || selection.entry!==selected)) {
-        selection.resume=''
+        selection.resume=undefined
         showToast('所选资料已不可用，请重新检查授权')
       }
       const review=selection.review
@@ -86,7 +90,7 @@ export function Analysis() {
       setEntries(ready)
       setEntry(selected)
     }).catch((e:any) => {if(!stale)showToast(String(e))})
-    return () => { stale=true; mounted.current = false; selection.resume=''; cancelRunning() }
+    return () => { stale=true; mounted.current = false; selection.resume=undefined; cancelRunning() }
   },[book])
   useEffect(() => {
     if (!entry) return
@@ -96,16 +100,16 @@ export function Analysis() {
     api.GetCatalogEntry(book,entry).then(async (item:Entry) => {
       if (stale) return
       const available = item.sources.filter(s => s.available)
-      const token=selection.resume
-      selection.resume=''
-      if(token) {
+      const resume=selection.resume
+      selection.resume=undefined
+      if(resume) {
         const target=available.find(s=>s.id===selection.source)
-        const type=kinds.find(k=>target?.reviews[k]?.token===token)
+        const type=kinds.find(k=>target?.reviews[k]?.token===resume.token)
         if(target && type) {
           setSources(available)
           setId(target.id)
           setKind(type)
-          start(undefined,token,target.id)
+          start(undefined,resume,target.id)
           return
         }
         showToast('进度或授权已变更，请重新选择')
@@ -146,12 +150,12 @@ export function Analysis() {
     } catch(e) { showToast(String(e)) }
     finally { setJob('') }
   }
-  const start = async (token?:string, resume='', sourceId=id) => {
+  const start = async (token?:string, resume?:Resume, sourceId=id) => {
     if (!stop()) return
     if (resume) { setWhole(true); setChapter(0) }
     setJob('pending')
     try {
-      const run = resume ? await api.ResumeReview(book,sourceId,resume)
+      const run = resume ? await api.ResumeReview(book,sourceId,resume.token)
         : token ? await api.StartModelAnalysis(book,token)
         : await api.StartAnalysis(book,id,whole ? -1 : chapter,kind,python && kind === '节奏')
       if (!mounted.current) { await api.CancelAnalysis(book,run); return }
@@ -164,14 +168,21 @@ export function Analysis() {
         if (res.status !== 'running') {
           const d=res.review
           if (d) {
+            const reviewed=new Set<number>(d.reviewed)
+            const saved=new Set<number>(d.saved)
+            const requested=resume?.filter
+            const first=requested ? res.results.findIndex((part:any,i:number)=>chapterState(part,i,saved,reviewed)===requested) : -1
             setKind(d.kind)
             setPython(d.python)
-            setChapter(d.chapter)
-            setFilter(d.filter)
+            setChapter(first>=0?first:d.chapter)
+            setFilter(requested ? (first>=0?requested:'') : d.filter)
             setTitles(d.titles)
-            setReviewed(new Set<number>(d.reviewed))
-            setSaved(new Set<number>(d.saved))
-            if (d.changed) showToast(d.changed+' 章分析结果有变，请重新核实')
+            setReviewed(reviewed)
+            setSaved(saved)
+            const notices=[]
+            if (requested && first<0) notices.push('重算后没有「'+requested+'」章节，已显示全部章节')
+            if (d.changed) notices.push(d.changed+' 章分析结果有变，请重新核实')
+            if (notices.length) showToast(notices.join('。'))
           }
           setJob('')
           return
@@ -258,7 +269,7 @@ export function Analysis() {
           {!!savedKinds.length && !job && !states.length && <div className="row gap wrap callout info sm mt">
             <span className="grow">已保存{savedKinds.join('、')}的核对进度。{reviewId?'继续时会在本机重新分析「'+kind+'」。':'选择对应的分析类型即可继续。'}</span>
             {reviewId && <>
-              <button className="btn sm primary" disabled={saving} onClick={()=>start(undefined,reviewId)}>继续上次核对</button>
+              <button className="btn sm primary" disabled={saving} onClick={()=>start(undefined,{token:reviewId})}>继续上次核对</button>
               <button className="btn sm" disabled={saving} onClick={()=>checkpoint(true)}>删除核对进度</button>
             </>}
           </div>}

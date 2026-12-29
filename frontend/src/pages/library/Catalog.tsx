@@ -89,11 +89,11 @@ export function Catalog() {
       setList(rows=>rows.map(e=>e.id===id?{...e,sourceCount:item.sourceCount,availableCount:item.availableCount,reviewCount:item.reviewCount}:e))
     } catch (e) { showToast(String(e)) }
   }
-  const analyze=(entry:string,source='',resume='')=>{
+  const analyze=(entry:string,source='',token='',filter='')=>{
     const current=selection.review
-    if(current?.dirty.size && (resume || entry!==current.entry || (source && source!==current.source)) &&
+    if(current?.dirty.size && (token || entry!==current.entry || (source && source!==current.source)) &&
       !window.confirm('当前「'+current.kind+'」还有 '+current.dirty.size+' 章修改未保存。切换将丢失这些修改，确定继续吗？')) return
-    Object.assign(selection,{book,entry,source,resume})
+    Object.assign(selection,{book,entry,source,resume:token?{token,filter}:undefined})
     go('L04')
   }
   const create = async () => {
@@ -223,16 +223,18 @@ export function Catalog() {
           const r=s.reviews[k]
           const done=r.reviewed+r.saved
           const total=s.chapters.length-(r.failed??0)
+          const counts={'待核对':r.failed===null?null:total-done,'已核实':r.reviewed,'已保存':r.saved,'失败':r.failed}
           return <article key={k} aria-label={k+'核对进度'} className="card col gap mt-sm">
             <div className="row wrap gap sp">
               <b>{k} · {total?'已核对 '+done+' / '+total+' 章':'暂无可核对章节'}</b>
               <button className="btn sm primary" onClick={()=>analyze(detail.id,s.id,r.token)}>继续核对「{k}」</button>
             </div>
             {total>0 && <div className="progress" aria-hidden="true"><i style={{width:100*done/total+'%'}}/></div>}
-            <div className="row gap wrap sm">
-              <span>{r.failed===null?'未核对或失败':'待核对'} {total-done}</span>
-              <span>已核实 {r.reviewed}</span><span>已保存 {r.saved}</span>
-              {r.failed!==null && <span>失败 {r.failed}</span>}
+            <div className="row gap-sm wrap sm">
+              {r.failed===null && <span>未核对或失败 {total-done}</span>}
+              {Object.entries(counts).map(([state,count])=>count!==null &&
+                <button key={state} className="btn sm" disabled={count<=0} aria-label={k+' · '+state+' '+count+' 章'}
+                  onClick={()=>analyze(detail.id,s.id,r.token,state)}>{state} {count}</button>)}
             </div>
             <div className="sm" style={{overflowWrap:'anywhere'}}>上次查看 · {s.chapters[r.chapter]}</div>
             <div className="sm muted">{r.updated?'进度保存于 '+r.updated:'旧版进度未记录保存时间和失败章数'}</div>

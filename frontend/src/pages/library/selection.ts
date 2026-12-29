@@ -7,7 +7,8 @@ type Review = {
   kind: string, python: boolean, chapter: number, filter: string
   titles: Record<number,string>, reviewed: Set<number>, saved: Set<number>, dirty: Set<number>
 }
-export const selection = {book: '', entry: '', source: '', resume: '', review: undefined as Review | undefined}
+export type Resume = {token:string, filter?:string}
+export const selection = {book: '', entry: '', source: '', resume: undefined as Resume | undefined, review: undefined as Review | undefined}
 export const kinds = ['节奏','冲突','人物入场','视角','伏笔']
 export const blank = {title: '', author: '', edition: '', origin: '本地书单', star: true}
 export const grant = {holder: '', basis: '', local: false, destination: '', sendChapter: false, expires: '', training: false, export: false}

@@ -337,6 +337,7 @@ func TestDesktop(t *testing.T) {
  await click('本地分析')
  await wait(()=>button('保存核对进度'),'伏笔和节奏共用了进度')
  input(title(),'暗藏的来信')
+ await click('标为已核实')
  await click('保存核对进度')
  await wait(()=>button('更新核对进度'),'伏笔进度未保存')
  const reopenReview=async()=>{
@@ -367,11 +368,22 @@ func TestDesktop(t *testing.T) {
  await click('核对进度（2）')
  const progressFor=kind=>document.querySelector('[aria-label="'+kind+'核对进度"]')?.innerText
  await wait(()=>progressFor('节奏')?.includes('第二章 孤灯'),'未显示上次核对章节')
- for(const [kind,pending,saved] of [['节奏',2,1],['伏笔',3,0]]){
+ for(const [kind,checked,saved] of [['节奏',0,1],['伏笔',1,0]]){
    const summary=progressFor(kind)
-   if(!['待核对 '+pending,'已核实 0','已保存 '+saved,'失败 1','进度保存于'].every(label=>summary?.includes(label)))throw Error(kind+'进度不符 '+summary)
+   if(!['待核对 2','已核实 '+checked,'已保存 '+saved,'失败 1','进度保存于'].every(label=>summary?.includes(label)))throw Error(kind+'进度不符 '+summary)
+ }
+ const statusButton=(kind,state)=>Array.from(document.querySelectorAll('[aria-label="'+kind+'核对进度"] button')).find(el=>el.innerText.startsWith(state+' '))
+ if(!statusButton('节奏','已核实')?.disabled)throw Error('零章状态不应可跳转')
+ for(const [kind,state,count,chapter] of [['节奏','待核对',2,'江畔'],['节奏','已保存',1,'孤灯'],['伏笔','失败',1,'空章'],['伏笔','已核实',1,'孤灯']]){
+   statusButton(kind,state).click()
+   await wait(()=>filter()?.value===state&&document.querySelectorAll('.side-list button').length===count&&document.querySelector('.side-list button.on')?.innerText.includes(chapter),'状态定位失败 '+kind+state)
+   if(state==='已保存'&&!button('本章已保存')?.disabled)throw Error('已保存状态丢失')
+   await click('管理书目与授权')
+   await click('核对进度（2）')
+   await wait(()=>progressFor(kind),'未返回进度概览')
  }
  await click('继续核对「伏笔」')
+ await wait(()=>filter()?.value==='','状态跳转覆盖了原进度')
  await wait(()=>title()?.value==='暗藏的来信','重开后伏笔标题丢失')
  if(document.querySelector('[aria-label="资料来源"]').value!==source)throw Error('继续核对时选错原稿')
  if(button('本章已保存'))throw Error('节奏保存状态串到伏笔')

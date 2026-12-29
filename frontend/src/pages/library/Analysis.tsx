@@ -42,8 +42,20 @@ export function Analysis() {
   const titleFor=(i:number)=>titles[i]??((source?.chapters[i]||'')+' · '+kind)
   const title=titleFor(chapter)
   const states:string[]=result?.results?.map((part:any,i:number)=>chapterState(part,i,saved,reviewed))||[]
-  const next=states.indexOf('待核对',chapter+1)
-  const pending=next<0?states.indexOf('待核对'):next
+  const nextMatching=(state:string,skip?:Set<number>)=>{
+    for(let offset=1;offset<states.length;offset++){
+      const i=(chapter+offset)%states.length
+      if(states[i]===state && !skip?.has(i))return i
+    }
+    return -1
+  }
+  const pending=nextMatching('待核对')
+  const advanceReview=(stored?:Set<number>)=>{
+    if(!filter)return
+    const next=nextMatching(filter,stored)
+    if(next<0)setFilter('')
+    else setChapter(next)
+  }
   const provider = usable.find(p => p.url+' · '+p.model === source?.grant.destination)
   const running = useRef('')
   const mounted = useRef(true)
@@ -219,7 +231,7 @@ export function Analysis() {
         setSaved(stored)
         setReviewed(new Set([...reviewed].filter(i=>!stored.has(i))))
         setDirty(new Set([...dirty].filter(i=>!stored.has(i))))
-        setFilter('')
+        if(numbers.includes(chapter))advanceReview(stored)
       } else await api.SaveNote(book,result.id,title)
       showToast('已保存 '+numbers.length+' 张素材卡')
       if (!whole) go('L05')
@@ -280,12 +292,13 @@ export function Analysis() {
           {!!states.length&&<>
             <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {states.filter(s=>s==='失败').length} 章，已保存 {saved.size} 张。切换页面可继续核对。关闭作品前请手动保存，每份资料按分析类型各保留一份进度，变更授权后清除。</p>
             <div className="row gap wrap mt">
-              <button className="btn sm" disabled={saving||pending<0||pending===chapter} onClick={()=>{setFilter('');setChapter(pending)}}>下一待核对章</button>
+              <button className="btn sm" disabled={saving||pending<0} onClick={()=>{if(filter!=='待核对')setFilter('');setChapter(pending)}}>下一待核对章</button>
               <button className="btn sm primary" disabled={saving||!reviewed.size} onClick={()=>save([...reviewed])}>保存已核实（{reviewed.size}）</button>
               <button className="btn sm" disabled={saving} onClick={()=>checkpoint()}>{reviewId?'更新核对进度':'保存核对进度'}</button>
               <button className="btn sm" disabled={saving} onClick={stop}>结束本轮核对</button>
             </div>
-            <h4 className="mt">{source.chapters[chapter]} · {states[chapter]}</h4>
+            <h4 className="mt" aria-live="polite">{source.chapters[chapter]} · {states[chapter]}</h4>
+            {(filter==='待核对'||filter==='已核实')&&<p className="sm muted">核实、取消核实或保存本章后自动进入下一匹配章节，全部处理完后显示全部章节。</p>}
           </>}
           {candidate?.warning && <p role="status" className="callout warn mt">{candidate.warning}</p>}
           {candidate?.status === 'completed' && <>
@@ -303,7 +316,7 @@ export function Analysis() {
                 else checked.add(chapter)
                 setReviewed(checked)
                 setDirty(new Set(dirty).add(chapter))
-                setFilter('')
+                advanceReview()
               }}>{reviewed.has(chapter)?'取消核实':'标为已核实'}</button>}
               <button className="btn primary" disabled={saving || !title.trim() || saved.has(chapter)} onClick={()=>save()}>{saved.has(chapter) ? '本章已保存' : '核实并保存素材卡'}</button>
             </div>

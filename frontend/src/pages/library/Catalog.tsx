@@ -6,6 +6,7 @@ import { api } from '../../desktop'
 import { selection, blank, grant, type Source, type Entry } from './selection'
 
 const origins=['中文维基文库','Open Library','Apple Books']
+const entryKey=(e:Entry)=>JSON.stringify([e.origin,e.title.trim(),e.author,e.edition])
 
 export function Catalog() {
   const { book, go, prefs, showToast } = useApp()
@@ -21,6 +22,8 @@ export function Catalog() {
   const [site,setSite]=useState('')
   const [busy, setBusy] = useState(false)
   const [stars, setStars] = useState(false)
+  const [saving,setSaving]=useState(false)
+  const [selected,select]=useState<string[]>([])
   const request = useRef(0)
   const active=useRef('')
   const [pending,setPending]=useState<string[]>([])
@@ -66,6 +69,7 @@ export function Catalog() {
   }
   useEffect(() => {
     const n = ++request.current
+    select([])
     setFailed([])
     setPending([])
     warn('')
@@ -77,17 +81,41 @@ export function Catalog() {
   const open = async (id: string) => {
     try { setDetail(await api.GetCatalogEntry(book, id)) } catch (e) { showToast(String(e)) }
   }
-  const save = async (item: typeof blank, view = false) => {
+  const create = async () => {
+    setSaving(true)
     try {
-      const id = await api.SaveBookmark(book, item)
+      const id = await api.SaveBookmark(book, draft)
       setDraft(undefined)
-      if (view) { query(''); setStars(false); await open(id) }
-      await search(view ? '' : q)
+      query(''); setStars(false); await open(id)
+      await search('')
     } catch (e) { showToast(String(e)) }
+    finally {setSaving(false)}
   }
-  const key=(e:Entry)=>JSON.stringify([e.origin,e.title,e.author,e.edition])
-  const saved=new Set(list.filter(e=>e.id).map(key))
-  const visible = list.filter(e => (!stars || e.star) && (e.id || !saved.has(key(e))))
+  const saved=new Set(list.filter(e=>e.id).map(entryKey))
+  const visible = list.filter(e => {
+    if(e.id)return !stars||e.star
+    if(stars||saved.has(entryKey(e)))return false
+    saved.add(entryKey(e))
+    return true
+  })
+  const available=visible.filter(e=>!e.id)
+  const chosen=available.filter(e=>selected.includes(entryKey(e)))
+  const bookmark=async(items:Entry[])=>{
+    setSaving(true)
+    try{
+      const first=items[0]
+      const ids:string[]=first.id?[await api.SaveBookmark(book,{id:first.id,star:!first.star})]:await api.SaveBookmarks(book,items)
+      setList(rows=>rows.map(e=>{
+        const i=items.indexOf(e)
+        return i<0?e:{...e,id:ids[i],star:!e.star,cachedAt:undefined}
+      }))
+      if(!first.id){
+        select(keys=>keys.filter(k=>!items.some(e=>entryKey(e)===k)))
+        showToast('已收藏 '+items.length+' 本书')
+      }
+    }catch(e){showToast(String(e))}
+    finally{setSaving(false)}
+  }
   const prepareTraining = async (source:Source) => {
     try {
       const info = await api.PreviewTraining(book,source.id,source.revision)
@@ -112,7 +140,7 @@ export function Catalog() {
       <div className="row gap wrap">
         <Search size={16} />
         <input type="search" className="input grow" aria-label="本地检索词" placeholder="本地按书名、作者、版本、来源检索，用空格组合" value={q} onChange={e => query(e.target.value)} />
-        <label className="check"><input type="checkbox" checked={stars} onChange={e => setStars(e.target.checked)} />仅收藏</label>
+        <label className="check"><input type="checkbox" checked={stars} onChange={e => {setStars(e.target.checked);select([])}} />仅收藏</label>
         <select className="select" aria-label="联网来源" style={{width:'auto'}} disabled={busy||prefs.offline} value={site}
           onChange={e=>{setSite(e.target.value);setFailed([]);warn('')}}>
           <option value="">全部三个来源</option>
@@ -128,6 +156,10 @@ export function Catalog() {
         {!prefs.offline && failed.length > 0 && <button className="btn sm" disabled={busy} onClick={() => search(q, true, true)}>只重试失败来源</button>}
       </div>}
       {visible.some(e=>e.cachedAt)&&<p className="sm muted">缓存来自本次运行中相同作品和检索词的查询，退出后清除。需要长期保留的书目可收藏到本地。</p>}
+      {available.length>0&&<div className="row gap wrap">
+        <button className="btn sm" disabled={saving} onClick={()=>select(chosen.length===available.length?[]:available.map(entryKey))}>{chosen.length===available.length?'取消全选':'全选可收藏书目'}</button>
+        <button className="btn sm primary" disabled={saving||!chosen.length} onClick={()=>bookmark(chosen)}>收藏所选（{chosen.length}）</button>
+      </div>}
     </div>
     {pending.length>0 ? <div className="row gap wrap mt">
       <span role="status" className="sm muted grow">正在查询 {pending.join('、')}…</span>
@@ -143,18 +175,21 @@ export function Catalog() {
       <Empty title={failed.length&&!stars?'联网查询未完成':q || stars ? '没有匹配的书目' : '本地书单还是空的'}
         desc={failed.length&&!stars?'部分来源未能返回结果。可重试失败来源，或选择其他来源查询。':'新建书目后，可关联你有权使用的 TXT 或 Markdown 文本。'} /> :
       <table className="t mt"><thead><tr><th>书名</th><th>作者</th><th>版本</th><th>来源</th><th>操作</th></tr></thead>
-        <tbody>{visible.map((e,i) => <tr key={e.id || i}>
-          <td>{e.id ? <button className="btn ghost" onClick={() => open(e.id)}>{e.title}</button> : e.title}</td><td>{e.author || '未署名'}</td><td>{e.edition || '—'}</td>
+        <tbody>{visible.map(e => <tr key={e.id || entryKey(e)}>
+          <td>{e.id ? <button className="btn ghost" onClick={() => open(e.id)}>{e.title}</button> : <label className="check">
+            <input type="checkbox" aria-label={['选择',e.title,e.author,e.edition,e.origin].join(' ')} disabled={saving} checked={selected.includes(entryKey(e))}
+              onChange={ev=>select(ev.target.checked?[...selected,entryKey(e)]:selected.filter(k=>k!==entryKey(e)))}/>{e.title}
+          </label>}</td><td>{e.author || '未署名'}</td><td>{e.edition || '—'}</td>
           <td><Badge tone={e.origin === '本地书单' ? 'gray' : 'blue'}>{e.origin}</Badge>
             {e.cachedAt&&<div className="sm muted">缓存 · {e.cachedAt}</div>}</td>
           <td>{e.id ? <div className="row gap">
             <button className="btn sm" onClick={() => open(e.id)}>详情与授权</button>
-            <button className="icon-btn" aria-label="收藏" aria-pressed={e.star} onClick={() => save({...e,star:!e.star})}><Star size={16} color="#a97a21" fill={e.star ? '#a97a21':'none'}/></button>
-          </div> : <button className="btn sm" onClick={() => save({...e,star:true},true)}>收藏到本地</button>}</td>
+            <button className="icon-btn" disabled={saving} aria-label="收藏" aria-pressed={e.star} onClick={() => bookmark([e])}><Star size={16} color="#a97a21" fill={e.star ? '#a97a21':'none'}/></button>
+          </div> : <button className="btn sm" disabled={saving} onClick={() => bookmark([e])}>收藏到本地</button>}</td>
         </tr>)}</tbody>
       </table>}
     {draft && <Modal title="新建书目" onClose={() => setDraft(undefined)}
-      footer={<button className="btn primary" disabled={!draft.title.trim()} onClick={() => save(draft,true)}>保存并查看</button>}>
+      footer={<button className="btn primary" disabled={saving||!draft.title.trim()} onClick={create}>保存并查看</button>}>
       {(['title','author','edition'] as const).map((field,i) => <label className="label" key={field}>{['书名','作者','版本或出版信息'][i]}
         <input className="input" maxLength={150} value={draft[field]} onChange={e => setDraft({...draft,[field]:e.target.value})}/></label>)}
     </Modal>}

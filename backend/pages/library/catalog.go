@@ -435,29 +435,60 @@ func (a *Library) editLibrary(book string) (*sql.Tx, error) {
 }
 
 func (a *Library) SaveBookmark(book string, e CatalogEntry) (string, error) {
-	tx, err := a.editLibrary(book)
+	ids, err := a.saveBookmarks(book, []CatalogEntry{e})
 	if err != nil {
 		return "", err
 	}
-	defer tx.Rollback()
-	if e.ID != "" {
-		if err = libraryChanged(tx.Exec("UPDATE catalog_entries SET star=? WHERE id=?", e.Star, e.ID)); err != nil {
-			return "", err
+	return ids[0], nil
+}
+
+func (a *Library) SaveBookmarks(book string, entries []CatalogEntry) ([]string, error) {
+	if len(entries) == 0 || len(entries) > 45 {
+		return nil, errors.New("请选取 1 至 45 条书目")
+	}
+	for i, e := range entries {
+		if e.ID != "" || !catalogOrigin(e.Origin) {
+			return nil, errors.New("仅可批量收藏公开书目")
 		}
-		return e.ID, tx.Commit()
+		entries[i].Star = true
 	}
-	e.Title = strings.TrimSpace(e.Title)
-	if e.Title == "" || len(e.Title)+len(e.Edition)+len(e.Author) > 2000 {
-		return "", errors.New("请填写有效的书名、作者和版本")
+	return a.saveBookmarks(book, entries)
+}
+
+func (a *Library) saveBookmarks(book string, entries []CatalogEntry) ([]string, error) {
+	tx, err := a.editLibrary(book)
+	if err != nil {
+		return nil, err
 	}
-	if !catalogOrigin(e.Origin) {
-		e.Origin = "本地书单"
+	defer tx.Rollback()
+	ids := make([]string, len(entries))
+	for i, e := range entries {
+		if e.ID == "" {
+			e.Title = strings.TrimSpace(e.Title)
+			if e.Title == "" || len(e.Title)+len(e.Edition)+len(e.Author) > 2000 {
+				return nil, errors.New("请填写有效的书名、作者和版本")
+			}
+			if !catalogOrigin(e.Origin) {
+				e.Origin = "本地书单"
+			} else {
+				err = tx.QueryRow("SELECT id FROM catalog_entries WHERE origin=? AND title=? AND author=? AND edition=? ORDER BY star DESC,rowid LIMIT 1", e.Origin, e.Title, e.Author, e.Edition).Scan(&e.ID)
+				if err != nil && err != sql.ErrNoRows {
+					return nil, err
+				}
+			}
+		}
+		if e.ID == "" {
+			e.ID = store.NewID()
+			_, err = tx.Exec("INSERT INTO catalog_entries VALUES(?,?,?,?,?,?)", e.ID, e.Title, e.Author, e.Edition, e.Origin, e.Star)
+		} else {
+			err = libraryChanged(tx.Exec("UPDATE catalog_entries SET star=? WHERE id=?", e.Star, e.ID))
+		}
+		if err != nil {
+			return nil, err
+		}
+		ids[i] = e.ID
 	}
-	id := store.NewID()
-	if _, err = tx.Exec("INSERT INTO catalog_entries VALUES(?,?,?,?,?,?)", id, e.Title, e.Author, e.Edition, e.Origin, e.Star); err != nil {
-		return "", err
-	}
-	return id, tx.Commit()
+	return ids, tx.Commit()
 }
 
 func (a *Library) GetCatalogEntry(book, id string) (CatalogEntry, error) {

@@ -105,6 +105,47 @@ func TestGrantRequiresConfirmation(t *testing.T) {
 	}
 }
 
+func TestCatalogBookmarks(t *testing.T) {
+	a, p, _ := testutil.StoryFixture(t, 1)
+	item := library.CatalogEntry{Title: "雾港", Author: "林", Edition: "页面 123", Origin: "中文维基文库", Star: true}
+	id, err := a.SaveBookmark(p, item)
+	testutil.Must(t, err)
+	source, err := a.AttachSource(p, id, "原稿", "灯塔熄灭。", library.SourceGrant{Holder: "作者", Basis: "自有", Local: true})
+	testutil.Must(t, err)
+	_, err = a.SaveBookmark(p, library.CatalogEntry{ID: id, Star: false})
+	testutil.Must(t, err)
+	second := item
+	second.Edition = "页面 456"
+	if _, err = a.SaveBookmarks(p, []library.CatalogEntry{item, second, {Title: "", Origin: "Open Library"}}); err == nil {
+		t.Fatal("接受无效书目")
+	}
+	list, err := a.SearchCatalog(p, "", false)
+	testutil.Must(t, err)
+	if len(list.Entries) != 1 || list.Entries[0].Star {
+		t.Fatal("失败后留下部分修改", list)
+	}
+	ids, err := a.SaveBookmarks(p, []library.CatalogEntry{item, second, item})
+	testutil.Must(t, err)
+	if len(ids) != 3 || ids[0] != id || ids[1] == id || ids[2] != id {
+		t.Fatal(ids)
+	}
+	again, err := a.SaveBookmark(p, second)
+	testutil.Must(t, err)
+	list, err = a.SearchCatalog(p, "", false)
+	testutil.Must(t, err)
+	if again != ids[1] || len(list.Entries) != 2 || !list.Entries[0].Star || !list.Entries[1].Star {
+		t.Fatal(list)
+	}
+	entry, err := a.GetCatalogEntry(p, id)
+	testutil.Must(t, err)
+	if len(entry.Sources) != 1 || entry.Sources[0].ID != source || !entry.Sources[0].Grant.Local {
+		t.Fatal("重复收藏丢失了来源或授权", entry)
+	}
+	if _, err = a.SaveBookmarks(p, make([]library.CatalogEntry, 46)); err == nil {
+		t.Fatal("超出批量上限")
+	}
+}
+
 func TestLibraryRights(t *testing.T) {
 	a, err := desktop.Open(t.TempDir())
 	if err != nil {

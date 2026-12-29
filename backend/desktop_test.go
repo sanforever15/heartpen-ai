@@ -330,6 +330,15 @@ func TestDesktop(t *testing.T) {
  if(title()?.value!=='江畔灯影')throw Error('取消结束后丢失核对进度')
  await click('保存核对进度')
  await wait(()=>button('更新核对进度'),'未保存进度')
+ window.confirm=()=>false
+ await click('伏笔')
+ window.confirm=confirm
+ if(title())throw Error('刚保存的核对进度仍被当成未保存')
+ await click('本地分析')
+ await wait(()=>button('保存核对进度'),'伏笔和节奏共用了进度')
+ input(title(),'暗藏的来信')
+ await click('保存核对进度')
+ await wait(()=>button('更新核对进度'),'伏笔进度未保存')
  const reopenReview=async()=>{
    await click('创作中心')
    await click('继续写作')
@@ -347,6 +356,10 @@ func TestDesktop(t *testing.T) {
  await wait(()=>button('本章已保存')?.disabled,'未恢复保存状态')
  await reopenReview()
  await wait(()=>button('本章已保存')?.disabled,'恢复进度时未同步后续保存的素材卡')
+ await click('伏笔')
+ await click('继续上次核对')
+ await wait(()=>title()?.value==='暗藏的来信','重开后伏笔标题丢失')
+ if(button('本章已保存'))throw Error('节奏保存状态串到伏笔')
  const cards=await app.SearchNotes(book.id,'')
  if(cards.length!==1||cards[0].title!=='江畔灯影'||!cards[0].evidence.includes('夜鸟飞过'))throw Error('素材卡与核实内容不符')
  await click('我的素材卡')

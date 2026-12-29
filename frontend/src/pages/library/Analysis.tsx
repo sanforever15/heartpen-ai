@@ -5,6 +5,8 @@ import { api } from '../../desktop'
 import { money, useModels } from '../models/useModels'
 import { selection, type Source, type Entry } from './selection'
 
+const kinds = ['节奏','冲突','人物入场','视角','伏笔']
+
 function discardReview() {
   const review = selection.review
   selection.review = undefined
@@ -29,9 +31,12 @@ export function Analysis() {
   const [result, setResult] = useState<any>()
   const [whole, setWhole] = useState(false)
   const [saved, setSaved] = useState(new Set<number>())
+  const [dirty,setDirty] = useState(new Set<number>())
   const [saving, setSaving] = useState(false)
   const candidate = result?.results?.[chapter] || result
   const source = sources.find(s => s.id === id)
+  const reviewId = source?.reviews[kind] || ''
+  const savedKinds = kinds.filter(k => source?.reviews[k])
   const titleFor=(i:number)=>titles[i]??((source?.chapters[i]||'')+' · '+kind)
   const title=titleFor(chapter)
   const states:string[]=result?.results?.map((part:any,i:number)=>part.status==='failed'?'失败':saved.has(i)?'已保存':reviewed.has(i)?'已核实':'待核对')||[]
@@ -45,14 +50,14 @@ export function Analysis() {
     running.current = ''
   }
   const stop = () => {
-    const unsaved = reviewed.size || Object.keys(titles).some(i => !saved.has(Number(i)))
-    if (whole && unsaved && !window.confirm('结束后仅保留手动保存的进度和素材卡。确定继续吗？')) return false
+    if (whole && dirty.size && !window.confirm('还有 '+dirty.size+' 章的标题或核实标记未保存。结束后仅保留手动保存的进度和素材卡。确定继续吗？')) return false
     cancelRunning()
     discardReview()
     setJob('')
     setPreview(undefined)
     setResult(undefined)
     setSaved(new Set())
+    setDirty(new Set())
     setReviewed(new Set())
     setTitles({})
     setFilter('')
@@ -60,10 +65,10 @@ export function Analysis() {
   }
   useEffect(() => {
     if (!result?.results?.length || !source) return
-    const review = {book,entry,source:id,revision:source.revision,run:result.id,kind,python,chapter,filter,titles,reviewed,saved}
+    const review = {book,entry,source:id,revision:source.revision,run:result.id,kind,python,chapter,filter,titles,reviewed,saved,dirty}
     Object.assign(selection,{book,entry,source:id,review})
     running.current = ''
-  },[result,source,book,entry,id,kind,python,chapter,filter,titles,reviewed,saved])
+  },[result,source,book,entry,id,kind,python,chapter,filter,titles,reviewed,saved,dirty])
   useEffect(() => {
     mounted.current = true
     let stale=false
@@ -108,6 +113,7 @@ export function Analysis() {
           setTitles(review.titles)
           setReviewed(review.reviewed)
           setSaved(review.saved)
+          setDirty(review.dirty)
           setResult(restored)
         } else discardReview()
       }
@@ -129,7 +135,7 @@ export function Analysis() {
     if (resume) { setWhole(true); setChapter(0) }
     setJob('pending')
     try {
-      const run = resume ? await api.ResumeReview(book,id,source.reviewId)
+      const run = resume ? await api.ResumeReview(book,id,reviewId)
         : token ? await api.StartModelAnalysis(book,token)
         : await api.StartAnalysis(book,id,whole ? -1 : chapter,kind,python && kind === '节奏')
       if (!mounted.current) { await api.CancelAnalysis(book,run); return }
@@ -159,15 +165,20 @@ export function Analysis() {
     } catch(e) { if (mounted.current) { cancelRunning(); setJob(''); setResult(undefined); showToast(String(e)) } }
   }
   const checkpoint = (remove=false) => runTask(async () => {
-    if (remove && !window.confirm('删除这份资料的核对进度？已保存的素材卡会保留。')) return
-    if (!remove && source.reviewId && !window.confirm('用当前进度覆盖这份资料上次保存的核对进度？')) return
+    if (remove && !window.confirm('删除这份资料的「'+kind+'」核对进度？其他进度和素材卡会保留。')) return
+    if (!remove && reviewId && !window.confirm('覆盖这份资料上次保存的「'+kind+'」核对进度？')) return
     setSaving(true)
     try {
-      let reviewId=''
-      if (remove) await api.DeleteReview(book,id,source.reviewId)
-      else reviewId=await api.SaveReview(book,result.id,source.reviewId,{chapter,filter,titles,reviewed:[...reviewed]})
-      setSources(list=>list.map(s=>s.id===id?{...s,reviewId}:s))
-      showToast(remove?'已删除核对进度':'核对进度已保存到当前作品，重开后可继续')
+      const reviews={...source.reviews}
+      if (remove) {
+        await api.DeleteReview(book,id,reviewId)
+        delete reviews[kind]
+      } else {
+        reviews[kind]=await api.SaveReview(book,result.id,reviewId,{chapter,filter,titles,reviewed:[...reviewed]})
+        setDirty(new Set())
+      }
+      setSources(list=>list.map(s=>s.id===id?{...s,reviews}:s))
+      showToast('「'+kind+'」核对进度已'+(remove?'删除':'保存，重开作品后可继续'))
     } finally { setSaving(false) }
   })
   const save = (numbers=[chapter]) => whole ? runTask(() => saveNotes(numbers)) : saveNotes(numbers)
@@ -176,8 +187,10 @@ export function Analysis() {
     try {
       if (whole) {
         await api.SaveChapterNotes(book,result.id,numbers.map(i=>({chapter:i,title:titleFor(i)})))
-        setSaved(new Set([...saved,...numbers]))
-        setReviewed(new Set([...reviewed].filter(i=>!numbers.includes(i))))
+        const stored=new Set([...saved,...numbers])
+        setSaved(stored)
+        setReviewed(new Set([...reviewed].filter(i=>!stored.has(i))))
+        setDirty(new Set([...dirty].filter(i=>!stored.has(i))))
         setFilter('')
       } else await api.SaveNote(book,result.id,title)
       showToast('已保存 '+numbers.length+' 张素材卡')
@@ -194,7 +207,7 @@ export function Analysis() {
         {entries.map(e => <option key={e.id} value={e.id}>{[e.title,e.author,e.edition].filter(Boolean).join(' · ')}</option>)}
       </select>
       {!!sources.length && <select className="select grow" disabled={!!job||saving} value={id} aria-label="资料来源" onChange={e => {if(stop()){setChapter(0);setId(e.target.value)}}}>
-        {sources.map(s => <option key={s.id} value={s.id}>{s.name} · {s.chapters.length} 章{s.reviewId?' · 有核对进度':''}</option>)}
+        {sources.map(s => <option key={s.id} value={s.id}>{s.name} · {s.chapters.length} 章{Object.keys(s.reviews).length>0?' · 有核对进度':''}</option>)}
       </select>}
     </div>}
     {!source ? <Empty title="暂无可分析的资料" desc="请在小说搜索中关联有权使用的文本，或为待授权的资料更新本地许可。" /> :
@@ -217,29 +230,31 @@ export function Analysis() {
           }}>{ch}{states[i]&&states[i]!=='待核对'?'（'+states[i]+'）':''}</button>)}
         </div>
         <div className="card">
-          {source.reviewId && !job && !states.length && <div className="row gap wrap callout info sm">
-            <span className="grow">已保存整书核对进度，继续时会在本机重新分析。</span>
-            <button className="btn sm primary" disabled={saving} onClick={()=>start(undefined,true)}>继续上次核对</button>
-            <button className="btn sm" disabled={saving} onClick={()=>checkpoint(true)}>删除核对进度</button>
-          </div>}
           <div className="row gap wrap">
-            {['节奏','冲突','人物入场','视角','伏笔'].map(k => <button key={k} className={'chip '+(kind===k?'on':'')} disabled={!!job||saving} onClick={() => {if(k!==kind&&stop())setKind(k)}}>{k}</button>)}
+            {kinds.map(k => <button key={k} className={'chip '+(kind===k?'on':'')} aria-pressed={kind===k} disabled={!!job||saving} onClick={() => {if(k!==kind&&stop())setKind(k)}}>{k}</button>)}
             <span className="grow"/>
             {job ? <button className="btn" disabled={job==='pending'} onClick={stop}>取消分析</button> : <>
               {!whole && source.grant.sendChapter && <button className="btn" disabled={!provider} onClick={prepare}>预览模型拆书</button>}
               <button className="btn primary" disabled={saving} onClick={() => start()}>本地分析</button>
             </>}
           </div>
+          {!!savedKinds.length && !job && !states.length && <div className="row gap wrap callout info sm mt">
+            <span className="grow">已保存{savedKinds.join('、')}的核对进度。{reviewId?'继续时会在本机重新分析「'+kind+'」。':'选择对应的分析类型即可继续。'}</span>
+            {reviewId && <>
+              <button className="btn sm primary" disabled={saving} onClick={()=>start(undefined,true)}>继续上次核对</button>
+              <button className="btn sm" disabled={saving} onClick={()=>checkpoint(true)}>删除核对进度</button>
+            </>}
+          </div>}
           {!whole && (!source.grant.sendChapter || !provider) && <p className="sm mt muted">{source.grant.sendChapter ? '已授权的模型不可用，请检查通道与离线设置。' : '如需云端拆书，请在书目授权中指定模型并允许发送单章正文。'}</p>}
           <label className="check mt"><input type="checkbox" checked={whole} disabled={!!job||saving} onChange={e=>{if(stop())setWhole(e.target.checked)}}/>分析整书（共 {source.chapters.length} 章），逐章核实后保存</label>
           {kind === '节奏' && <label className="check mt"><input type="checkbox" checked={python} disabled={!!job||saving} onChange={e=>{if(stop())setPython(e.target.checked)}}/>使用系统 Python 分句，缺失时回退至标点统计</label>}
           {!!job && <p role="status" className="sm muted mt">{job==='pending'?'正在准备':'正在分析'} {source.chapters[whole ? result?.done || 0 : chapter]}…{whole && result && (' 已完成 '+result.done+' / '+result.total+' 章')}</p>}
           {!!states.length&&<>
-            <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {states.filter(s=>s==='失败').length} 章，已保存 {saved.size} 张。切换页面可继续核对。关闭作品前请手动保存进度，每份资料保留一份，变更授权后清除。</p>
+            <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {states.filter(s=>s==='失败').length} 章，已保存 {saved.size} 张。切换页面可继续核对。关闭作品前请手动保存，每份资料按分析类型各保留一份进度，变更授权后清除。</p>
             <div className="row gap wrap mt">
               <button className="btn sm" disabled={saving||pending<0||pending===chapter} onClick={()=>{setFilter('');setChapter(pending)}}>下一待核对章</button>
               <button className="btn sm primary" disabled={saving||!reviewed.size} onClick={()=>save([...reviewed])}>保存已核实（{reviewed.size}）</button>
-              <button className="btn sm" disabled={saving} onClick={()=>checkpoint()}>{source.reviewId?'更新核对进度':'保存核对进度'}</button>
+              <button className="btn sm" disabled={saving} onClick={()=>checkpoint()}>{reviewId?'更新核对进度':'保存核对进度'}</button>
               <button className="btn sm" disabled={saving} onClick={stop}>结束本轮核对</button>
             </div>
             <h4 className="mt">{source.chapters[chapter]} · {states[chapter]}</h4>
@@ -250,6 +265,7 @@ export function Analysis() {
             <p className="callout info sm mt" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}>{candidate.evidence}</p>
             <label className="label">素材卡标题<input className="input" aria-label="素材卡标题" value={title} maxLength={150} disabled={saving||saved.has(chapter)} onChange={e=>{
               setTitles({...titles,[chapter]:e.target.value})
+              setDirty(new Set(dirty).add(chapter))
               if(reviewed.has(chapter)){const remaining=new Set(reviewed);remaining.delete(chapter);setReviewed(remaining);setFilter('')}
             }}/></label>
             <div className="row gap wrap mt">
@@ -258,6 +274,7 @@ export function Analysis() {
                 if(checked.has(chapter))checked.delete(chapter)
                 else checked.add(chapter)
                 setReviewed(checked)
+                setDirty(new Set(dirty).add(chapter))
                 setFilter('')
               }}>{reviewed.has(chapter)?'取消核实':'标为已核实'}</button>}
               <button className="btn primary" disabled={saving || !title.trim() || saved.has(chapter)} onClick={()=>save()}>{saved.has(chapter) ? '本章已保存' : '核实并保存素材卡'}</button>

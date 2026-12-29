@@ -12,11 +12,18 @@ import (
 	"heartpen-ai/internal/store"
 )
 
-// ponytail: 每份资料只留一份进度，需要多轮并存时再按分析轮次分表记录。
+// ponytail: 每种分析只留最近一份手动进度，多版本历史再按轮次区分。
 const reviewSchema = `CREATE TABLE IF NOT EXISTS library_reviews(
- source TEXT PRIMARY KEY REFERENCES sources(id),revision TEXT NOT NULL,token TEXT NOT NULL,data TEXT NOT NULL);
+ source TEXT NOT NULL REFERENCES sources(id),kind TEXT NOT NULL,revision TEXT NOT NULL,
+ token TEXT NOT NULL UNIQUE,data TEXT NOT NULL,PRIMARY KEY(source,kind));
  CREATE TRIGGER IF NOT EXISTS clear_library_review AFTER UPDATE ON grants BEGIN
  DELETE FROM library_reviews WHERE source=OLD.source_id; END;`
+
+// 旧表按来源唯一。在本次保存事务内迁移，保存冲突或旧数据异常时一并回滚。
+const migrateReviews = `DROP TRIGGER IF EXISTS clear_library_review;
+ ALTER TABLE library_reviews RENAME TO library_reviews_old;` + reviewSchema + `
+ INSERT INTO library_reviews SELECT source,json_extract(data,'$.kind'),revision,token,data FROM library_reviews_old;
+ DROP TABLE library_reviews_old;`
 
 type ReviewProgress struct {
 	Chapter  int            `json:"chapter"`
@@ -96,13 +103,23 @@ func (a *Library) SaveReview(book, id, expected string, progress ReviewProgress)
 		return "", err
 	}
 	defer tx.Rollback()
-	if _, err = tx.Exec(reviewSchema); err != nil {
+	var legacy bool
+	if err = tx.QueryRow("SELECT count(*)=1 FROM pragma_table_info('library_reviews') WHERE pk>0").Scan(&legacy); err != nil {
+		return "", err
+	}
+	schema := reviewSchema
+	if legacy {
+		schema = migrateReviews
+	}
+	if _, err = tx.Exec(schema); err != nil {
 		return "", err
 	}
 	token := store.NewID()
-	res, err := tx.Exec(`INSERT OR REPLACE INTO library_reviews
- SELECT source_id,revision,?,? FROM grants g WHERE source_id=? AND revision=? AND `+LocalRights+
-		" AND coalesce((SELECT token FROM library_reviews WHERE source=g.source_id),'')=?", token, string(data), r.source, r.Revision, LibraryToday(), expected)
+	res, err := tx.Exec(`INSERT INTO library_reviews
+ SELECT source_id,?,revision,?,? FROM grants g WHERE source_id=? AND revision=? AND `+LocalRights+`
+ AND coalesce((SELECT token FROM library_reviews WHERE source=g.source_id AND kind=?),'')=?
+ ON CONFLICT(source,kind) DO UPDATE SET revision=excluded.revision,token=excluded.token,data=excluded.data`,
+		r.kind, token, string(data), r.source, r.Revision, LibraryToday(), r.kind, expected)
 	if err != nil {
 		return "", err
 	}

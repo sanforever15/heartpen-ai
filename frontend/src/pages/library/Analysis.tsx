@@ -37,12 +37,18 @@ export function Analysis() {
   }
   useEffect(() => {
     mounted.current = true
+    let stale=false
+    setEntry('')
+    setEntries([])
+    setSources([])
     api.SearchCatalog(book,'',false).then(({entries}: {entries:Entry[]}) => {
-      setEntries(entries)
-      setEntry(entries.find(e => e.id === selection.entry)?.id || entries[0]?.id || '')
-    }).catch((e:any) => showToast(String(e)))
-    return () => { mounted.current = false; stop() }
-  },[])
+      if(stale)return
+      const ready=entries.filter(e=>e.availableCount>0)
+      setEntries(ready)
+      setEntry(ready.find(e => selection.book===book&&e.id===selection.entry)?.id || ready[0]?.id || '')
+    }).catch((e:any) => {if(!stale)showToast(String(e))})
+    return () => { stale=true; mounted.current = false; stop() }
+  },[book])
   useEffect(() => {
     if (!entry) return
     let stale = false
@@ -52,10 +58,10 @@ export function Analysis() {
       if (stale) return
       const available = item.sources.filter(s => s.available)
       setSources(available)
-      setId(available.find(s => s.id === selection.source)?.id || available[0]?.id || '')
+      setId(available.find(s => selection.book===book&&selection.entry===entry&&s.id===selection.source)?.id || available[0]?.id || '')
     }).catch((e:any) => showToast(String(e)))
     return () => { stale = true }
-  },[entry])
+  },[book,entry])
   const prepare = async () => {
     setJob('pending')
     try {
@@ -109,7 +115,7 @@ export function Analysis() {
         {sources.map(s => <option key={s.id} value={s.id}>{s.name} · {s.chapters.length} 章</option>)}
       </select>}
     </div>}
-    {!source ? <Empty title="暂无可分析的资料" desc="选择其他书目，或在小说搜索中关联有权使用的文本。" /> :
+    {!source ? <Empty title="暂无可分析的资料" desc="请在小说搜索中关联有权使用的文本，或为待授权的资料更新本地许可。" /> :
       <div className="grid mt" style={{gridTemplateColumns:'minmax(145px,25%) minmax(0,1fr)'}}>
         <div className="card side-list" style={{maxHeight:'60vh',overflow:'auto'}}>
           {source.chapters.map((ch,i) => <button key={i} className={chapter === i ? 'on' : ''} disabled={!!job} onClick={() => {

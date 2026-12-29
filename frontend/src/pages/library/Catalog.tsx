@@ -7,6 +7,7 @@ import { selection, blank, grant, type Source, type Entry } from './selection'
 
 const origins=['中文维基文库','Open Library','Apple Books']
 const entryKey=(e:Entry)=>JSON.stringify([e.origin,e.title.trim(),e.author,e.edition])
+const sourceState=(e:Entry)=>e.availableCount?'可分析':e.sourceCount?'待授权':'未关联文本'
 
 export function Catalog() {
   const { book, go, prefs, showToast } = useApp()
@@ -22,6 +23,7 @@ export function Catalog() {
   const [site,setSite]=useState('')
   const [busy, setBusy] = useState(false)
   const [stars, setStars] = useState(false)
+  const [status,setStatus]=useState('')
   const [saving,setSaving]=useState(false)
   const [selected,select]=useState<string[]>([])
   const request = useRef(0)
@@ -79,22 +81,30 @@ export function Catalog() {
     return () => { stop(); clearTimeout(timer) }
   }, [book, q, prefs.offline])
   const open = async (id: string) => {
-    try { setDetail(await api.GetCatalogEntry(book, id)) } catch (e) { showToast(String(e)) }
+    try {
+      const item:Entry=await api.GetCatalogEntry(book,id)
+      setDetail(item)
+      setList(rows=>rows.map(e=>e.id===id?{...e,sourceCount:item.sourceCount,availableCount:item.availableCount}:e))
+    } catch (e) { showToast(String(e)) }
+  }
+  const analyze=(entry:string,source='')=>{
+    Object.assign(selection,{book,entry,source})
+    go('L04')
   }
   const create = async () => {
     setSaving(true)
     try {
       const id = await api.SaveBookmark(book, draft)
       setDraft(undefined)
-      query(''); setStars(false); await open(id)
+      query(''); setStars(false); setStatus(''); await open(id)
       await search('')
     } catch (e) { showToast(String(e)) }
     finally {setSaving(false)}
   }
   const saved=new Set(list.filter(e=>e.id).map(entryKey))
   const visible = list.filter(e => {
-    if(e.id)return !stars||e.star
-    if(stars||saved.has(entryKey(e)))return false
+    if(e.id)return (!stars||e.star)&&(!status||sourceState(e)===status)
+    if(status||stars||saved.has(entryKey(e)))return false
     saved.add(entryKey(e))
     return true
   })
@@ -141,12 +151,16 @@ export function Catalog() {
         <Search size={16} />
         <input type="search" className="input grow" aria-label="本地检索词" placeholder="本地按书名、作者、版本、来源检索，用空格组合" value={q} onChange={e => query(e.target.value)} />
         <label className="check"><input type="checkbox" checked={stars} onChange={e => {setStars(e.target.checked);select([])}} />仅收藏</label>
+        <select className="select" aria-label="资料状态" style={{width:'auto'}} value={status} onChange={e=>{setStatus(e.target.value);select([])}}>
+          <option value="">全部资料状态</option>
+          {['可分析','待授权','未关联文本'].map(label=><option key={label}>{label}</option>)}
+        </select>
         <select className="select" aria-label="联网来源" style={{width:'auto'}} disabled={busy||prefs.offline} value={site}
           onChange={e=>{setSite(e.target.value);setFailed([]);warn('')}}>
           <option value="">全部三个来源</option>
           {origins.map(name=><option key={name}>{name}</option>)}
         </select>
-        <button className="btn" disabled={busy || prefs.offline || !q.trim()} onClick={() => {setStars(false); search(q, true)}}>联网查询</button>
+        <button className="btn" disabled={busy || prefs.offline || !q.trim()} onClick={() => {setStars(false);setStatus(''); search(q, true)}}>联网查询</button>
       </div>
       {prefs.offline ? <div className="row gap sm muted"><WifiOff size={14} />纯离线模式，仅查询本地书单和本次运行的缓存</div> :
         <div className="row gap wrap sm muted">站外入口
@@ -172,17 +186,19 @@ export function Catalog() {
       }}>停止查询</button>
     </div> : busy&&<p role="status" className="mt muted">正在查询书目…</p>}
     {!visible.length ? !busy &&
-      <Empty title={failed.length&&!stars?'联网查询未完成':q || stars ? '没有匹配的书目' : '本地书单还是空的'}
-        desc={failed.length&&!stars?'部分来源未能返回结果。可重试失败来源，或选择其他来源查询。':'新建书目后，可关联你有权使用的 TXT 或 Markdown 文本。'} /> :
+      <Empty title={status?'没有符合筛选条件的本地书目':failed.length&&!stars?'联网查询未完成':q || stars ? '没有匹配的书目' : '本地书单还是空的'}
+        desc={status?'可切换资料状态，或在详情中关联文本和更新许可。':failed.length&&!stars?'部分来源未能返回结果。可重试失败来源，或选择其他来源查询。':'新建书目后，可关联你有权使用的 TXT 或 Markdown 文本。'} /> :
       <table className="t mt"><thead><tr><th>书名</th><th>作者</th><th>版本</th><th>来源</th><th>操作</th></tr></thead>
         <tbody>{visible.map(e => <tr key={e.id || entryKey(e)}>
           <td>{e.id ? <button className="btn ghost" onClick={() => open(e.id)}>{e.title}</button> : <label className="check">
             <input type="checkbox" aria-label={['选择',e.title,e.author,e.edition,e.origin].join(' ')} disabled={saving} checked={selected.includes(entryKey(e))}
               onChange={ev=>select(ev.target.checked?[...selected,entryKey(e)]:selected.filter(k=>k!==entryKey(e)))}/>{e.title}
-          </label>}</td><td>{e.author || '未署名'}</td><td>{e.edition || '—'}</td>
+          </label>}
+          {e.id&&<div className="sm muted">{e.availableCount?e.availableCount+' 份可分析 · 共 '+e.sourceCount+' 份':sourceState(e)}</div>}</td><td>{e.author || '未署名'}</td><td>{e.edition || '—'}</td>
           <td><Badge tone={e.origin === '本地书单' ? 'gray' : 'blue'}>{e.origin}</Badge>
             {e.cachedAt&&<div className="sm muted">缓存 · {e.cachedAt}</div>}</td>
-          <td>{e.id ? <div className="row gap">
+          <td>{e.id ? <div className="row gap wrap">
+            {e.availableCount>0&&<button className="btn sm primary" onClick={()=>analyze(e.id)}>去拆书</button>}
             <button className="btn sm" onClick={() => open(e.id)}>详情与授权</button>
             <button className="icon-btn" disabled={saving} aria-label="收藏" aria-pressed={e.star} onClick={() => bookmark([e])}><Star size={16} color="#a97a21" fill={e.star ? '#a97a21':'none'}/></button>
           </div> : <button className="btn sm" disabled={saving} onClick={() => bookmark([e])}>收藏到本地</button>}</td>
@@ -203,7 +219,7 @@ export function Catalog() {
           <p className="sm mt-sm">{s.available ? `可分析 ${s.chapters.length} 章` : '本地许可不可用'} · {s.grant.expires || '长期'} · 素材卡 {s.notes} 张</p>
           <p className="sm muted mt-sm" style={{overflowWrap:'anywhere'}}>{s.grant.destination ? (s.grant.sendChapter ? '素材卡与单章正文 · ' : '仅素材卡与证据 · ')+s.grant.destination : '禁止外发'}</p>
           <div className="row gap wrap mt">
-            <button className="btn sm primary" disabled={!s.available} onClick={() => {Object.assign(selection, {book,entry:detail.id,source:s.id}); go('L04')}}>拆书分析</button>
+            <button className="btn sm primary" disabled={!s.available} onClick={() => analyze(detail.id,s.id)}>拆书分析</button>
             {s.grant.training && <button className="btn sm" disabled={!s.available} onClick={() => prepareTraining(s)}>训练数据</button>}
             <button className="btn sm" onClick={() => setEdit(s)}>更新许可</button>
             <button className="btn sm" disabled={busy} onClick={async () => {

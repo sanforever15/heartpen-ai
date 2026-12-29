@@ -42,14 +42,16 @@ type catalogPage struct {
 }
 
 type CatalogEntry struct {
-	CachedAt string          `json:"cachedAt,omitempty"`
-	ID       string          `json:"id"`
-	Title    string          `json:"title"`
-	Author   string          `json:"author"`
-	Edition  string          `json:"edition"`
-	Origin   string          `json:"origin"`
-	Star     bool            `json:"star"`
-	Sources  []LibrarySource `json:"sources"`
+	SourceCount    int             `json:"sourceCount"`
+	AvailableCount int             `json:"availableCount"`
+	CachedAt       string          `json:"cachedAt,omitempty"`
+	ID             string          `json:"id"`
+	Title          string          `json:"title"`
+	Author         string          `json:"author"`
+	Edition        string          `json:"edition"`
+	Origin         string          `json:"origin"`
+	Star           bool            `json:"star"`
+	Sources        []LibrarySource `json:"sources"`
 }
 
 type CatalogResult struct {
@@ -109,16 +111,18 @@ func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, err
 	if err != nil {
 		return result, err
 	}
-	rows, err := db.Query(`SELECT id,title,author,edition,origin,star FROM catalog_entries WHERE NOT EXISTS (
+	rows, err := db.Query(`SELECT e.id,title,author,edition,origin,star,count(g.source_id),count(*) FILTER (WHERE `+LocalRights+`)
+	FROM catalog_entries e LEFT JOIN sources s ON s.entry_id=e.id LEFT JOIN grants g ON g.source_id=s.id AND g.revoked=''
+	WHERE NOT EXISTS (
 		SELECT 1 FROM json_each(?) term WHERE instr(lower(title||' '||author||' '||edition||' '||origin),lower(term.value))=0
-	) ORDER BY star DESC,rowid DESC`, string(terms))
+	) GROUP BY e.id ORDER BY star DESC,e.rowid DESC`, LibraryToday(), string(terms))
 	if err != nil {
 		return result, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var e CatalogEntry
-		if err = rows.Scan(&e.ID, &e.Title, &e.Author, &e.Edition, &e.Origin, &e.Star); err != nil {
+		if err = rows.Scan(&e.ID, &e.Title, &e.Author, &e.Edition, &e.Origin, &e.Star, &e.SourceCount, &e.AvailableCount); err != nil {
 			return result, err
 		}
 		result.Entries = append(result.Entries, e)
@@ -518,7 +522,11 @@ func (a *Library) GetCatalogEntry(book, id string) (CatalogEntry, error) {
 			return e, err
 		}
 		s.Available = s.Revoked == "" && s.Grant.Local && s.Grant.valid()
+		if s.Revoked == "" {
+			e.SourceCount++
+		}
 		if s.Available {
+			e.AvailableCount++
 			if err = json.Unmarshal(chapters, &s.Chapters); err != nil {
 				return e, err
 			}

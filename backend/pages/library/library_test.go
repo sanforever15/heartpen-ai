@@ -105,6 +105,42 @@ func TestGrantRequiresConfirmation(t *testing.T) {
 	}
 }
 
+func TestCatalogAvailability(t *testing.T) {
+	a, p, _ := testutil.StoryFixture(t, 1)
+	id, err := a.SaveBookmark(p, library.CatalogEntry{Title: "雾港", Author: "林"})
+	testutil.Must(t, err)
+	check := func(total, available int) {
+		t.Helper()
+		list, err := a.SearchCatalog(p, "雾港 林", false)
+		testutil.Must(t, err)
+		entry, err := a.GetCatalogEntry(p, id)
+		testutil.Must(t, err)
+		if len(list.Entries) != 1 || len(list.Entries[0].Sources) != 0 {
+			t.Fatal(list)
+		}
+		for _, row := range []library.CatalogEntry{entry, list.Entries[0]} {
+			if row.SourceCount != total || row.AvailableCount != available {
+				t.Fatalf("关联 %d 可分析 %d，预期 %d/%d", row.SourceCount, row.AvailableCount, total, available)
+			}
+		}
+	}
+	check(0, 0)
+	grant := library.SourceGrant{Holder: "作者", Basis: "自有", Local: true}
+	for _, name := range []string{"初稿", "修订稿"} {
+		_, err = a.AttachSource(p, id, name, "第一章 渡口\n风起。", grant)
+		testutil.Must(t, err)
+	}
+	check(2, 2)
+	item, err := a.GetCatalogEntry(p, id)
+	testutil.Must(t, err)
+	first, second := item.Sources[0], item.Sources[1]
+	grant.Local = false
+	testutil.Must(t, a.UpdateGrant(p, first.ID, first.Revision, grant))
+	check(2, 1)
+	testutil.Must(t, testutil.RevokeForTest(a, p, second.ID, second.Revision))
+	check(1, 0)
+}
+
 func TestCatalogBookmarks(t *testing.T) {
 	a, p, _ := testutil.StoryFixture(t, 1)
 	item := library.CatalogEntry{Title: "雾港", Author: "林", Edition: "页面 123", Origin: "中文维基文库", Star: true}

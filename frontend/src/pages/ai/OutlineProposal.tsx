@@ -4,6 +4,8 @@ import { useApp } from '../../store'
 import { Drawer } from '../../ui'
 import { pre } from './messageStyle'
 
+type Issue={line:number,source:string,text:string,clueKey?:string,clueName?:string}
+
 function parseProposal(text:string) {
   const chapters:{title:string,outline:string,keep:boolean}[]=[]
   if(text.trimStart().startsWith('{')){
@@ -32,19 +34,36 @@ export function OutlineProposal({run,close}) {
   const [scope,confirm]=useState('')
   const [busy,lock]=useState(false)
   const [error,fail]=useState('')
-  const [issues,report]=useState<{line:number,source:string,text:string}[]>()
+  const [issues,report]=useState<Issue[]>()
+  const [clues,setClues]=useState<Issue[]>([])
+  const [targets,assign]=useState<Record<string,number>>({})
   const chosen=draft.chapters.filter(c=>c.keep)
   const chapters=chosen.map(({title,outline})=>({title,outline}))
+  const clueDue=Object.fromEntries(Object.entries(targets).map(([key,index])=>[key,chosen.indexOf(draft.chapters[index])+1]))
   const invalid=chosen.length>30||(!chosen.length&&!draft.summary.trim())||chosen.some(c=>!c.title.trim()||!c.outline.trim())
   function edit(index:number,patch:Partial<typeof chosen[number]>){
     report(undefined)
+    if(patch.keep===false&&Object.values(targets).includes(index)){
+      assign(Object.fromEntries(Object.entries(targets).filter(([,i])=>i!==index)))
+      showToast('已取消该章的伏笔安排，保留原期限')
+    }
     set({...draft,chapters:draft.chapters.map((c,i)=>i===index?{...c,...patch}:c)})
   }
   async function check(){
     lock(true)
     fail('')
     report(undefined)
-    try{report(await api.CheckOutline(book,chapters))}
+    try{
+      const results:Issue[]=await api.CheckOutline(book,chapters)
+      report(results)
+      const available=results.filter(m=>m.clueKey)
+      setClues(available)
+      const kept=Object.entries(targets).filter(([key])=>available.some(m=>m.clueKey===key))
+      if(kept.length!==Object.keys(targets).length){
+        assign(Object.fromEntries(kept))
+        fail('部分伏笔已变化，请重新核对回收安排。')
+      }
+    }
     catch(e){fail(String(e))}
     finally{lock(false)}
   }
@@ -55,7 +74,7 @@ export function OutlineProposal({run,close}) {
       await flush()
       const current=await api.PreviewChangeScope(book,run.id)
       if(current && scope!==current){confirm(current);return}
-      await api.ApplyOutline(book,run.id,run.request.version,{summary:draft.summary,volume,chapters},crypto.randomUUID(),current)
+      await api.ApplyOutline(book,run.id,run.request.version,{summary:draft.summary,volume,chapters,clueDue},crypto.randomUUID(),current)
       close()
       showToast('规划已追加，新增 '+chapters.length+' 章')
       await go('C04')
@@ -83,6 +102,24 @@ export function OutlineProposal({run,close}) {
         {' '}<strong>{m.source}</strong> · {m.text}
       </div>)}
     </div>
+    {clues.length>0&&<section className="card mt-sm">
+      <h4>安排伏笔回收 · 已选 {Object.keys(targets).length} 项</h4>
+      <p className="sm muted mt-sm">确认追加时仅调整预期回收章。取消勾选目标章会移除对应安排。</p>
+      {clues.map(({clueKey,clueName})=>{
+        const key=clueKey!
+        return <label key={key} className="label">{clueName}
+          <select className="select" aria-label={clueName+'预期回收章'} disabled={busy} value={targets[key]??''} onChange={e=>{
+            const next={...targets}
+            if(e.target.value==='')delete next[key]
+            else next[key]=Number(e.target.value)
+            assign(next)
+          }}>
+            <option value="">保留原期限</option>
+            {chosen.map((c,i)=><option key={i} value={draft.chapters.indexOf(c)}>新增第 {i+1} 章 · {c.title}</option>)}
+          </select>
+        </label>
+      })}
+    </section>}
     {error&&<p className="callout bad mt" role="alert">{error}</p>}
     {!draft.chapters.length&&<p className="sm muted mt-sm">未识别到“章名｜章纲”格式。请核对上方文字，也可以手动添加章节。</p>}
     {draft.chapters.map((c,i)=><section key={i} className="card mt-sm">

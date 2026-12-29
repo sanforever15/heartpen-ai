@@ -166,6 +166,72 @@ func TestStoryContinuity(t *testing.T) {
 	}
 }
 
+func TestOutlineClueSchedule(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 2)
+	clue, err := a.SaveClue(p, store.StoryEntry{Name: "旧铜锁", From: ids[0], Due: ids[0]})
+	testutil.Must(t, err)
+	clue.From, clue.Phase = ids[1], "推进"
+	clue, err = a.SaveClue(p, clue)
+	testutil.Must(t, err)
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Request: models.AIRequest{ProjectID: p, ChapterID: ids[1], Observer: "作者", Task: "大纲规划"}, Text: "寻人｜登船"}
+	raw, _ := json.Marshal(r)
+	_, err = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, ids[1], string(raw))
+	testutil.Must(t, err)
+	draft := creation.OutlineDraft{Summary: "雾港", Chapters: []creation.Section{{Title: "寻人", Outline: "船夫登船"}, {Title: "重逢", Outline: "铜锁落入湖中"}}}
+	check := func() string {
+		found, err := a.CheckOutline(p, draft.Chapters)
+		testutil.Must(t, err)
+		if len(found) != 1 || found[0].ClueKey == "" {
+			t.Fatal(found)
+		}
+		return found[0].ClueKey
+	}
+	key := check()
+	op := store.NewID()
+	draft.ClueDue = map[string]int{key: 3}
+	if a.ApplyOutline(p, r.ID, 0, draft, op, "") == nil {
+		t.Fatal("接受不存在的目标章")
+	}
+	clue.Detail = "船夫的信物"
+	_, err = a.SaveClue(p, clue)
+	testutil.Must(t, err)
+	draft.ClueDue[key] = 2
+	if a.ApplyOutline(p, r.ID, 0, draft, op, "") == nil {
+		t.Fatal("覆盖已变化的伏笔")
+	}
+	sections, err := a.ListSections(p)
+	testutil.Must(t, err)
+	plans, err := a.ListPlans(p)
+	testutil.Must(t, err)
+	if len(sections) != 2 || plans["总纲"] != "" {
+		t.Fatal(sections, plans)
+	}
+	draft.ClueDue = map[string]int{check(): 2}
+	testutil.Must(t, a.ApplyOutline(p, r.ID, 0, draft, op, ""))
+	testutil.Must(t, a.ApplyOutline(p, r.ID, 0, draft, op, ""))
+	sections, err = a.ListSections(p)
+	testutil.Must(t, err)
+	if len(sections) != 4 {
+		t.Fatal(sections)
+	}
+	for _, s := range sections {
+		clues, err := a.ListClues(p, s.ID, "作者")
+		testutil.Must(t, err)
+		if len(clues) != 1 {
+			t.Fatal(clues)
+		}
+		if s.ID == ids[0] {
+			if clues[0].Due != ids[0] || clues[0].Phase != "埋设" {
+				t.Fatal(clues)
+			}
+		} else if clues[0].Due != sections[3].ID || clues[0].Phase != "推进" || clues[0].Detail != "船夫的信物" {
+			t.Fatal(clues)
+		}
+	}
+}
+
 func TestOutlineProposal(t *testing.T) {
 	a, p, ids := testutil.StoryFixture(t, 1)
 	testutil.Must(t, a.SavePlan(p, "总纲", "旧主线"))

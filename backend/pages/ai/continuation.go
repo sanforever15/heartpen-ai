@@ -16,9 +16,11 @@ import (
 )
 
 type PassageMatch struct {
-	Source string `json:"source"`
-	Text   string `json:"text"`
-	Line   int    `json:"line"`
+	Source   string `json:"source"`
+	Text     string `json:"text"`
+	Line     int    `json:"line"`
+	ClueKey  string `json:"clueKey,omitempty"`
+	ClueName string `json:"clueName,omitempty"`
 }
 
 type ContinuationReport struct {
@@ -268,7 +270,11 @@ func storyReminders(chapter string, blocks []store.Block, positions map[string]i
 			}
 			mention = "正文已提及，请核实是否回收"
 		}
-		result = append(result, PassageMatch{Source: "伏笔", Text: fmt.Sprintf("“%s”%s，%s", e.Name, label, mention), Line: n})
+		match := PassageMatch{Source: "伏笔", Text: fmt.Sprintf("“%s”%s，%s", e.Name, label, mention), Line: n}
+		if chapter == "" {
+			match.ClueKey, match.ClueName = creation.CluePlanKey(e), e.Name
+		}
+		result = append(result, match)
 	}
 	return result
 }

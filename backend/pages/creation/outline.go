@@ -1,8 +1,11 @@
 package creation
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
+	"fmt"
 	"strings"
 
 	"heartpen-ai/internal/store"
@@ -171,9 +174,18 @@ func validateSection(s Section) (Section, error) {
 }
 
 type OutlineDraft struct {
-	Summary  string    `json:"summary"`
-	Volume   string    `json:"volume"`
-	Chapters []Section `json:"chapters"`
+	Summary  string         `json:"summary"`
+	Volume   string         `json:"volume"`
+	Chapters []Section      `json:"chapters"`
+	ClueDue  map[string]int `json:"clueDue,omitempty"`
+}
+
+func CluePlanKey(e store.StoryEntry) string {
+	if e.Kind != "伏笔" || e.Status != "已确认" || e.Stale || e.Due == "" || e.To != "" || e.Phase == "回收" || e.Phase == "放弃" {
+		return ""
+	}
+	raw, _ := json.Marshal(e)
+	return fmt.Sprintf("%x", sha256.Sum256(raw))
 }
 
 // 总纲只追加，章节统一建在书末。任何一章无效都由采纳事务回滚。
@@ -203,7 +215,8 @@ func AppendOutline(tx *sql.Tx, d OutlineDraft) error {
 			return err
 		}
 	}
-	for _, ch := range d.Chapters {
+	ids := make([]string, len(d.Chapters))
+	for i, ch := range d.Chapters {
 		s, err := validateSection(Section{ID: store.NewID(), Title: strings.TrimSpace(ch.Title), Volume: d.Volume, Outline: strings.TrimSpace(ch.Outline)})
 		if err != nil {
 			return err
@@ -214,6 +227,36 @@ func AppendOutline(tx *sql.Tx, d OutlineDraft) error {
 		if err = insertSection(tx, s, []store.Block{{ID: store.NewID(), Text: ""}}); err != nil {
 			return err
 		}
+		ids[i] = s.ID
+	}
+	if len(d.ClueDue) == 0 {
+		return nil
+	}
+	for _, n := range d.ClueDue {
+		if n < 1 || n > len(ids) {
+			return errors.New("请为伏笔选择已勾选的新章节")
+		}
+	}
+	entries, err := store.StorySnapshot(tx, ids[0], "作者")
+	if err != nil {
+		return err
+	}
+	updated := 0
+	for _, e := range entries {
+		key := CluePlanKey(e)
+		n := d.ClueDue[key]
+		if key == "" || n == 0 {
+			continue
+		}
+		// 只改最新版本的预期回收章，保留进度、原始参与人和证据。
+		var id string
+		if err = tx.QueryRow("UPDATE story_entries SET body=json_set(body,'$.due',?) WHERE id=? AND chapter=? RETURNING id", ids[n-1], e.ID, e.From).Scan(&id); err != nil {
+			return err
+		}
+		updated++
+	}
+	if updated != len(d.ClueDue) {
+		return errors.New("伏笔已变化，请重新检查章纲并安排回收章节")
 	}
 	return nil
 }

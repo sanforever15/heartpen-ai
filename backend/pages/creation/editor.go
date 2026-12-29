@@ -13,12 +13,13 @@ import (
 )
 
 type Section struct {
-	Before  string `json:"before,omitempty"`
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Volume  string `json:"volume"`
-	Outline string `json:"outline"`
-	Words   int    `json:"words"`
+	Progress string `json:"progress,omitempty"`
+	Before   string `json:"before,omitempty"`
+	ID       string `json:"id"`
+	Title    string `json:"title"`
+	Volume   string `json:"volume"`
+	Outline  string `json:"outline"`
+	Words    int    `json:"words"`
 }
 
 type Chapter struct {

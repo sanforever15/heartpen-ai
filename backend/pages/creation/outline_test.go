@@ -7,10 +7,56 @@ import (
 	"heartpen-ai/internal/store"
 	"heartpen-ai/internal/testutil"
 	"heartpen-ai/pages/ai"
+	"heartpen-ai/pages/creation"
 	"heartpen-ai/pages/graph"
 	"heartpen-ai/pages/models"
 	"heartpen-ai/pages/shared"
 )
+
+func TestVolumeProgress(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 2)
+	_, err := a.SaveSection(p, creation.Section{ID: ids[0], Title: "潮声", Volume: "第一卷/雾港"})
+	testutil.Must(t, err)
+	key := "场景/" + ids[0]
+	for scope, body := range map[string]string{"卷/第一卷": "寻找渡船", "卷/第一卷/雾港": "追问船票", "卷/第一卷/雾港外": "相邻卷不可见", "卷/第一卷外": "其他卷不可见", key: "- [ ] 到达码头"} {
+		testutil.Must(t, a.SavePlan(p, scope, body))
+	}
+	q := models.AIRequest{ProjectID: p, ChapterID: ids[0], Observer: "作者", Task: "续写", Limit: 100}
+	msg, err := ai.Prompt(a.AI, q, models.Provider{})
+	testutil.Must(t, err)
+	if !strings.Contains(msg, "寻找渡船") || strings.Index(msg, "寻找渡船") >= strings.Index(msg, "追问船票") || !strings.Contains(msg, "到达码头") || strings.Contains(msg, "不可见") {
+		t.Fatal(msg)
+	}
+	q.SkipPlan = true
+	msg, err = ai.Prompt(a.AI, q, models.Provider{})
+	testutil.Must(t, err)
+	if strings.Contains(msg, "寻找渡船") || strings.Contains(msg, "到达码头") {
+		t.Fatal("关闭引用后仍发送规划")
+	}
+	testutil.Must(t, a.SavePlanAt(p, key, "- [ ] 到达码头", "- [x] 到达码头"))
+	if a.SavePlanAt(p, key, "- [ ] 到达码头", "旧稿") == nil {
+		t.Fatal("旧任务覆盖新进度")
+	}
+	ch := testutil.MemoryFinal(t, a, p, ids[0], "潮声渐近。")
+	list, err := a.MoveSection(p, ids[0], 1)
+	testutil.Must(t, err)
+	if list[1].Progress != "已定稿" || list[0].Progress != "未动笔" {
+		t.Fatal(list)
+	}
+	_, err = a.SaveDraft(p, ids[0], ch.Version, []store.Block{{ID: "p", Text: "潮声又起。"}}, store.NewID())
+	testutil.Must(t, err)
+	data, err := shared.BuildArchive(a.Shared, p)
+	testutil.Must(t, err)
+	copy, err := shared.Restore(a.Shared, data)
+	testutil.Must(t, err)
+	list, err = a.ListSections(copy.ID)
+	testutil.Must(t, err)
+	plans, err := a.ListPlans(copy.ID)
+	testutil.Must(t, err)
+	if list[1].Progress != "待重新定稿" || plans[key] != "- [x] 到达码头" {
+		t.Fatal(list, plans)
+	}
+}
 
 func TestMoveMergeTiming(t *testing.T) {
 	for _, later := range []string{"来源", "目标", "合并版本"} {

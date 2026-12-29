@@ -57,6 +57,14 @@ func (a *Creation) ListPlans(p string) (map[string]string, error) {
 }
 
 func (a *Creation) SavePlan(p, key, body string) error {
+	return a.savePlan(p, key, body, nil)
+}
+
+func (a *Creation) SavePlanAt(p, key, original, body string) error {
+	return a.savePlan(p, key, body, &original)
+}
+
+func (a *Creation) savePlan(p, key, body string, original *string) error {
 	if len(body) > 1000000 || len(key) > 516 || strings.ContainsRune(key, 0) {
 		return errors.New("规划名称或正文过长")
 	}
@@ -78,6 +86,15 @@ func (a *Creation) SavePlan(p, key, body string) error {
 	}
 	if _, e = tx.Exec(PlanSchema); e != nil {
 		return e
+	}
+	if original != nil {
+		var current string
+		if e = tx.QueryRow("SELECT coalesce((SELECT body FROM writing_plans WHERE scope=?),'')", key).Scan(&current); e != nil {
+			return e
+		}
+		if current != *original {
+			return errors.New("REV_CONFLICT 规划已更新，请保留编辑内容并重新打开目录核对")
+		}
 	}
 	if strings.TrimSpace(body) == "" {
 		_, e = tx.Exec("DELETE FROM writing_plans WHERE scope=?", key)
@@ -191,7 +208,10 @@ func (a *Creation) ListSections(id string) ([]Section, error) {
 	if e = CheckChapters(tx); e != nil {
 		return nil, e
 	}
-	rows, e := tx.Query("SELECT id,title,volume,outline,words FROM sections JOIN drafts ON id=chapter_id ORDER BY sort_key")
+	rows, e := tx.Query(`SELECT id,title,volume,outline,words,
+	 CASE WHEN f.stale=0 THEN '已定稿' WHEN f.stale=1 THEN '待重新定稿'
+	 WHEN words>0 THEN '写作中' ELSE '未动笔' END
+	 FROM sections JOIN drafts ON id=chapter_id LEFT JOIN story_finals f ON f.chapter=id ORDER BY sort_key`)
 	if e != nil {
 		return nil, e
 	}
@@ -199,7 +219,7 @@ func (a *Creation) ListSections(id string) ([]Section, error) {
 	list := []Section{}
 	for rows.Next() {
 		var s Section
-		if e = rows.Scan(&s.ID, &s.Title, &s.Volume, &s.Outline, &s.Words); e != nil {
+		if e = rows.Scan(&s.ID, &s.Title, &s.Volume, &s.Outline, &s.Words, &s.Progress); e != nil {
 			return nil, e
 		}
 		list = append(list, s)

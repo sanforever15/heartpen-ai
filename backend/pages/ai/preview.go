@@ -104,8 +104,10 @@ func addPlans(db store.StoryReader, q models.AIRequest, c creation.Chapter, data
 		if ok, err := creation.HasPlans(db); err != nil {
 			return err
 		} else if ok {
-			keys := map[string]string{"总纲": "总纲", "卷/" + c.Volume: "卷纲", "场景/" + c.ID: "场景规划"}
-			rows, err := db.Query("SELECT scope,body FROM writing_plans WHERE scope IN ('总纲',?,?)", "卷/"+c.Volume, "场景/"+c.ID)
+			// 按完整层级匹配，避免“第一卷”串入“第一卷外”。
+			rows, err := db.Query(`SELECT scope,body FROM writing_plans
+			 WHERE scope IN ('总纲',?1,?2) OR instr(?1,scope||'/')=1
+			 ORDER BY length(scope)`, "卷/"+c.Volume, "场景/"+c.ID)
 			if err != nil {
 				return err
 			}
@@ -115,7 +117,17 @@ func addPlans(db store.StoryReader, q models.AIRequest, c creation.Chapter, data
 					rows.Close()
 					return err
 				}
-				data[keys[key]] = body
+				switch key {
+				case "总纲":
+					data["总纲"] = body
+				case "场景/" + c.ID:
+					data["场景规划"] = body
+				default:
+					if data["卷纲"] != "" {
+						data["卷纲"] += "\n"
+					}
+					data["卷纲"] += "【" + strings.TrimPrefix(key, "卷/") + "】" + body
+				}
 			}
 			if err = rows.Err(); err != nil {
 				return err

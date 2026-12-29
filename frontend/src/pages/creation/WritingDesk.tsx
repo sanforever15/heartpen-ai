@@ -57,7 +57,7 @@ function ChapterPicker({close}:{close:()=>void}){
 
 type DraftMatch={chapter:string,version:number,block:string,paragraph:number,offset:number,before:string,after:string,number:number}
 
-function DraftSearch({close}:{close:()=>void}){
+function DraftSearch({close,replacing}:{close:()=>void,replacing:boolean}){
   const {book,sections,sel,switchChapter,run,flush,busy}=useApp()
   const [query,setQuery]=useState<string>(()=>sel?.text&&!sel.text.includes('\n')&&Array.from(sel.text).length<=128?sel.text:'')
   const [page,setPage]=useState<{total:number,limit:number,items:DraftMatch[],offset:number}|null>(null)
@@ -72,7 +72,8 @@ function DraftSearch({close}:{close:()=>void}){
       setPage({...data,offset})
     })
   }
-  return <Modal title="全书正文查找" onClose={close}>
+  return <Modal title={replacing?'查找并替换':'全书正文查找'} onClose={close}>
+    {replacing&&<p className="sm muted">先选择一处匹配，再在正文上方输入替换文字。每次替换都会保留原文版本。</p>}
     <div className="row gap-sm">
       <input className="input grow" type="search" aria-label="正文关键词" placeholder="输入 1 至 128 个字符" value={query} readOnly={busy}
         onFocus={e=>e.currentTarget.select()} onChange={e=>{setQuery(e.target.value);setPage(null)}}
@@ -116,16 +117,19 @@ function revealSelection(el:HTMLTextAreaElement){
 }
 
 export function DesktopWritingDesk(){
-  const {book,sections,chapter,paras,edit,manual,go,run,flush,busy,composing,showToast,sel,setSel,focus,setFocus,switchChapter,stepDraft,viewChapter,editor:input}=useApp()
+  const {book,sections,chapter,paras,edit,manual,go,run,flush,busy,composing,showToast,sel,setSel,focus,setFocus,switchChapter,stepDraft,replaceDraft,saveState,viewChapter,editor:input}=useApp()
   const [chat,toggle]=useState(true)
   const [tree,fold]=useState(true)
   const [picking,pick]=useState(false)
   const [searching,search]=useState(false)
   const [match,setMatch]=useState<(DraftMatch&{query:string,total:number})|null>(null)
   const atMatch=match&&match.chapter===chapter.id&&match.version===chapter.version&&sel?.text===match.query&&sel.start+1===match.paragraph&&sel.from===match.offset
-  const closeMatch=()=>{setMatch(null);input.current.focus()}
+  const [replacement,setReplacement]=useState<string|null>(null)
+  const replaceInput=useRef<HTMLInputElement>(null)
+  const canReplace=atMatch&&saveState==='saved'&&!busy&&replacement&&replacement!==match.query
+  const closeMatch=()=>{setMatch(null);setReplacement(null);input.current.focus()}
   // 首次显示查找导航会缩小正文视口，按布局完成后的高度定位。
-  useLayoutEffect(()=>{if(match)revealSelection(input.current)},[match])
+  useLayoutEffect(()=>{if(match)revealSelection(input.current)},[match,replacement!==null])
   const current=useRef<HTMLButtonElement>(null)
   const jumpButton=useRef<HTMLButtonElement>(null)
   useEffect(()=>{current.current?.scrollIntoView({block:'nearest'})},[chapter.id,tree])
@@ -158,6 +162,7 @@ export function DesktopWritingDesk(){
     if(hit&&(i<0||hit.version!==chapter.version||!paras[i].startsWith(hit.query,hit.offset)))showToast('正文已变化，请重新查找')
     else if(i<0)showToast('原段落已变化，请核对历史版本')
     else{
+      if(match&&hit?.query!==match.query&&replacement!==null)setReplacement('')
       setMatch(hit)
       const start=paras.slice(0,i).join('\n').length+(i?1:0)+(hit?.offset??0)
       input.current.setSelectionRange(start,start+(hit?.query.length??paras[i].length))
@@ -190,6 +195,12 @@ export function DesktopWritingDesk(){
         else search(true)
       }else if(key==='escape'&&match&&!busy&&!composing.current&&!e.nativeEvent.isComposing){
         closeMatch()
+      }else if((e.ctrlKey||e.metaKey)&&key==='h'){
+        e.preventDefault()
+        if(busy||composing.current||e.nativeEvent.isComposing)return
+        if(replacement===null)setReplacement('')
+        if(match)replaceInput.current?.focus()
+        else search(true)
       }else if((e.ctrlKey||e.metaKey)&&(key==='g'||key==='f')){
         e.preventDefault()
         if(!busy&&!composing.current&&!e.nativeEvent.isComposing)(key==='g'?pick:search)(true)
@@ -198,7 +209,7 @@ export function DesktopWritingDesk(){
       <div className="ed-tool">
         <button className="icon-btn tree-toggle" aria-label="切换目录" onClick={()=>fold(!tree)}><PanelLeft size={16}/></button>
         <button ref={jumpButton} className="btn sm" disabled={busy} aria-keyshortcuts="Control+G" title="跳转章节（Ctrl+G）" onClick={()=>pick(true)}>跳转章节</button>
-        <button className="btn sm" disabled={busy} aria-keyshortcuts="Control+F" title="全书正文查找（Ctrl+F）" onClick={()=>search(true)}>查找正文</button>
+        <button className="btn sm" disabled={busy} aria-keyshortcuts="Control+F Control+H" title="查找正文（Ctrl+F）或逐处替换（Ctrl+H）" onClick={()=>search(true)}>查找正文</button>
         <button className="btn sm" onClick={manual}>保存版本</button>
         <button className="btn sm" onClick={()=>go('C05')}><History size={14}/>历史</button>
         <button className="btn sm" onClick={()=>send(true)}>导出</button>
@@ -210,7 +221,17 @@ export function DesktopWritingDesk(){
         <span className="sm muted" role="status">{atMatch?match.number+' / '+match.total:'从光标查找'}</span>
         <button className="btn sm" disabled={busy} aria-keyshortcuts="Shift+F3" title="上一处（Shift+F3）" onClick={()=>stepDraft(match.query,true)}>上一处</button>
         <button className="btn sm" disabled={busy} aria-keyshortcuts="F3" title="下一处（F3）" onClick={()=>stepDraft(match.query,false)}>下一处</button>
+        <button className="btn sm" disabled={busy} aria-expanded={replacement!==null} onClick={()=>setReplacement(replacement===null?'':null)}>{replacement===null?'替换':'收起替换'}</button>
         <button className="btn sm" disabled={busy} aria-keyshortcuts="Escape" title="结束查找（Esc）" onClick={closeMatch}>结束查找</button>
+        {replacement!==null&&<div className="row gap-sm wrap" style={{width:'100%'}}>
+          <input ref={replaceInput} className="input grow" style={{minWidth:100}} autoFocus readOnly={busy} aria-label="替换为" placeholder="替换为…" value={replacement}
+            onChange={e=>setReplacement(e.target.value)}
+            onKeyDown={e=>{
+              if(e.key==='Enter'&&!e.nativeEvent.isComposing&&canReplace){e.preventDefault();replaceDraft(match,replacement,false)}
+            }}/>
+          <button className="btn sm" disabled={!canReplace} onClick={()=>replaceDraft(match,replacement,false)}>替换当前</button>
+          <button className="btn sm primary" disabled={!canReplace} onClick={()=>replaceDraft(match,replacement,true)}>替换并查找下一处</button>
+        </div>}
       </nav>}
       <div className="ed-scroll col">
         <div className="page-sheet col" style={{width:'100%',height:'100%'}}>
@@ -241,7 +262,7 @@ export function DesktopWritingDesk(){
     </section>
     {chat&&<DesktopChatPanel/>}
     {picking&&<ChapterPicker close={()=>pick(false)}/>}
-    {searching&&<DraftSearch close={()=>search(false)}/>}
+    {searching&&<DraftSearch replacing={replacement!==null} close={()=>{search(false);if(!match)setReplacement(null)}}/>}
     {exporting&&<Modal title="导出正文" onClose={()=>send(false)} footer={<button className="btn primary" onClick={()=>run(async()=>{await flush();if(await (scope==='range'?api.ExportRange(book,first,last,md):api.ExportProject(book,scope==='all'?'':chapter.id,md))){send(false);showToast('已导出正文')}})}>选择保存位置</button>}>
       <label className="label">导出范围<select className="select" value={scope} onChange={e=>range(e.target.value)}><option value="one">当前章</option><option value="range">连续章节</option><option value="all">全书</option></select></label>
       {scope==='range'&&['起始章','结束章'].map((label,i)=><label className="label" key={label}>{label}<select className="select" value={i?last:first} onChange={e=>(i?to:from)(e.target.value)}>{sections.map((s,j)=><option key={s.id} value={s.id}>{j+1} · {s.title}</option>)}</select></label>)}

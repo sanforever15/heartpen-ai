@@ -4,7 +4,8 @@ import { selection } from './pages/library/selection'
 import { Ctx, moduleOf } from './store'
 
 const newDraft=()=>({task:'改写',text:'',refs:[],words:600,perspective:'作者'})
-type EditorFocus=string|{block:string,version:number,offset:number,query:string,number:number,total:number}
+type DraftTarget={chapter:string,block:string,paragraph:number,version:number,offset:number,query:string,number:number,total:number}
+type EditorFocus=string|DraftTarget
 
 export function DesktopProvider({children}:{children:ReactNode}) {
   const [page,setPage]=useState('C01')
@@ -93,16 +94,42 @@ export function DesktopProvider({children}:{children:ReactNode}) {
       if(block){setFocus(block);setPage('C03')}
     })
   }
-  function stepDraft(query:string,backward:boolean){
+  async function seekDraft(query:string,backward:boolean,replaced?:{paragraph:number,start:number,end:number}){
+    const el=editor.current
+    const prefix=el.value.slice(0,backward?el.selectionStart:el.selectionEnd).split('\n')
+    await flush()
+    const {items,total}=await api.StepDraft(book,query,chapter.id,replaced?.paragraph??prefix.length,replaced?.end??prefix[prefix.length-1].length,backward)
+    const hit=items[0]
+    if(!hit){showToast('正文中已找不到这个关键词');return}
+    if(replaced&&hit.chapter===chapter.id&&hit.paragraph===replaced.paragraph&&hit.offset<replaced.end&&hit.offset+query.length>replaced.start){
+      showToast('已绕回刚替换的位置，按 F3 可继续查找')
+      return
+    }
+    if(hit.chapter!==chapter.id)await load(book,hit.chapter)
+    setFocus({...hit,query,total})
+  }
+  const stepDraft=(query:string,backward:boolean)=>run(()=>seekDraft(query,backward))
+  const saveVersion=()=>session.current.revise((c,op)=>api.CreateRevision(book,c.id,c.version,c.blocks,op))
+  function replaceDraft(hit:DraftTarget,value:string,next:boolean){
     return run(async()=>{
+      if(composing.current)throw Error('请先完成中文选词')
+      if(!value||value===hit.query||/[\r\n\0]/.test(value))throw Error('请输入与原词不同的单行文字')
       const el=editor.current
-      const prefix=el.value.slice(0,backward?el.selectionStart:el.selectionEnd).split('\n')
-      await flush()
-      const {items,total}=await api.StepDraft(book,query,chapter.id,prefix.length,prefix[prefix.length-1].length,backward)
-      const hit=items[0]
-      if(!hit){showToast('正文中已找不到这个关键词');return}
-      if(hit.chapter!==chapter.id)await load(book,hit.chapter)
-      setFocus({...hit,query,total})
+      const start=el.selectionStart,end=el.selectionEnd
+      const prefix=el.value.slice(0,start).split('\n')
+      if(saveState!=='saved'||session.current.current()!==chapter||chapter.id!==hit.chapter||chapter.version!==hit.version||
+        chapter.blocks[hit.paragraph-1]?.id!==hit.block||prefix.length!==hit.paragraph||prefix[prefix.length-1].length!==hit.offset||
+        el.value!==paras.join('\n')||el.value.slice(start,end)!==hit.query)throw Error('正文或选区已变化，请重新定位')
+      const bytes=new TextEncoder().encode(el.value.slice(0,start)+value+el.value.slice(end)).length
+      if(bytes-(paras.length-1)>16*1024*1024)
+        throw Error('替换后单章超过 16 MB，请先分章')
+      el.setRangeText(value,start,end,'select')
+      el.focus()
+      setSel(null)
+      session.current.edit(el.value)
+      await saveVersion()
+      if(next)await seekDraft(hit.query,false,{paragraph:hit.paragraph,start:hit.offset,end:hit.offset+value.length})
+      else showToast('已替换当前选区，原文可在历史版本中查看')
     })
   }
   function go(code:string){
@@ -133,7 +160,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   },[])
   const paras=chapter?.blocks.map(b=>b.text)??[]
   const value={
-    desktop:true,editor,page,module:moduleOf(page),go,book,project,chapter,books,sections,paras,openBook,switchChapter,stepDraft,
+    desktop:true,editor,page,module:moduleOf(page),go,book,project,chapter,books,sections,paras,openBook,switchChapter,stepDraft,replaceDraft,
     viewChapter:sections.findIndex(s=>s.id===chapter?.id)+1,setViewChapter:(n:number)=>switchChapter(sections[n-1].id),
     jump:switchChapter,focus,setFocus,observer,setObserver,sel,setSel,draft,setDraft,prefs,setPrefs,providers,
     ui,open:(k:string,v=true)=>setUi(u=>({...u,[k]:v})),close:(k:string)=>setUi(u=>({...u,[k]:false})),
@@ -151,7 +178,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
     }),
     manual:()=>run(async()=>{
       if(composing.current)throw Error('请先完成中文选词')
-      await session.current.revise((c,op)=>api.CreateRevision(book,c.id,c.version,c.blocks,op))
+      await saveVersion()
       showToast('已保存新版本')
     })
   }

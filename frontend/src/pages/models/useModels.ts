@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { api } from '../../desktop'
 import { useApp } from '../../store'
 
-export const tasks = ['构思', '续写', '改写', '润色', '剧情推演','前情摘要','一致性检查']
+export const tasks = ['构思', '续写', '改写', '润色', '剧情推演','大纲规划','前情摘要','一致性检查']
 export const money = (amount: number, cur: string) => amount == null ? '费用未知' : cur + ' ' + amount.toLocaleString('zh-CN', { maximumFractionDigits: 9 })
 
 export function useModels() {

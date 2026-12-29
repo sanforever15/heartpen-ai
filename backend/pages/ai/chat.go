@@ -154,6 +154,9 @@ func Generate(a *AI, ctx context.Context, db *sql.DB, r AIRun, p models.Provider
 		}
 		return matchesPreview(latest)
 	}
+	if r.Request.Task == "大纲规划" {
+		p.OutlineCount = r.Request.PlanCount
+	}
 	in, out, e := models.StreamModel(ctx, p, key, prompt, r.Request.Limit, allowed, func(chunk string) error {
 		a.Models.Jobs.Lock()
 		defer a.Models.Jobs.Unlock()

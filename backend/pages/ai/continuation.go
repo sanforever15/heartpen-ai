@@ -25,6 +25,7 @@ type ContinuationReport struct {
 	Reminders   []PassageMatch `json:"reminders"`
 	NoReference bool           `json:"noReference"`
 	Outline     []PassageMatch `json:"outline"`
+	Tasks       []PassageMatch `json:"tasks"`
 	Repeats     []PassageMatch `json:"repeats"`
 	Semantic    bool           `json:"semantic"`
 	Clipped     bool           `json:"clipped"`
@@ -59,7 +60,7 @@ func (a *AI) CheckContinuation(project, id string) (ContinuationReport, error) {
 		return out, errors.New("正文已变化，请重新生成续写稿后再检查")
 	}
 
-	// ponytail: 单次最多 64 个参考片段和 64 个候选片段，超出后提示作者分段审阅。
+	// ponytail: 单次最多 80 个参考片段和 64 个候选片段，超出后提示作者分段审阅。
 	parts := func(text string, limit int) []string {
 		var result []string
 		for _, s := range strings.FieldsFunc(text, func(c rune) bool { return strings.ContainsRune("。！？；;\n", c) }) {
@@ -81,6 +82,33 @@ func (a *AI) CheckContinuation(project, id string) (ContinuationReport, error) {
 	}
 	refs := parts(c.Outline, 16)
 	outlineCount := len(refs)
+	out.Tasks = []PassageMatch{}
+	if ok, err := creation.HasPlans(tx); err != nil {
+		return out, err
+	} else if ok {
+		var scene string
+		if err = tx.QueryRow("SELECT coalesce((SELECT body FROM writing_plans WHERE scope=?),'')", "场景/"+c.ID).Scan(&scene); err != nil {
+			return out, err
+		}
+		for line := range strings.SplitSeq(scene, "\n") {
+			task, found := strings.CutPrefix(line, "- [ ] ")
+			task = strings.TrimSpace(task)
+			if !found || !models.HasVisibleText(task) {
+				continue
+			}
+			if len(refs)-outlineCount == 16 {
+				out.Clipped = true
+				break
+			}
+			chars := []rune(task)
+			if len(chars) > 240 {
+				task = string(chars[:240])
+				out.Clipped = true
+			}
+			refs = append(refs, task)
+		}
+	}
+	planCount := len(refs)
 	var sources []string
 	add := func(name, text string) {
 		for _, s := range parts(text, 8) {
@@ -156,7 +184,7 @@ func (a *AI) CheckContinuation(project, id string) (ContinuationReport, error) {
 		scores = library.WordScores(refs, lines)
 		planMin, repeatMin = 0.35, 0.65
 	}
-	for i, text := range refs[:outlineCount] {
+	for i, text := range refs[:planCount] {
 		match := PassageMatch{Text: text, Line: -1}
 		best := planMin
 		for j, score := range scores[i] {
@@ -164,12 +192,16 @@ func (a *AI) CheckContinuation(project, id string) (ContinuationReport, error) {
 				best, match.Line = score, numbers[j]
 			}
 		}
-		out.Outline = append(out.Outline, match)
+		if i < outlineCount {
+			out.Outline = append(out.Outline, match)
+		} else {
+			out.Tasks = append(out.Tasks, match)
+		}
 	}
 	best := make(map[int]float64)
 	for j, n := range numbers {
 		for k, source := range sources {
-			i := outlineCount + k
+			i := planCount + k
 			score := scores[i][j]
 			if score < repeatMin || score <= best[n] {
 				continue

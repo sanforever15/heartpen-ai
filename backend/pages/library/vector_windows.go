@@ -122,7 +122,7 @@ func vectorJob(ctx context.Context, dir string, texts []string, q string, split 
 }
 
 func PassageScores(ctx context.Context, dir string, refs, lines []string) ([][]float64, error) {
-	if len(refs) == 0 || len(lines) == 0 || len(refs)+len(lines) > 128 {
+	if len(refs) == 0 || len(lines) == 0 || len(refs) > 80 || len(lines) > 64 {
 		return nil, errVector
 	}
 	reply, err := vectorJob(ctx, dir, append(refs, lines...), "", len(refs))

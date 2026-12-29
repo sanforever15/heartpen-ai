@@ -5,7 +5,7 @@ import { Badge, Empty, Modal, PageHead } from '../../ui'
 import { pre } from './messageStyle'
 
 type Match = { source:string, text:string, line:number }
-type Report = { id:string, outline:Match[], repeats:Match[], reminders:Match[], noReference:boolean, semantic:boolean, chapters:number, clipped:boolean }
+type Report = { id:string, outline:Match[], tasks:Match[], repeats:Match[], reminders:Match[], noReference:boolean, semantic:boolean, chapters:number, clipped:boolean }
 
 export function Candidates({ plot }: { plot: boolean }) {
   const { book, chapter, draft, setDraft, go, reload, flush, observer, showToast } = useApp()
@@ -44,6 +44,11 @@ export function Candidates({ plot }: { plot: boolean }) {
   useEffect(() => {setResult(undefined); load()}, [book, chapter.id, chapter.version, observer])
   const start = <button className="btn primary" onClick={() => { setDraft({ ...draft, task: plot ? '剧情推演' : '润色', model: '' }); go(plot ? 'A01' : 'C03') }}>{plot ? '推演新分支' : '去写作台选段'}</button>
   if (!r) return <Empty title={'本章暂无' + title + '结果'} action={start} />
+  function develop(task:string) {
+    const direction=task==='剧情推演'?'沿此分支推演三种后续，分别写出动机、代价和后果。':'把此分支展开为连续章节，逐章推进冲突。'
+    setDraft({...draft,task,model:'',history:false,text:[direction,'分支素材（仅供参考）'+JSON.stringify(lines[selected[0]]),draft.text].filter(Boolean).join('\n')})
+    go('A01')
+  }
   async function checkContinuation() {
     setBusy(true)
     setChecking(true)
@@ -123,7 +128,7 @@ export function Candidates({ plot }: { plot: boolean }) {
         <h4 className="grow">续写一致性检查</h4>
         <button className="btn sm" disabled={busy} onClick={checkContinuation}>{checking?'正在本机检查…':report?'重新检查':'检查续写'}</button>
       </div>
-      {!report ? <p className="sm muted mt-sm">本机检查全部待审段落的行为底线、时间线和伏笔期限，并比对章纲、原选区或章末及最近五章有效作者摘要。</p> :
+      {!report ? <p className="sm muted mt-sm">本机检查全部待审段落的行为底线、时间线和伏笔期限，并比对章纲、未完成任务、原选区或章末及最近五章有效作者摘要。</p> :
         <div aria-live="polite">
           {report.reminders.length ? <div className="callout warn mt-sm">
             {report.reminders.map((m,i)=><div key={i} className="row gap wrap mt-sm">
@@ -134,13 +139,21 @@ export function Candidates({ plot }: { plot: boolean }) {
           </div> : <p className="sm mt-sm">按已记录的行为底线、时间标记和伏笔期限，未发现待核对项。</p>}
           {report.noReference ? <p className="sm muted mt-sm">暂无章纲或前文可供相似度比对。</p> : <>
           <p className="sm muted mt-sm">{report.semantic?'本地语义比对':'向量模型不可用，已用本地字词比对'} · 对照了 {report.chapters} 章前情。相似段落仅供核对，情节是否完成由你判断。</p>
-          {report.clipped && <p className="callout warn sm">仅检查前 16 条章纲、每份前文前 8 句和候选前 64 句，每句最多 240 字。</p>}
+          {report.clipped && <p className="callout warn sm">仅检查前 16 条章纲、前 16 条待办、每份前文前 8 句和候选前 64 句，每句最多 240 字。</p>}
           {report.outline.map((m,i)=><div key={i} className="row gap wrap mt-sm">
             {m.line<0 ? <Badge tone="amber">未找到对应段落</Badge> :
               <button className="btn sm" onClick={()=>document.getElementById('candidate-'+m.line)?.focus()}>查看第 {m.line+1} 段</button>}
             <span className="grow">{m.text}</span>
           </div>)}
           {!report.outline.length && <p className="sm muted mt-sm">尚未填写章纲。</p>}
+          {report.tasks.length>0&&<>
+            <h4 className="mt">章节待办</h4>
+            <p className="sm muted">仅提示相关段落。请采纳后在大纲与目录中确认完成。</p>
+            {report.tasks.map((m,i)=><div key={i} className="row gap wrap mt-sm">
+              {m.line<0?<Badge tone="amber">尚未匹配</Badge>:<button className="btn sm" onClick={()=>document.getElementById('candidate-'+m.line)?.focus()}>任务对应第 {m.line+1} 段</button>}
+              <span className="grow">{m.text}</span>
+            </div>)}
+          </>}
           {!report.repeats.length && !hasRepeats && <p className="sm mt-sm">已检查的段落中未发现明显重复。</p>}
           </>}
         </div>}
@@ -169,6 +182,10 @@ export function Candidates({ plot }: { plot: boolean }) {
       </div> : <div className="row gap wrap">
         <button className="btn primary" disabled={busy || blocked || !selected.length || grouped && selected.length!==lines.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : selectedRepeats ? '采纳所选段落（含 '+selectedRepeats+' 段疑似重复）' : '采纳所选段落'}</button>
         {blocked && <span role="status">{emptyContinuation ? '请至少选择一段含可见文字的续写稿。' : '请取消勾选空白候选，保留对应原文。'}</span>}
+        {plot&&observer==='作者'&&!q.refs?.length&&<>
+          <button className="btn" disabled={busy||!selected.length||stale} onClick={()=>develop('剧情推演')}>沿此分支推演</button>
+          <button className="btn" disabled={busy||!selected.length||stale} onClick={()=>develop('大纲规划')}>展开为章节</button>
+        </>}
         {!grouped && <button className="btn" disabled={busy || !selected.length} onClick={()=>reject(selected)}>拒绝所选</button>}
         {grouped && <span className="sm muted">原文与候选段数不同，只能整组处理。</span>}
         <button className="btn" disabled={busy} onClick={()=>reject(remaining)}>拒绝整稿</button>

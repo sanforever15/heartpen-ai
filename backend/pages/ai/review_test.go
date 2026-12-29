@@ -15,6 +15,48 @@ import (
 	"heartpen-ai/pages/shared"
 )
 
+func TestOutlineProposal(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 1)
+	testutil.Must(t, a.SavePlan(p, "总纲", "旧主线"))
+	q := models.AIRequest{ProjectID: p, ChapterID: ids[0], Task: "大纲规划", Observer: "作者", Text: "海上追凶", Limit: 500}
+	msg, err := ai.Prompt(a.AI, q, models.Provider{})
+	testutil.Must(t, err)
+	if !strings.Contains(msg, "旧主线") || !strings.Contains(msg, "章名") {
+		t.Fatal(msg)
+	}
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Request: q, Text: "总纲｜新主线\n雾港｜船票不翼而飞\n灯塔｜追查失踪者"}
+	raw, _ := json.Marshal(r)
+	_, err = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, ids[0], string(raw))
+	testutil.Must(t, err)
+	draft := creation.OutlineDraft{Summary: "新主线", Volume: "第二卷/远航", Chapters: []creation.Section{{Title: "雾港", Outline: "船票不翼而飞"}, {Title: "灯塔"}}}
+	op := store.NewID()
+	if a.ApplyOutline(p, r.ID, 0, draft, op, "") == nil {
+		t.Fatal("接受空章纲")
+	}
+	plans, err := a.ListPlans(p)
+	testutil.Must(t, err)
+	sections, err := a.ListSections(p)
+	testutil.Must(t, err)
+	if plans["总纲"] != "旧主线" || len(sections) != 1 {
+		t.Fatal("失败后仍写入部分规划")
+	}
+	draft.Chapters[1].Outline = "追查失踪者"
+	testutil.Must(t, a.ApplyOutline(p, r.ID, 0, draft, op, ""))
+	testutil.Must(t, a.ApplyOutline(p, r.ID, 0, draft, op, ""))
+	if a.ApplyOutline(p, r.ID, 0, draft, store.NewID(), "") == nil {
+		t.Fatal("同一稿可重复采纳")
+	}
+	plans, err = a.ListPlans(p)
+	testutil.Must(t, err)
+	sections, err = a.ListSections(p)
+	testutil.Must(t, err)
+	if plans["总纲"] != "旧主线\n新主线" || len(sections) != 3 || sections[0].ID != ids[0] || sections[1].Volume != draft.Volume || sections[2].Outline != "追查失踪者" {
+		t.Fatal(plans, sections)
+	}
+}
+
 func TestContinuationRules(t *testing.T) {
 	a, p, ids := testutil.StoryFixture(t, 3)
 	_, err := a.SaveCharacter(p, store.StoryEntry{Name: "沈砚", Alias: "阿砚", Detail: "生性谨慎。\n行为底线：绝不说谎、不弃船", From: ids[0]})
@@ -68,6 +110,7 @@ func TestContinuationRules(t *testing.T) {
 
 func TestContinuationReview(t *testing.T) {
 	a, p, ids := testutil.StoryFixture(t, 4)
+	testutil.Must(t, a.SavePlan(p, "场景/"+ids[2], "场景甲\n- [x] 已完成\n- [ ] 检查船舱\n- [ ] 雾港今日封渡"))
 	testutil.MemoryFinal(t, a, p, ids[0], "雾港今日封渡。")
 	testutil.MemoryFinal(t, a, p, ids[1], "在灯芯下找到船票。")
 	testutil.MemoryFinal(t, a, p, ids[3], "明日有人来接应。")
@@ -81,6 +124,9 @@ func TestContinuationReview(t *testing.T) {
 	testutil.Must(t, err)
 	report, err := a.CheckContinuation(p, r.ID)
 	testutil.Must(t, err)
+	if len(report.Tasks) != 2 || report.Tasks[0].Line != 3 || report.Tasks[1].Line != -1 {
+		t.Fatal(report.Tasks)
+	}
 	if len(report.Repeats) != 1 || report.Repeats[0].Line != 0 || len(report.Outline) != 2 || report.Outline[0].Line != -1 || report.Outline[1].Line != 3 {
 		t.Fatal(report)
 	}

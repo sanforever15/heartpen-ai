@@ -7,7 +7,7 @@ import { api } from '../../desktop'
 const taskLine = /^- \[([ xX])\] +(.+?)\s*$/
 
 export function DesktopOutline(){
-  const {sections,book,project,run,reload,switchChapter,go,busy,showToast}=useApp()
+  const {sections,book,project,run,reload,switchChapter,go,busy,showToast,observer,draft,setDraft}=useApp()
   const [plans,updatePlans]=useState<Record<string,string>>()
   const [plan,editPlan]=useState<{key:string,title:string,body:string,task:string}>()
   const [filter,setFilter]=useState('全部章节')
@@ -71,7 +71,10 @@ export function DesktopOutline(){
   const move=(id,d)=>run(async()=>{await api.MoveSection(book,id,d);await reload()})
   const [folded,fold]=useState<string[]>([])
   return <>
-    <PageHead title="大纲与目录" desc="调整章节顺序后，请重新核对设定和摘要。" actions={<button className="btn primary" onClick={()=>set({title:'',volume:'',outline:''})}>新增章节</button>}/>
+    <PageHead title="大纲与目录" desc="调整章节顺序后，请重新核对设定和摘要。" actions={<>
+      {observer==='作者'&&<button className="btn" disabled={busy} onClick={()=>{setDraft({...draft,task:'大纲规划',model:''});go('A01')}}>AI 规划大纲</button>}
+      <button className="btn primary" onClick={()=>set({title:'',volume:'',outline:''})}>新增章节</button>
+    </>}/>
     {all&&<section className="card" style={{marginBottom:14}}>
       <div className="row gap wrap sp">
         <h3>创作进度</h3><span>{all.words.toLocaleString()} 字{project.target>0?' / 目标 '+project.target.toLocaleString()+' 字':''}</span>

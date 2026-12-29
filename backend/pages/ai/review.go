@@ -382,7 +382,7 @@ func (a *AI) UndoChangeAt(project, id string, base int, snapshot, op string) (cr
 	if base <= 0 {
 		return creation.Chapter{}, errors.New("请重新预览撤销影响")
 	}
-	return a.reviewChange(project, id, base, nil, op, true, snapshot)
+	return a.reviewChange(project, id, base, nil, op, true, snapshot, nil)
 }
 
 func (a *AI) RejectCandidate(project, id string, selected []int) error {
@@ -491,18 +491,23 @@ func (a *AI) PreviewChangeScope(project, id string) (string, error) {
 }
 
 func (a *AI) ApplyChangeAt(project, id string, base int, selected []int, op, scope string) (creation.Chapter, error) {
-	return a.reviewChange(project, id, base, selected, op, false, scope)
+	return a.reviewChange(project, id, base, selected, op, false, scope, nil)
 }
 
 func (a *AI) ApplyChange(project, id string, base int, selected []int, op string) (creation.Chapter, error) {
-	return a.reviewChange(project, id, base, selected, op, false, "")
+	return a.reviewChange(project, id, base, selected, op, false, "", nil)
 }
 
 func (a *AI) UndoChange(project, id, op string) (creation.Chapter, error) {
-	return a.reviewChange(project, id, 0, nil, op, true, "")
+	return a.reviewChange(project, id, 0, nil, op, true, "", nil)
 }
 
-func (a *AI) reviewChange(project, id string, base int, selected []int, op string, undo bool, snapshot string) (c creation.Chapter, e error) {
+func (a *AI) ApplyOutline(project, id string, base int, draft creation.OutlineDraft, op, scope string) error {
+	_, err := a.reviewChange(project, id, base, nil, op, false, scope, &draft)
+	return err
+}
+
+func (a *AI) reviewChange(project, id string, base int, selected []int, op string, undo bool, snapshot string, draft *creation.OutlineDraft) (c creation.Chapter, e error) {
 	db, e := a.Store.Project(project)
 	if e != nil {
 		return
@@ -524,7 +529,14 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 		return c, errors.New("无法处理此候选稿")
 	}
 	// 采纳、推演和撤销共用作品内的事务回执。旧版仅存操作号，不能证明两次请求一致。
-	payload, err := json.Marshal([]any{id, base, selected, undo, snapshot})
+	request := []any{id, base, selected, undo, snapshot}
+	if draft != nil {
+		if r.Request.Task != "大纲规划" || r.Request.Observer != "作者" || len(r.Rejected) > 0 || len(draft.Chapters) > 30 {
+			return c, errors.New("请选择有效的作者规划稿，最多三十章")
+		}
+		request = append(request, draft)
+	}
+	payload, err := json.Marshal(request)
 	if err != nil {
 		return c, err
 	}
@@ -551,7 +563,7 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 		if _, err = tx.Exec("INSERT INTO story_receipts VALUES(?,?,?)", op, string(payload), string(body)); err != nil {
 			return err
 		}
-		if r.Request.Task == "剧情推演" {
+		if r.Request.Task == "剧情推演" || draft != nil {
 			return store.CommitEdit(tx)
 		}
 		return tx.Commit()
@@ -614,7 +626,14 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 				return c, errors.New("SCOPE_DENIED 素材授权已失效或不允许导出，无法采纳到正文或章纲")
 			}
 		}
-		if r.Request.Task == "剧情推演" {
+		if draft != nil {
+			if applied != "" || r.InOutline {
+				return c, errors.New("这份规划已采纳，请查看大纲与目录")
+			}
+			if e = creation.AppendOutline(tx, *draft); e != nil {
+				return c, e
+			}
+		} else if r.Request.Task == "剧情推演" {
 			lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(r.Text, "\r\n", "\n")), "\n")
 			if applied != "" || len(selected) != 1 || selected[0] < 0 || selected[0] >= len(lines) || !models.HasVisibleText(lines[selected[0]]) {
 				return c, errors.New("请选取一个尚未采纳的分支")
@@ -629,6 +648,8 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 			if e = tx.QueryRow("UPDATE sections SET outline=? WHERE id=? AND (SELECT status FROM project_meta)='在写' RETURNING id", c.Outline, c.ID).Scan(&c.ID); e != nil {
 				return
 			}
+		}
+		if draft != nil || r.Request.Task == "剧情推演" {
 			if _, e = tx.Exec("UPDATE ai_runs SET apply_op=?,data=json_set(data,'$.inOutline',json('true')) WHERE id=?", op, id); e != nil {
 				return
 			}

@@ -7,6 +7,7 @@ import { noteRefs, setNoteRefs } from '../library/selection'
 import { money, tasks, useModels } from '../models/useModels'
 import { pre } from './messageStyle'
 import { Candidates } from './Review'
+import { OutlineProposal } from './OutlineProposal'
 
 const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
 
@@ -29,6 +30,7 @@ function Chat({ compact = false }) {
   const [threads, setThreads] = useState<any[]>([])
   const [messages, setMessages] = useState<any[]>([])
   const [preview, setPreview] = useState<any>()
+  const [proposal, setProposal] = useState<any>()
   const [pair,compare] = useState<string[]>([])
   const [recall, setRecall] = useState('')
   const [busy, setBusy] = useState(false)
@@ -87,6 +89,8 @@ function Chat({ compact = false }) {
     setError('')
     try {
       await flush()
+      const planCount=task==='大纲规划'?Number(draft.planCount??3):undefined
+      if(task==='大纲规划'&&(!Number.isInteger(planCount)||planCount<1||planCount>30))throw Error('请规划 1 至 30 章')
       const current = await api.ReadChapter(book, chapter.id)
       const s = observer === '作者' && !memory ? sel : null
       const selection = s && {
@@ -95,7 +99,7 @@ function Chat({ compact = false }) {
         text: s.text,
       }
       const result = await api.PreviewContext({
-        projectId: book, chapterId: chapter.id, version: current.version, selection,
+        projectId: book, chapterId: chapter.id, version: current.version, selection, planCount,
         text: draft.text || '', providerId: model, observer, refs:memory?[]:refs, task, thread,
         limit: Number(draft.limit || 2048), history: !!draft.history && !memory && !refs.length,
         recall: observer==='作者' && !memory ? recall.trim() : '',
@@ -146,7 +150,9 @@ function Chat({ compact = false }) {
           {!!r.rejected?.length && <p className="sm muted">{r.status==='rejected'?'已拒绝整稿':'已拒绝 '+r.rejected.length+' 段'} · 此轮不再作为历史发送</p>}
           {r.status === 'running' && <span role="status"> 正在生成…</span>}
           {r.error && <p className="sm muted">{r.error}</p>}
-          {r.status === 'completed' && r.request.task !== '构思' && <div className="mt-sm">
+          {r.status === 'completed' && r.request.task === '大纲规划' &&
+            <div className="mt-sm">{r.inOutline ? '已采纳到大纲与目录' : <button className="btn sm" onClick={()=>setProposal(r)}>审阅大纲与章节</button>}</div>}
+          {r.status === 'completed' && !['构思','大纲规划'].includes(r.request.task) && <div className="mt-sm">
             <button className="btn sm" onClick={() => { update({ review: r.id,reviewTask:r.request.task }); go(memoryPage[r.request.task] || (r.request.task === '剧情推演' ? 'A05' : 'A04')) }}><FileDiff size={13} />{memoryPage[r.request.task]?'核对结果':r.request.task === '剧情推演' ? '查看分支' : '审阅候选稿'}</button>
           </div>}
         </div>
@@ -160,6 +166,7 @@ function Chat({ compact = false }) {
       </label>}
       {!usable.length && <div className="callout warn sm">暂无可用模型<button className="btn sm" onClick={() => go('P01')}>配置连接</button></div>}
       {memory && <p className="callout warn sm">预览将包含本章全文、可见设定与前章摘要。不会附加选区或素材卡。</p>}
+      {task==='大纲规划'&&<label className="row gap wrap sm">规划章数<input className="input" style={{width:80}} type="number" min={1} max={30} value={draft.planCount??3} onChange={e=>update({planCount:e.target.value})}/><span className="muted grow">每次 1 至 30 章，生成后可修改和勾选。</span></label>}
       {!memory && !refs.length && <label className="check sm"><input type="checkbox" checked={!!draft.history} onChange={e=>update({history:e.target.checked})}/>携带本会话最近 6 轮（同版本、视角和模型，排除素材）</label>}
       {!memory && sel && observer === '作者' && <div className="excerpt">选区 · {sel.text.slice(0, 70)}</div>}
       {!memory && !!refs.length && <div className="tag-cloud">{refs.map(id => <button key={id} className="chip" onClick={() => {
@@ -185,6 +192,7 @@ function Chat({ compact = false }) {
           : <button className="btn primary" disabled={busy || !canUse} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
     </div>
+    {proposal&&<OutlineProposal run={proposal} close={()=>setProposal(undefined)} />}
     {pair.length===2&&pair.every(id=>messages.some(r=>r.id===id))&&<Drawer title="同一指令 · 模型对照" width={880} onClose={()=>compare([])}>
       <div className="grid g2">{pair.map(id=>{const r=messages.find(x=>x.id===id);return <section className="card" key={id}><h4 style={pre}>{r.destination}</h4><p style={pre}>{r.text || (!r.error && '生成中…')}</p>{r.error && <p role="status" className="callout warn">{r.error}</p>}</section>})}</div>
     </Drawer>}

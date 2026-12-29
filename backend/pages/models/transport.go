@@ -47,6 +47,7 @@ type Provider struct {
 	Structured     bool     `json:"structured"`
 	StructuredTime string   `json:"structuredTime"`
 	probeSchema    bool
+	OutlineCount   int    `json:"-"`
 	TestMillis     int64  `json:"testMillis"`
 	TestTime       string `json:"testTime"`
 }
@@ -185,6 +186,12 @@ func StreamModel(ctx context.Context, p Provider, key, prompt string, limit int,
 		// ponytail: 仅对已验证的千问预设索取用量，其他服务确认支持后再启用。
 		if p.Channel == "local" && p.Model == "heartpen-qwen" {
 			body["stream_options"] = map[string]bool{"include_usage": true}
+			if p.OutlineCount > 0 {
+				body["response_format"] = json.RawMessage(fmt.Sprintf(`{"type":"json_schema","json_schema":{"name":"outline","strict":true,"schema":{
+					"type":"object","properties":{"总纲":{"type":"string","minLength":1},"章节":{"type":"array","minItems":%d,"maxItems":%d,
+					"items":{"type":"object","properties":{"章名":{"type":"string","minLength":1},"章纲":{"type":"string","minLength":1}},
+					"required":["章名","章纲"],"additionalProperties":false}}},"required":["总纲","章节"],"additionalProperties":false}}}`, p.OutlineCount, p.OutlineCount))
+			}
 		}
 	}
 	if p.probeSchema {

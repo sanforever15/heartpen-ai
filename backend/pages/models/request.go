@@ -23,6 +23,7 @@ type AIRequest struct {
 	Task       string       `json:"task"`
 	ProviderID string       `json:"providerId"`
 	Limit      int          `json:"limit"`
+	PlanCount  int          `json:"planCount,omitempty"`
 	Observer   string       `json:"observer"`
 	Selection  *AISelection `json:"selection"`
 	Refs       []string     `json:"refs"`

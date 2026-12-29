@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"heartpen-ai/internal/store"
+	"heartpen-ai/pages/models"
 )
 
 func insertSection(tx *sql.Tx, s Section, blocks []store.Block) error {
@@ -150,7 +151,7 @@ func (a *Creation) SplitChapter(p, cid string, base, at int, title string) (Sect
 	return next, tx.Commit()
 }
 
-func (a *Creation) SaveSection(id string, s Section) (Section, error) {
+func validateSection(s Section) (Section, error) {
 	// 目录是卷名的层级路径，章节 ID 与正文独立于路径，旧版仍能打开。
 	if s.Volume != "" {
 		parts := strings.Split(s.Volume, "/")
@@ -163,12 +164,68 @@ func (a *Creation) SaveSection(id string, s Section) (Section, error) {
 		}
 		s.Volume = strings.Join(parts, "/")
 	}
-	db, e := a.Store.Project(id)
+	if strings.TrimSpace(s.Title) == "" || len(s.Title) > 1024 || len(s.Volume) > 512 || len(s.Outline) > 1000000 {
+		return s, errors.New("请检查章名与大纲长度")
+	}
+	return s, nil
+}
+
+type OutlineDraft struct {
+	Summary  string    `json:"summary"`
+	Volume   string    `json:"volume"`
+	Chapters []Section `json:"chapters"`
+}
+
+// 总纲只追加，章节统一建在书末。任何一章无效都由采纳事务回滚。
+func AppendOutline(tx *sql.Tx, d OutlineDraft) error {
+	summary := strings.TrimSpace(d.Summary)
+	if len(d.Chapters) > 30 || len(d.Chapters) == 0 && summary == "" || len(summary) > 1000000 {
+		return errors.New("请填写总纲或选择一至三十章")
+	}
+	if summary != "" {
+		if !models.HasVisibleText(summary) {
+			return errors.New("总纲缺少可见文字")
+		}
+		if _, err := tx.Exec(PlanSchema); err != nil {
+			return err
+		}
+		var old string
+		if err := tx.QueryRow("SELECT coalesce((SELECT body FROM writing_plans WHERE scope='总纲'),'')").Scan(&old); err != nil {
+			return err
+		}
+		if old != "" {
+			summary = old + "\n" + summary
+		}
+		if len(summary) > 1000000 {
+			return errors.New("追加后总纲过长")
+		}
+		if _, err := tx.Exec("INSERT OR REPLACE INTO writing_plans VALUES('总纲',?)", summary); err != nil {
+			return err
+		}
+	}
+	for _, ch := range d.Chapters {
+		s, err := validateSection(Section{ID: store.NewID(), Title: strings.TrimSpace(ch.Title), Volume: d.Volume, Outline: strings.TrimSpace(ch.Outline)})
+		if err != nil {
+			return err
+		}
+		if !models.HasVisibleText(s.Title) || !models.HasVisibleText(s.Outline) || strings.ContainsAny(s.Title, "\n\r\x00") {
+			return errors.New("每章都需要单行章名和有效章纲")
+		}
+		if err = insertSection(tx, s, []store.Block{{ID: store.NewID(), Text: ""}}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (a *Creation) SaveSection(id string, s Section) (Section, error) {
+	s, e := validateSection(s)
 	if e != nil {
 		return s, e
 	}
-	if strings.TrimSpace(s.Title) == "" || len(s.Title) > 1024 || len(s.Volume) > 512 || len(s.Outline) > 1000000 {
-		return s, errors.New("请检查章名与大纲长度")
+	db, e := a.Store.Project(id)
+	if e != nil {
+		return s, e
 	}
 	tx, e := store.BeginEdit(db)
 	if e != nil {

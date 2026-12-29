@@ -65,7 +65,7 @@ for start in range(0, len(texts), 12):
 matrix = np.concatenate(vectors)
 if split:
     scores = matrix[:split] @ matrix[split:].T
-    print(json.dumps({"jobId": request["jobId"], "scores": scores.clip(-1, 1).round(4).tolist()}, allow_nan=False))
+    print(json.dumps({"jobId": request["jobId"], "scores": scores.clip(-1, 1).astype(float).round(4).tolist()}, allow_nan=False))
 else:
     scores = matrix[1:] @ matrix[0]
     print(json.dumps({"jobId": request["jobId"], "order": np.argsort(-scores)[:20].tolist()}))

@@ -276,6 +276,9 @@ func TestLibraryCancellation(t *testing.T) {
 		t.Fatal(err)
 	}
 	g := library.SourceGrant{Holder: "我", Basis: "自有", Local: true, Expires: "2001-01-01"}
+	if _, err := a.RetryCatalog(book, "书目", []string{"中文维基文库"}); err == nil {
+		t.Fatal("离线模式允许重试")
+	}
 	if res, err := a.SearchCatalog(book, "书目", true); err != nil || len(res.Entries) != 1 || res.Warning == "" {
 		t.Fatal(res, err)
 	}

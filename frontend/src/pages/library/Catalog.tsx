@@ -15,23 +15,31 @@ export function Catalog() {
   const [revoke, setRevoke] = useState<Source & {token:string}>()
   const [training, setTraining] = useState<{source:Source,count:number,sample:string}>()
   const [warning, warn] = useState('')
+  const [failed, setFailed] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
   const [stars, setStars] = useState(false)
   const request = useRef(0)
-  const search = async (text: string, online = false) => {
+  const search = async (text: string, online = false, retry = false) => {
     const n = ++request.current
     setBusy(true)
     try {
-      const res = await api.SearchCatalog(book, text, online)
-      if (n === request.current) { setList(res.entries); warn(res.warning) }
-    } catch (e) { showToast(String(e)) }
+      const res = retry ? await api.RetryCatalog(book, text, failed) : await api.SearchCatalog(book, text, online)
+      if (n !== request.current) return
+      setList(rows => retry ? [...rows, ...res.entries] : res.entries)
+      setFailed(res.failed || [])
+      warn(res.warning)
+    } catch (e) { if (n === request.current) showToast(String(e)) }
     finally { if (n === request.current) setBusy(false) }
   }
   useEffect(() => {
     const n = ++request.current
+    setFailed([])
+    warn('')
+    setList([])
+    setBusy(true)
     const timer = setTimeout(() => { if (n === request.current) search(q) }, 180)
-    return () => clearTimeout(timer)
-  }, [q, prefs.offline])
+    return () => { ++request.current; clearTimeout(timer) }
+  }, [book, q, prefs.offline])
   const open = async (id: string) => {
     try { setDetail(await api.GetCatalogEntry(book, id)) } catch (e) { showToast(String(e)) }
   }
@@ -62,7 +70,7 @@ export function Catalog() {
   }
   const close = () => setDetail(undefined)
   return <>
-    <PageHead title="小说搜索" desc="本地书单优先。仅点击联网查询或站外搜索时发送检索词。"
+    <PageHead title="小说搜索" desc="本地书单优先。仅在联网查询、重试或站外搜索时发送检索词。"
       actions={<><button className="btn" onClick={() => go('L05')}>我的素材卡</button><button className="btn primary" onClick={() => setDraft({...blank, title:q})}>新建书目</button></>} />
     <div className="card col gap">
       <div className="row gap wrap">
@@ -75,9 +83,12 @@ export function Catalog() {
         <div className="row gap wrap sm muted">站外入口
           {['起点','番茄','晋江','Open Library'].map(site => <button key={site} className="btn sm" onClick={() => api.OpenCatalogSite(site,q).catch((e:any) => showToast(String(e)))}>{site}{site === '晋江' ? '首页' : '搜索'} ↗</button>)}
         </div>}
-      {warning && <p role="status" className="callout warn sm">{warning}</p>}
+      {warning && <div className="callout warn sm row gap wrap"><span role="status" className="grow">{warning}</span>
+        {!prefs.offline && failed.length > 0 && <button className="btn sm" disabled={busy} onClick={() => search(q, true, true)}>只重试失败来源</button>}
+      </div>}
     </div>
-    {busy ? <p role="status" className="mt muted">正在查询书目…</p> : !visible.length ?
+    {busy && <p role="status" className="mt muted">正在查询书目…</p>}
+    {!visible.length ? !busy &&
       <Empty title={q || stars ? '没有匹配的书目' : '本地书单还是空的'} desc="新建书目后，可关联你有权使用的 TXT 或 Markdown 文本。" /> :
       <table className="t mt"><thead><tr><th>书名</th><th>作者</th><th>版本</th><th>来源</th><th>操作</th></tr></thead>
         <tbody>{visible.map((e,i) => <tr key={e.id || i}>

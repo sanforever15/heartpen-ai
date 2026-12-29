@@ -18,6 +18,9 @@ export function Candidates({ plot }: { plot: boolean }) {
   const stale = q?.version !== chapter.version
   const lines = r?.text.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, '').split(/\r?\n/) || []
   const remaining = lines.map((_,i)=>i).filter(i=>!r.rejected?.includes(i))
+  const repeated = new Set<number>(r?.repeated)
+  const hasRepeats = !r?.applied && remaining.some(i => repeated.has(i))
+  const selectedRepeats = selected.filter(i => repeated.has(i)).length
   const original = q?.selection?.text.split('\n') || []
   const editing = ['改写','润色'].includes(q?.task)
   const grouped = editing && lines.length !== original.length
@@ -92,6 +95,10 @@ export function Candidates({ plot }: { plot: boolean }) {
       {list.map(x => <option key={x.id} value={x.id}>{x.stamp} · {x.request.task} · {x.destination}</option>)}
     </select>
     {stale && !r.applied && <label className="callout warn mt"><input type="checkbox" checked={ok} onChange={e => confirm(e.target.checked)} />正文已变化。我已核对差异，同意在原段中重新定位唯一未变的选区。选区已改动时请重新生成。</label>}
+    {q.task === '续写' && chapter.outline && <details className="card mt" open>
+      <summary>当前章纲{q.skipPlan ? ' · 生成时未引用规划' : ''}</summary>
+      <p className="mt-sm" style={{...pre, maxHeight:150, overflow:'auto'}}>{chapter.outline}</p>
+    </details>}
     {!plot && <div className="grid g2 mt">
       <section className="card"><h4>生成基线 · v{q.version}</h4><p style={pre}>{s?.text || '章末续写'}</p></section>
       <section className="card"><h4>当前稿 · v{chapter.version}</h4><div style={{ ...pre, maxHeight: 240, overflow: 'auto' }}>{current.map(b => b.text).join('\n')}</div></section>
@@ -100,13 +107,18 @@ export function Candidates({ plot }: { plot: boolean }) {
       <div className="row sp"><h4>{plot ? '备选分支' : '候选稿'}</h4>
         {!plot && !r.applied && <button className="btn sm" onClick={() => choose(selected.length === remaining.length ? [] : remaining)}>全选 / 清空</button>}
       </div>
+      {hasRepeats && <div className="callout warn row gap wrap mt-sm">
+        <span className="grow">标记段落与生成时引用的前文整段相同，或有至少 8 字重合（含中间多一个字）。请核对后决定是否保留。</span>
+        <button className="btn sm" disabled={busy} onClick={()=>choose(remaining.filter(i=>!repeated.has(i)))}>仅选未标记段落</button>
+      </div>}
       {lines.map((text, i) => <label key={i} className="fact mt-sm" style={pre}>
+        {repeated.has(i) && !r.rejected?.includes(i) && <Badge tone="amber">疑似重复</Badge>}
         <input type={plot ? 'radio' : 'checkbox'} disabled={!!r.applied || r.inOutline || r.rejected?.includes(i)} checked={selected.includes(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />{r.rejected?.includes(i)?<del>已拒绝 · {text}</del>:blank(i)?'空白候选，无法覆盖原文':text}
       </label>)}
       {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>
         {!r.undone && <button className="btn" disabled={busy} onClick={previewUndo}>预览撤销</button>}
       </div> : <div className="row gap wrap">
-        <button className="btn primary" disabled={busy || blocked || !selected.length || grouped && selected.length!==lines.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : '采纳所选段落'}</button>
+        <button className="btn primary" disabled={busy || blocked || !selected.length || grouped && selected.length!==lines.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : selectedRepeats ? '采纳所选段落（含 '+selectedRepeats+' 段疑似重复）' : '采纳所选段落'}</button>
         {blocked && <span role="status">{emptyContinuation ? '请至少选择一段含可见文字的续写稿。' : '请取消勾选空白候选，保留对应原文。'}</span>}
         {!grouped && <button className="btn" disabled={busy || !selected.length} onClick={()=>reject(selected)}>拒绝所选</button>}
         {grouped && <span className="sm muted">原文与候选段数不同，只能整组处理。</span>}

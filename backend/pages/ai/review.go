@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"unicode"
 
 	"heartpen-ai/internal/store"
 	"heartpen-ai/pages/creation"
@@ -15,6 +16,60 @@ import (
 	"heartpen-ai/pages/memory"
 	"heartpen-ai/pages/models"
 )
+
+// ponytail: 只比较字面重合，语义相似仍交由作者判断。
+func repeatedLines(source, candidate string) []int {
+	const width = 8
+	normalize := func(text string) string {
+		return strings.Map(func(r rune) rune {
+			if unicode.IsLetter(r) || unicode.IsNumber(r) {
+				return r
+			}
+			return -1
+		}, text)
+	}
+	paragraphs := make(map[string]bool)
+	windows := make(map[[width]rune]bool)
+	for line := range strings.SplitSeq(source, "\n") {
+		key := normalize(line)
+		paragraphs[key] = true
+		chars := []rune(key)
+		for i := width; i <= len(chars); i++ {
+			windows[[width]rune(chars[i-width:i])] = true
+		}
+	}
+	var repeated []int
+nextLine:
+	for n, line := range strings.Split(strings.TrimSpace(candidate), "\n") {
+		key := normalize(line)
+		if key == "" {
+			continue
+		}
+		if paragraphs[key] {
+			repeated = append(repeated, n)
+			continue
+		}
+		chars := []rune(key)
+		for i := 0; i+width <= len(chars); i++ {
+			part := [width]rune(chars[i:])
+			if windows[part] {
+				repeated = append(repeated, n)
+				continue nextLine
+			}
+			// 允许续写中间多一个字，如“找到船票”变为“找到了船票”。
+			if i+width < len(chars) {
+				for j := width - 1; j > 0; j-- {
+					part[j] = chars[i+j+1]
+					if windows[part] {
+						repeated = append(repeated, n)
+						continue nextLine
+					}
+				}
+			}
+		}
+	}
+	return repeated
+}
 
 func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block, error) {
 	q := r.Request

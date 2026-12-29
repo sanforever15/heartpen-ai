@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 
@@ -204,6 +205,38 @@ func TestDialogueScope(t *testing.T) {
 	testutil.Must(t, e)
 	if !v.Clipped || v.Input+q.Limit > 8192 || !strings.Contains(v.Prompt, "落日") {
 		t.Fatal("章末未按上下文预算裁剪")
+	}
+}
+
+func TestContinuationEcho(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 2)
+	const last = "雾港封渡的第三夜，旧灯忽然响了。在灯芯下找到船票。"
+	first := testutil.MemoryFinal(t, a, p, ids[0], last)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		fmt.Fprintf(w, "data: {\"choices\":[{\"delta\":{\"content\":%q},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n", "沈砚在雾港封渡的第三夜，旧灯忽然响了！他举起灯。\r\n\r\n船票上竟写着明天的日期。\n"+last+"\n沈砚在灯芯下找到了船票。")
+	}))
+	defer server.Close()
+	pr, err := a.SaveProvider(models.Provider{Channel: "local", Model: "test", Enabled: true, Currency: "CNY", URL: server.URL}, "")
+	testutil.Must(t, err)
+	for _, q := range []models.AIRequest{
+		{ChapterID: ids[0], Version: first.Version},
+		{ChapterID: ids[1]},
+		{ChapterID: ids[1], SkipPlan: true},
+	} {
+		q.ProjectID, q.ProviderID, q.Observer, q.Task, q.Limit = p, pr.ID, "作者", "续写", 100
+		v, err := a.PreviewContext(q)
+		testutil.Must(t, err)
+		if !q.SkipPlan && strings.Count(v.Prompt, last) != 1 {
+			t.Fatal("章末与自动摘录重复发送", v.Prompt)
+		}
+		id, err := a.StartRun(v.ID, v.Token, store.NewID())
+		testutil.Must(t, err)
+		a.Models.Jobs.WG.Wait()
+		r, err := a.GetRun(p, id)
+		testutil.Must(t, err)
+		if r.Status != "completed" || !q.SkipPlan && !slices.Equal(r.Repeated, []int{0, 3, 4}) || q.SkipPlan && len(r.Repeated) != 0 {
+			t.Fatalf("未按实际发送的章末标记段落：%+v", r)
+		}
 	}
 }
 

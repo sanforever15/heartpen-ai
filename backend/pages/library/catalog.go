@@ -10,6 +10,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -39,6 +40,7 @@ type CatalogEntry struct {
 type CatalogResult struct {
 	Entries []CatalogEntry `json:"entries"`
 	Warning string         `json:"warning"`
+	Failed  []string       `json:"failed,omitempty"`
 }
 
 type SourceGrant struct {
@@ -116,12 +118,38 @@ func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, err
 		result.Warning = "纯离线模式，仅显示本地书单"
 		return result, nil
 	}
-	client := http.Client{Transport: &http.Transport{Proxy: catalogProxy, DisableKeepAlives: true}, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	result.SearchOnline(a.Store.Ctx, &client, q)
+	result.SearchOnline(a.Store.Ctx, catalogClient(), q)
 	return result, nil
 }
 
-func (result *CatalogResult) SearchOnline(ctx context.Context, client *http.Client, q string) {
+func catalogClient() *http.Client {
+	return &http.Client{Transport: &http.Transport{Proxy: catalogProxy, DisableKeepAlives: true}, Timeout: 8 * time.Second, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+}
+
+func (a *Library) RetryCatalog(book, q string, failed []string) (CatalogResult, error) {
+	result := CatalogResult{Entries: []CatalogEntry{}}
+	q = strings.TrimSpace(q)
+	if _, err := LibraryDB(a, book); err != nil {
+		return result, err
+	}
+	if a.Store.Offline() || q == "" || len(q) > 500 || len(failed) == 0 || len(failed) > 3 {
+		return result, errors.New("请检查联网设置、检索词和待重试来源")
+	}
+	for _, site := range failed {
+		if !catalogOrigin(site) {
+			return result, errors.New("未知书目来源")
+		}
+	}
+	result.SearchOnline(a.Store.Ctx, catalogClient(), q, failed...)
+	return result, nil
+}
+
+func catalogOrigin(site string) bool {
+	return site == "Open Library" || site == "Apple Books" || site == "中文维基文库"
+}
+
+func (result *CatalogResult) SearchOnline(ctx context.Context, client *http.Client, q string, only ...string) {
+	result.Failed = nil
 	sites := []struct {
 		name, endpoint string
 		entries        []CatalogEntry
@@ -134,6 +162,9 @@ func (result *CatalogResult) SearchOnline(ctx context.Context, client *http.Clie
 	var wg sync.WaitGroup
 	for i := range sites {
 		site := &sites[i]
+		if len(only) > 0 && !slices.Contains(only, site.name) {
+			continue
+		}
 		wg.Go(func() {
 			site.entries, site.err = QueryCatalog(ctx, client, site.name, site.endpoint+url.QueryEscape(q))
 		})
@@ -142,6 +173,7 @@ func (result *CatalogResult) SearchOnline(ctx context.Context, client *http.Clie
 	var warnings []string
 	for _, site := range sites {
 		if site.err != nil {
+			result.Failed = append(result.Failed, site.name)
 			reason := "暂不可用"
 			if errors.Is(site.err, context.DeadlineExceeded) {
 				reason = "连接超时，请稍后重试"
@@ -301,7 +333,7 @@ func (a *Library) SaveBookmark(book string, e CatalogEntry) (string, error) {
 	if e.Title == "" || len(e.Title)+len(e.Edition)+len(e.Author) > 2000 {
 		return "", errors.New("请填写有效的书名、作者和版本")
 	}
-	if e.Origin != "Open Library" && e.Origin != "Apple Books" && e.Origin != "中文维基文库" {
+	if !catalogOrigin(e.Origin) {
 		e.Origin = "本地书单"
 	}
 	id := store.NewID()

@@ -22,6 +22,7 @@ type AI struct {
 
 type AIRun struct {
 	Rejected    []int            `json:"rejected,omitempty"`
+	Repeated    []int            `json:"repeated,omitempty"`
 	InOutline   bool             `json:"inOutline"`
 	ID          string           `json:"id"`
 	Request     models.AIRequest `json:"request"`
@@ -118,9 +119,11 @@ func Generate(a *AI, ctx context.Context, db *sql.DB, r AIRun, p models.Provider
 	emit("started", nil)
 	// 出站前再次核验排队期间可能发生变化的授权。
 	a.Models.Jobs.Lock()
+	var priorText string
 	matchesPreview := func(provider models.Provider) bool {
 		var current models.AIPreview
 		text, err := a.compose(r.Request, provider, &current)
+		priorText = current.PriorText
 		return err == nil && text == prompt && slices.Equal(current.HistoryIDs, r.HistoryIDs)
 	}
 	if !matchesPreview(p) || ctx.Err() != nil {
@@ -190,6 +193,9 @@ func Generate(a *AI, ctx context.Context, db *sql.DB, r AIRun, p models.Provider
 		r.Error = e.Error()
 	default:
 		r.Status = "completed"
+		if priorText != "" {
+			r.Repeated = repeatedLines(priorText, r.Text)
+		}
 	}
 	if persist() != nil {
 		r.Status = "failed"

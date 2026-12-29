@@ -64,6 +64,16 @@ func TestCatalogSources(t *testing.T) {
 		})}
 		result := library.CatalogResult{Entries: []library.CatalogEntry{{Title: "本地"}}}
 		result.SearchOnline(context.Background(), client, "书&名")
+		if fail == "zh.wikisource.org" {
+			if len(result.Failed) != 1 || result.Failed[0] != "中文维基文库" {
+				t.Fatal("未准确记录失败来源", result.Failed)
+			}
+			retry := library.CatalogResult{}
+			retry.SearchOnline(context.Background(), client, "书&名", result.Failed...)
+			if len(retry.Entries) != 0 || len(retry.Failed) != 1 {
+				t.Fatal("重试重复请求已成功来源", retry)
+			}
+		}
 		openOK, appleOK := fail != "openlibrary.org" && fail != "both", fail != "itunes.apple.com" && fail != "both"
 		if result.Entries[0].Title != "本地" || strings.Contains(result.Warning, "Apple Books") == appleOK || strings.Contains(result.Warning, "Open Library") == openOK {
 			t.Fatal(fail, result)

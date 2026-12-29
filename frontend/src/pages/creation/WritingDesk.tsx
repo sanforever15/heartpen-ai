@@ -57,7 +57,7 @@ function ChapterPicker({close}:{close:()=>void}){
 
 type DraftMatch={chapter:string,version:number,block:string,paragraph:number,offset:number,before:string,after:string,number:number}
 type ReplacementPreview={scope:string,query:string,value:string,stamp:string,total:number,undo?:boolean,conflict?:string,
-  chapters:{id:string,title:string,volume:string,count:number,before:string,after:string,final:boolean}[]}
+  chapters:{id:string,title:string,volume:string,count:number,before:string,after:string,final:boolean,excluded?:boolean}[]}
 
 function DraftSearch({close,replacing}:{close:()=>void,replacing:boolean}){
   const {book,sections,sel,switchChapter,run,flush,busy}=useApp()
@@ -131,6 +131,12 @@ export function DesktopWritingDesk(){
   const canReplace=atMatch&&saveState==='saved'&&!busy&&replacement&&replacement!==match.query
   const closeMatch=()=>{setMatch(null);setReplacement(null);requestAnimationFrame(()=>input.current?.focus())}
   const [preview,setPreview]=useState<ReplacementPreview|null>(null)
+  const selectable=preview?.scope==='*'&&!preview.undo
+  const included=preview?.chapters.filter(c=>!c.excluded)??[]
+  const count=included.reduce((n,c)=>n+c.count,0)
+  const choose=(exclude:(c:ReplacementPreview['chapters'][number])=>boolean)=>{
+    setPreview({...preview,chapters:preview.chapters.map(c=>({...c,excluded:exclude(c)}))})
+  }
   const [hasBatch,setHasBatch]=useState(false)
   useEffect(()=>{
     let live=true
@@ -152,11 +158,13 @@ export function DesktopWritingDesk(){
     setPreview(data)
   })
   const confirmBatch=()=>run(async()=>{
+    if(!count)return
     applying.current=true
     try{
-      await applyReplacement(preview.scope,preview.query,preview.value,preview.stamp,!!preview.undo)
+      const ids=included.length<preview.chapters.length?included.map(c=>c.id):undefined
+      await applyReplacement(preview.scope,preview.query,preview.value,preview.stamp,!!preview.undo,ids)
       setHasBatch(!preview.undo)
-      showToast((preview.undo?'已撤销替换，恢复 ':'已替换 ')+preview.chapters.length+' 章，共 '+preview.total+' 处。可在各章历史中查看')
+      showToast((preview.undo?'已撤销替换，恢复 ':'已替换 ')+included.length+' 章，共 '+count+' 处。可在各章历史中查看')
       setPreview(null)
       closeMatch()
     }finally{applying.current=false}
@@ -215,16 +223,25 @@ export function DesktopWritingDesk(){
     {preview&&<Modal title={preview.undo?'撤销最近一次批量替换':'批量替换预览'} onClose={()=>{if(!applying.current)setPreview(null)}}
       footer={<>
         <button className="btn" disabled={busy} onClick={()=>setPreview(null)}>取消</button>
-        <button className="btn danger" disabled={busy||!!preview.conflict} onClick={confirmBatch}>{busy?'正在处理…':preview.undo?'确认撤销':'确认替换'}</button>
+        <button className="btn danger" disabled={busy||!count||!!preview.conflict} onClick={confirmBatch}>{busy?'正在处理…':preview.undo?'确认撤销':'确认替换'}</button>
       </>}>
-      <strong>{preview.scope==='*'?'全书':'本章'} · {preview.chapters.length} 章，共 {preview.total} 处</strong>
+      <strong role="status">{selectable?'全书 · 已选':preview.scope==='*'?'涉及':'本章'} {included.length} 章，共 {count} 处</strong>
       {preview.conflict&&<p className="callout bad mt-sm" role="alert">{preview.conflict}</p>}
       <p className="mt-sm" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}><del>{preview.undo?preview.value:preview.query}</del> → <mark>{preview.undo?preview.query:preview.value}</mark></p>
-      <p className="sm muted mt-sm">{preview.undo?'将按历史版本恢复以下章节的原文并留档。如其中任何一章已有新版本，整批撤销会停止。':'每章展示第一处原文。确认后替换全部匹配并逐章留档，可从各章历史恢复。'}</p>
-      {preview.chapters.some(c=>c.final)&&<p className="callout warn mt-sm">替换前已定稿的章节需重新定稿，相关记忆需核对。</p>}
+      <p className="sm muted mt-sm">{preview.undo?'将按历史版本恢复以下章节的原文并留档。如其中任何一章已有新版本，整批撤销会停止。':selectable?'每章展示第一处原文。仅替换勾选章节内的全部匹配，并逐章留档。':'展示第一处原文。确认后替换本章全部匹配，并保留历史版本。'}</p>
+      {selectable&&<div className="row gap-sm wrap mt-sm">
+        <button className="btn sm" disabled={busy||included.length===preview.chapters.length} onClick={()=>choose(()=>false)}>全选</button>
+        <button className="btn sm" disabled={busy||!count} onClick={()=>choose(()=>true)}>清空选择</button>
+        {preview.chapters.some(c=>c.final)&&<button className="btn sm" disabled={busy||!included.some(c=>c.final)} onClick={()=>choose(c=>c.final||!!c.excluded)}>排除已定稿</button>}
+        <span className="sm muted">共匹配 {preview.chapters.length} 章</span>
+      </div>}
+      {included.some(c=>c.final)&&<p className="callout warn mt-sm">替换前已定稿的章节需重新定稿，相关记忆需核对。</p>}
       <div style={{maxHeight:'40vh',overflowY:'auto'}} tabIndex={0} aria-label="涉及章节">
         {preview.chapters.map(c=><div className="mt-sm" key={c.id} style={{overflowWrap:'anywhere'}}>
-          <strong>{c.volume&&c.volume+' · '}{c.title} · {c.count} 处{c.final?' · 原已定稿':''}</strong>
+          <label className="row gap-sm">
+            {selectable&&<input type="checkbox" disabled={busy} checked={!c.excluded} onChange={()=>choose(item=>item===c?!c.excluded:!!item.excluded)}/>}
+            <strong>{c.volume&&c.volume+' · '}{c.title} · {c.count} 处{c.final?' · 已定稿':''}</strong>
+          </label>
           <p className="sm" style={{whiteSpace:'pre-wrap'}}>{c.before}<mark>{preview.query}</mark>{c.after}</p>
         </div>)}
       </div>

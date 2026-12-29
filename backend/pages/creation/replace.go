@@ -24,28 +24,37 @@ type ReplacementChapter struct {
 }
 
 type ReplacementPreview struct {
-	Conflict string               `json:"conflict,omitempty"`
-	Scope    string               `json:"scope"`
-	Query    string               `json:"query"`
-	Value    string               `json:"value"`
-	Stamp    string               `json:"stamp"`
-	Total    int                  `json:"total"`
-	Chapters []ReplacementChapter `json:"chapters"`
+	Conflict  string               `json:"conflict,omitempty"`
+	Scope     string               `json:"scope"`
+	Query     string               `json:"query"`
+	Value     string               `json:"value"`
+	Stamp     string               `json:"stamp"`
+	UndoStamp string               `json:"undoStamp,omitempty"`
+	Total     int                  `json:"total"`
+	Chapters  []ReplacementChapter `json:"chapters"`
 }
 
 func (a *Creation) PreviewReplacement(book, scope, query, value string) (ReplacementPreview, error) {
-	return a.replaceDrafts(book, scope, query, value, "")
+	return a.replaceDrafts(book, scope, query, value, "", nil)
 }
 
 func (a *Creation) ApplyReplacement(book, scope, query, value, stamp string) error {
 	if len(stamp) != 64 {
 		return errors.New("请先预览替换范围")
 	}
-	_, err := a.replaceDrafts(book, scope, query, value, stamp)
+	_, err := a.replaceDrafts(book, scope, query, value, stamp, nil)
 	return err
 }
 
-func (a *Creation) replaceDrafts(book, scope, query, value, stamp string) (out ReplacementPreview, err error) {
+func (a *Creation) ApplySelectedReplacement(book, query, value, stamp string, selected []string) error {
+	if len(stamp) != 64 || len(selected) == 0 {
+		return errors.New("请先预览并勾选需要替换的章节")
+	}
+	_, err := a.replaceDrafts(book, "*", query, value, stamp, selected)
+	return err
+}
+
+func (a *Creation) replaceDrafts(book, scope, query, value, stamp string, selected []string) (out ReplacementPreview, err error) {
 	defer translateSaveError(&err)
 	if book == "" || book != a.Store.ActiveProject() || scope == "" {
 		return out, errors.New("请先打开作品并选择替换范围")
@@ -71,8 +80,17 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string) (out R
 	// 同一预览重试只读回执，避免替换词包含原词时重复写入。
 	hash := sha256.New()
 	encoder := json.NewEncoder(hash)
-	encoder.Encode([]string{book, scope, query, value})
+	terms := []string{book, scope, query, value}
+	encoder.Encode(terms)
 	request := fmt.Sprintf("%x", hash.Sum(nil))
+	// 全书预览仍按完整范围核对，撤销只校验实际勾选的章节。
+	subset := sha256.New()
+	chosen := json.NewEncoder(subset)
+	if selected != nil {
+		chosen.Encode(terms)
+		data, _ := json.Marshal([]any{terms, selected})
+		request = fmt.Sprintf("%x", sha256.Sum256(data))
+	}
 	op := "批量替换:" + stamp
 	if stamp != "" {
 		var previous, result string
@@ -128,8 +146,17 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string) (out R
 			return out, fmt.Errorf("替换后《%s》超过 16 MB，请缩短替换文字", c.Title)
 		}
 		if c.Count > 0 {
+			digest := sha256.Sum256([]byte(raw))
 			encoder.Encode(c)
-			encoder.Encode(sha256.Sum256([]byte(raw)))
+			encoder.Encode(digest)
+			if selected != nil {
+				i := len(out.Chapters)
+				if i >= len(selected) || selected[i] != c.ID {
+					continue
+				}
+				chosen.Encode(c)
+				chosen.Encode(digest)
+			}
 			out.Total += c.Count
 			out.Chapters = append(out.Chapters, c)
 		}
@@ -146,6 +173,12 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string) (out R
 	}
 	if out.Stamp != stamp || out.Total == 0 {
 		return out, errors.New("正文或替换条件已变化，请重新预览")
+	}
+	if selected != nil {
+		if len(out.Chapters) != len(selected) {
+			return out, errors.New("勾选章节与预览不符，请重新预览")
+		}
+		out.UndoStamp = fmt.Sprintf("%x", subset.Sum(nil))
 	}
 
 	// 逐章读取和留档，所有章节和回执在同一事务内提交。
@@ -303,7 +336,11 @@ func (a *Creation) UndoReplacement(book, stamp string) (err error) {
 			return err
 		}
 	}
-	if fmt.Sprintf("%x", hash.Sum(nil)) != stamp {
+	expected := stamp
+	if batch.UndoStamp != "" {
+		expected = batch.UndoStamp
+	}
+	if fmt.Sprintf("%x", hash.Sum(nil)) != expected {
 		return errors.New("替换前原文与预览不符，整批未撤销")
 	}
 	if _, err = tx.Exec("UPDATE project_meta SET last_id=?", last); err != nil {

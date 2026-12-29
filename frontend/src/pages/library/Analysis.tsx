@@ -5,8 +5,14 @@ import { api } from '../../desktop'
 import { money, useModels } from '../models/useModels'
 import { selection, type Source, type Entry } from './selection'
 
+function discardReview() {
+  const review = selection.review
+  selection.review = undefined
+  if (review) api.CancelAnalysis(review.book,review.run).catch(() => {})
+}
+
 export function Analysis() {
-  const { book, showToast, go } = useApp()
+  const { book, showToast, go, run: runTask } = useApp()
   const { usable } = useModels()
   const [preview,setPreview] = useState<{token:string,prompt:string,destination:string,input:number,limit:number,cost:number,currency:string}>()
   const [entries, setEntries] = useState<Entry[]>([])
@@ -34,9 +40,15 @@ export function Analysis() {
   const provider = usable.find(p => p.url+' · '+p.model === source?.grant.destination)
   const running = useRef('')
   const mounted = useRef(true)
-  const stop = () => {
+  const cancelRunning = () => {
     if (running.current) api.CancelAnalysis(book,running.current).catch(() => {})
     running.current = ''
+  }
+  const stop = () => {
+    const unsaved = reviewed.size || Object.keys(titles).some(i => !saved.has(Number(i)))
+    if (whole && unsaved && !window.confirm('结束本轮核对会丢失未保存的标题和核实标记。确定继续吗？')) return false
+    cancelRunning()
+    discardReview()
     setJob('')
     setPreview(undefined)
     setResult(undefined)
@@ -44,7 +56,15 @@ export function Analysis() {
     setReviewed(new Set())
     setTitles({})
     setFilter('')
+    return true
   }
+  useEffect(() => {
+    if (!result?.results?.length || !source) return
+    // ponytail: 单窗口仅保留最近一轮核对进度，跨重启续审需另存草稿并重新校验来源。
+    const review = {book,entry,source:id,revision:source.revision,run:result.id,kind,python,chapter,filter,titles,reviewed,saved}
+    Object.assign(selection,{book,entry,source:id,review})
+    running.current = ''
+  },[result,source,book,entry,id,kind,python,chapter,filter,titles,reviewed,saved])
   useEffect(() => {
     mounted.current = true
     let stale=false
@@ -54,21 +74,46 @@ export function Analysis() {
     api.SearchCatalog(book,'',false).then(({entries}: {entries:Entry[]}) => {
       if(stale)return
       const ready=entries.filter(e=>e.availableCount>0)
+      const selected=ready.find(e => selection.book===book&&e.id===selection.entry)?.id || ready[0]?.id || ''
+      const review=selection.review
+      if (review && (review.book!==book || review.entry!==selected || (selection.source && selection.source!==review.source))) discardReview()
       setEntries(ready)
-      setEntry(ready.find(e => selection.book===book&&e.id===selection.entry)?.id || ready[0]?.id || '')
+      setEntry(selected)
     }).catch((e:any) => {if(!stale)showToast(String(e))})
-    return () => { stale=true; mounted.current = false; stop() }
+    return () => { stale=true; mounted.current = false; cancelRunning() }
   },[book])
   useEffect(() => {
     if (!entry) return
     let stale = false
     setSources([])
     setChapter(0)
-    api.GetCatalogEntry(book,entry).then((item:Entry) => {
+    api.GetCatalogEntry(book,entry).then(async (item:Entry) => {
       if (stale) return
       const available = item.sources.filter(s => s.available)
+      const review = selection.review
+      const preferred = review?.source || (selection.book===book && selection.entry===entry ? selection.source : '')
+      const selected = available.find(s => s.id===preferred) || available[0]
+      if (review) {
+        let restored
+        if (selected?.id===review.source && selected.revision===review.revision) {
+          try { restored = await api.GetAnalysisRun(book,review.run) }
+          catch (e) { if (!stale) showToast(String(e)) }
+        }
+        if (stale) return
+        if (restored?.status==='completed' && restored.results?.length===selected?.chapters.length) {
+          setWhole(true)
+          setKind(review.kind)
+          setPython(review.python)
+          setChapter(review.chapter)
+          setFilter(review.filter)
+          setTitles(review.titles)
+          setReviewed(review.reviewed)
+          setSaved(review.saved)
+          setResult(restored)
+        } else discardReview()
+      }
       setSources(available)
-      setId(available.find(s => selection.book===book&&selection.entry===entry&&s.id===selection.source)?.id || available[0]?.id || '')
+      setId(selected?.id || '')
     }).catch((e:any) => showToast(String(e)))
     return () => { stale = true }
   },[book,entry])
@@ -81,7 +126,7 @@ export function Analysis() {
     finally { setJob('') }
   }
   const start = async (token?:string) => {
-    stop()
+    if (!stop()) return
     setJob('pending')
     try {
       const run = token ? await api.StartModelAnalysis(book,token) : await api.StartAnalysis(book,id,whole ? -1 : chapter,kind,python && kind === '节奏')
@@ -98,9 +143,10 @@ export function Analysis() {
         }
         await new Promise(resolve => setTimeout(resolve,200))
       }
-    } catch(e) { stop(); showToast(String(e)) }
+    } catch(e) { if (mounted.current) { cancelRunning(); setJob(''); setResult(undefined); showToast(String(e)) } }
   }
-  const save = async (numbers=[chapter]) => {
+  const save = (numbers=[chapter]) => whole ? runTask(() => saveNotes(numbers)) : saveNotes(numbers)
+  const saveNotes = async (numbers:number[]) => {
     setSaving(true)
     try {
       if (whole) {
@@ -119,10 +165,10 @@ export function Analysis() {
       actions={<><button className="btn" onClick={() => go('L01')}>管理书目与授权</button>
         <button className="btn" onClick={() => go('L05')}>我的素材卡</button></>} />
     {!!entries.length && <div className="row gap card">
-      <select className="select grow" disabled={!!job||saving} value={entry} aria-label="书目" onChange={e => {stop();setEntry(e.target.value)}}>
+      <select className="select grow" disabled={!!job||saving} value={entry} aria-label="书目" onChange={e => {if(stop())setEntry(e.target.value)}}>
         {entries.map(e => <option key={e.id} value={e.id}>{[e.title,e.author,e.edition].filter(Boolean).join(' · ')}</option>)}
       </select>
-      {!!sources.length && <select className="select grow" disabled={!!job||saving} value={id} aria-label="资料来源" onChange={e => {stop();setChapter(0);setId(e.target.value)}}>
+      {!!sources.length && <select className="select grow" disabled={!!job||saving} value={id} aria-label="资料来源" onChange={e => {if(stop()){setChapter(0);setId(e.target.value)}}}>
         {sources.map(s => <option key={s.id} value={s.id}>{s.name} · {s.chapters.length} 章</option>)}
       </select>}
     </div>}
@@ -147,7 +193,7 @@ export function Analysis() {
         </div>
         <div className="card">
           <div className="row gap wrap">
-            {['节奏','冲突','人物入场','视角','伏笔'].map(k => <button key={k} className={'chip '+(kind===k?'on':'')} disabled={!!job||saving} onClick={() => {if(k!==kind){stop();setKind(k)}}}>{k}</button>)}
+            {['节奏','冲突','人物入场','视角','伏笔'].map(k => <button key={k} className={'chip '+(kind===k?'on':'')} disabled={!!job||saving} onClick={() => {if(k!==kind&&stop())setKind(k)}}>{k}</button>)}
             <span className="grow"/>
             {job ? <button className="btn" disabled={job==='pending'} onClick={stop}>取消分析</button> : <>
               {!whole && source.grant.sendChapter && <button className="btn" disabled={!provider} onClick={prepare}>预览模型拆书</button>}
@@ -155,14 +201,15 @@ export function Analysis() {
             </>}
           </div>
           {!whole && (!source.grant.sendChapter || !provider) && <p className="sm mt muted">{source.grant.sendChapter ? '已授权的模型不可用，请检查通道与离线设置。' : '如需云端拆书，请在书目授权中指定模型并允许发送单章正文。'}</p>}
-          <label className="check mt"><input type="checkbox" checked={whole} disabled={!!job||saving} onChange={e=>{stop();setWhole(e.target.checked)}}/>分析整书（共 {source.chapters.length} 章），逐章核实后保存</label>
-          {kind === '节奏' && <label className="check mt"><input type="checkbox" checked={python} disabled={!!job} onChange={e=>{stop();setPython(e.target.checked)}}/>使用系统 Python 分句，缺失时回退至标点统计</label>}
+          <label className="check mt"><input type="checkbox" checked={whole} disabled={!!job||saving} onChange={e=>{if(stop())setWhole(e.target.checked)}}/>分析整书（共 {source.chapters.length} 章），逐章核实后保存</label>
+          {kind === '节奏' && <label className="check mt"><input type="checkbox" checked={python} disabled={!!job||saving} onChange={e=>{if(stop())setPython(e.target.checked)}}/>使用系统 Python 分句，缺失时回退至标点统计</label>}
           {!!job && <p role="status" className="sm muted mt">{job==='pending'?'正在准备':'正在分析'} {source.chapters[whole ? result?.done || 0 : chapter]}…{whole && result && (' 已完成 '+result.done+' / '+result.total+' 章')}</p>}
           {!!states.length&&<>
-            <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {states.filter(s=>s==='失败').length} 章，已保存 {saved.size} 张。离开页面、切换任务或重新分析会清除未保存的结果。</p>
+            <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {states.filter(s=>s==='失败').length} 章，已保存 {saved.size} 张。切换页面可继续核对。关闭作品、更改授权、切换任务或重新分析会清除未保存的进度。</p>
             <div className="row gap wrap mt">
               <button className="btn sm" disabled={saving||pending<0||pending===chapter} onClick={()=>{setFilter('');setChapter(pending)}}>下一待核对章</button>
               <button className="btn sm primary" disabled={saving||!reviewed.size} onClick={()=>save([...reviewed])}>保存已核实（{reviewed.size}）</button>
+              <button className="btn sm" disabled={saving} onClick={stop}>结束本轮核对</button>
             </div>
             <h4 className="mt">{source.chapters[chapter]} · {states[chapter]}</h4>
           </>}

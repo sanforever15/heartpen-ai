@@ -1,5 +1,6 @@
 import { ReactNode, useEffect, useRef, useState } from 'react'
 import { api, writer } from './desktop'
+import { selection } from './pages/library/selection'
 import { Ctx, moduleOf } from './store'
 
 const newDraft=()=>({task:'改写',text:'',refs:[],words:600,perspective:'作者'})
@@ -97,6 +98,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
       if(code==='C01') {
         await refresh()
         await api.CloseProject()
+        selection.review=undefined
         session.current=undefined;setProject(undefined);setChapter(undefined);setSections([]);setSel(null);updateDrafts({})
       } else if(book) setSections(await api.ListSections(book))
       setPage(code)

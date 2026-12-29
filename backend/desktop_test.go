@@ -365,6 +365,12 @@ func TestDesktop(t *testing.T) {
  statusFilter.dispatchEvent(new Event('change',{bubbles:true}))
  await wait(()=>document.querySelectorAll('tbody tr').length===1&&button('核对进度（2）'),'未正确筛选两份核对进度')
  await click('核对进度（2）')
+ const progressFor=kind=>document.querySelector('[aria-label="'+kind+'核对进度"]')?.innerText
+ await wait(()=>progressFor('节奏')?.includes('第二章 孤灯'),'未显示上次核对章节')
+ for(const [kind,pending,saved] of [['节奏',2,1],['伏笔',3,0]]){
+   const summary=progressFor(kind)
+   if(!['待核对 '+pending,'已核实 0','已保存 '+saved,'失败 1','进度保存于'].every(label=>summary?.includes(label)))throw Error(kind+'进度不符 '+summary)
+ }
  await click('继续核对「伏笔」')
  await wait(()=>title()?.value==='暗藏的来信','重开后伏笔标题丢失')
  if(document.querySelector('[aria-label="资料来源"]').value!==source)throw Error('继续核对时选错原稿')

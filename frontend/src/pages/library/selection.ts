@@ -11,5 +11,6 @@ export const selection = {book: '', entry: '', source: '', resume: '', review: u
 export const kinds = ['节奏','冲突','人物入场','视角','伏笔']
 export const blank = {title: '', author: '', edition: '', origin: '本地书单', star: true}
 export const grant = {holder: '', basis: '', local: false, destination: '', sendChapter: false, expires: '', training: false, export: false}
-export type Source = { id: string, name: string, grant: typeof grant, available: boolean, revoked: string, chapters: string[], revision: string, notes: number, reviews: Record<string,string> }
+type ReviewSummary = {token:string, chapter:number, updated:string, reviewed:number, saved:number, failed:number|null}
+export type Source = { id: string, name: string, grant: typeof grant, available: boolean, revoked: string, chapters: string[], revision: string, notes: number, reviews: Record<string,ReviewSummary> }
 export type Entry = typeof blank & {id: string, sources: Source[], cachedAt?:string, sourceCount:number, availableCount:number, reviewCount:number}

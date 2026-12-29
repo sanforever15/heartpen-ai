@@ -14,6 +14,7 @@ export function Catalog() {
   const [q, query] = useState('')
   const [list, setList] = useState<Entry[]>([])
   const [detail, setDetail] = useState<Entry>()
+  const [progressOnly,setProgressOnly]=useState(false)
   const [draft, setDraft] = useState<typeof blank>()
   const [edit, setEdit] = useState<Source | null>()
   const [revoke, setRevoke] = useState<Source & {token:string}>()
@@ -80,9 +81,10 @@ export function Catalog() {
     const timer = setTimeout(() => { if (n === request.current) search(q) }, 180)
     return () => { stop(); clearTimeout(timer) }
   }, [book, q, prefs.offline])
-  const open = async (id: string) => {
+  const open = async (id: string, progress=false) => {
     try {
       const item:Entry=await api.GetCatalogEntry(book,id)
+      setProgressOnly(progress)
       setDetail(item)
       setList(rows=>rows.map(e=>e.id===id?{...e,sourceCount:item.sourceCount,availableCount:item.availableCount,reviewCount:item.reviewCount}:e))
     } catch (e) { showToast(String(e)) }
@@ -202,7 +204,7 @@ export function Catalog() {
             {e.cachedAt&&<div className="sm muted">缓存 · {e.cachedAt}</div>}</td>
           <td>{e.id ? <div className="row gap wrap">
             {e.availableCount>0&&<button className="btn sm primary" onClick={()=>analyze(e.id)}>去拆书</button>}
-            {e.reviewCount>0&&<button className="btn sm" onClick={()=>open(e.id)}>核对进度（{e.reviewCount}）</button>}
+            {e.reviewCount>0&&<button className="btn sm" onClick={()=>open(e.id,true)}>核对进度（{e.reviewCount}）</button>}
             <button className="btn sm" onClick={() => open(e.id)}>详情与授权</button>
             <button className="icon-btn" disabled={saving} aria-label="收藏" aria-pressed={e.star} onClick={() => bookmark([e])}><Star size={16} color="#a97a21" fill={e.star ? '#a97a21':'none'}/></button>
           </div> : <button className="btn sm" disabled={saving} onClick={() => bookmark([e])}>收藏到本地</button>}</td>
@@ -213,7 +215,32 @@ export function Catalog() {
       {(['title','author','edition'] as const).map((field,i) => <label className="label" key={field}>{['书名','作者','版本或出版信息'][i]}
         <input className="input" maxLength={150} value={draft[field]} onChange={e => setDraft({...draft,[field]:e.target.value})}/></label>)}
     </Modal>}
-    {detail && edit === undefined && !revoke && !training && <Drawer title={detail.title} sub={[detail.author,detail.edition,detail.origin].filter(Boolean).join(' · ')} onClose={close}
+    {detail && progressOnly && <Drawer title={detail.title+' · 核对进度'} width={480} sub="显示上次保存的进度及后来入库的素材卡。继续核对时会在本机重新分析。" onClose={close}>
+      {!detail.reviewCount && <p role="status">暂无可用进度，请检查资料授权。</p>}
+      {detail.sources.filter(s=>s.available && Object.keys(s.reviews).length).map(s=><section key={s.id} className="mt">
+        <h4 style={{overflowWrap:'anywhere'}}>{s.name} · 共 {s.chapters.length} 章</h4>
+        {kinds.filter(k=>s.reviews[k]).map(k=>{
+          const r=s.reviews[k]
+          const done=r.reviewed+r.saved
+          const total=s.chapters.length-(r.failed??0)
+          return <article key={k} aria-label={k+'核对进度'} className="card col gap mt-sm">
+            <div className="row wrap gap sp">
+              <b>{k} · {total?'已核对 '+done+' / '+total+' 章':'暂无可核对章节'}</b>
+              <button className="btn sm primary" onClick={()=>analyze(detail.id,s.id,r.token)}>继续核对「{k}」</button>
+            </div>
+            {total>0 && <div className="progress" aria-hidden="true"><i style={{width:100*done/total+'%'}}/></div>}
+            <div className="row gap wrap sm">
+              <span>{r.failed===null?'未核对或失败':'待核对'} {total-done}</span>
+              <span>已核实 {r.reviewed}</span><span>已保存 {r.saved}</span>
+              {r.failed!==null && <span>失败 {r.failed}</span>}
+            </div>
+            <div className="sm" style={{overflowWrap:'anywhere'}}>上次查看 · {s.chapters[r.chapter]}</div>
+            <div className="sm muted">{r.updated?'进度保存于 '+r.updated:'旧版进度未记录保存时间和失败章数'}</div>
+          </article>
+        })}
+      </section>)}
+    </Drawer>}
+    {detail && !progressOnly && edit === undefined && !revoke && !training && <Drawer title={detail.title} sub={[detail.author,detail.edition,detail.origin].filter(Boolean).join(' · ')} onClose={close}
       footer={<button className="btn primary" onClick={() => setEdit(null)}><FileUp size={14}/>关联自有文本</button>}>
       {!detail.sources.length && <p className="callout info sm">目前仅有书目。关联已授权的文本后才可拆书。</p>}
       {detail.sources.map(s => <div key={s.id} className="card mt-sm">
@@ -223,7 +250,7 @@ export function Catalog() {
           <p className="sm mt-sm">{s.available ? `可分析 ${s.chapters.length} 章` : '本地许可不可用'} · {s.grant.expires || '长期'} · 素材卡 {s.notes} 张</p>
           <p className="sm muted mt-sm" style={{overflowWrap:'anywhere'}}>{s.grant.destination ? (s.grant.sendChapter ? '素材卡与单章正文 · ' : '仅素材卡与证据 · ')+s.grant.destination : '禁止外发'}</p>
           {s.available && Object.keys(s.reviews).length>0 && <div className="row gap wrap mt-sm">
-            {kinds.filter(k=>s.reviews[k]).map(k=><button key={k} className="btn sm" onClick={()=>analyze(detail.id,s.id,s.reviews[k])}>继续核对「{k}」</button>)}
+            {kinds.filter(k=>s.reviews[k]).map(k=><button key={k} className="btn sm" onClick={()=>analyze(detail.id,s.id,s.reviews[k].token)}>继续核对「{k}」</button>)}
           </div>}
           <div className="row gap wrap mt">
             <button className="btn sm primary" disabled={!s.available} onClick={() => analyze(detail.id,s.id)}>拆书分析</button>

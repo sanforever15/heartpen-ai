@@ -41,6 +41,17 @@ type reviewDraft struct {
 	Series   string
 	Revision string
 	Checks   map[int]string
+	Updated  string
+	Failed   []int
+}
+
+type ReviewSummary struct {
+	Token    string `json:"token"`
+	Chapter  int    `json:"chapter"`
+	Updated  string `json:"updated"`
+	Reviewed int    `json:"reviewed"`
+	Saved    int    `json:"saved"`
+	Failed   *int   `json:"failed"`
 }
 
 func (r AnalysisRun) noteSeries() string {
@@ -86,6 +97,13 @@ func (a *Library) SaveReview(book, id, expected string, progress ReviewProgress)
 	d := reviewDraft{ReviewProgress: progress, Series: r.noteSeries(), Revision: r.Revision, Checks: map[int]string{}}
 	if r.Status != "completed" || !d.valid(len(r.Results)) {
 		return "", errors.New("请选择整书分析中有效的章节和标题")
+	}
+	d.Updated = store.NowText()
+	d.Failed = []int{}
+	for i, part := range r.Results {
+		if part.Status == "failed" {
+			d.Failed = append(d.Failed, i)
+		}
 	}
 	for _, i := range d.Reviewed {
 		title, edited := d.Titles[i]

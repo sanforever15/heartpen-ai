@@ -65,8 +65,9 @@ func TestReviewRestart(t *testing.T) {
 	testutil.Must(t, err)
 	entry, err := a.GetCatalogEntry(p.ID, id)
 	testutil.Must(t, err)
-	if entry.Sources[0].Reviews["人物入场"] != token {
-		t.Fatal("重启后进度不可见")
+	info := entry.Sources[0].Reviews["人物入场"]
+	if info.Token != token || info.Chapter != 1 || info.Updated == "" || info.Saved != 1 || info.Reviewed != 1 || info.Failed == nil || *info.Failed != 1 {
+		t.Fatal("重启后进度统计错误", info)
 	}
 	job, err = a.ResumeReview(p.ID, src, token)
 	testutil.Must(t, err)

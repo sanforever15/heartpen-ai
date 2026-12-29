@@ -73,15 +73,15 @@ type SourceGrant struct {
 }
 
 type LibrarySource struct {
-	ID        string            `json:"id"`
-	Name      string            `json:"name"`
-	Chapters  []string          `json:"chapters"`
-	Revision  string            `json:"revision"`
-	Grant     SourceGrant       `json:"grant"`
-	Available bool              `json:"available"`
-	Revoked   string            `json:"revoked"`
-	Notes     int               `json:"notes"`
-	Reviews   map[string]string `json:"reviews"`
+	ID        string                   `json:"id"`
+	Name      string                   `json:"name"`
+	Chapters  []string                 `json:"chapters"`
+	Revision  string                   `json:"revision"`
+	Grant     SourceGrant              `json:"grant"`
+	Available bool                     `json:"available"`
+	Revoked   string                   `json:"revoked"`
+	Notes     int                      `json:"notes"`
+	Reviews   map[string]ReviewSummary `json:"reviews"`
 }
 
 type LibraryNote struct {
@@ -537,7 +537,21 @@ func (a *Library) GetCatalogEntry(book, id string) (CatalogEntry, error) {
 	}
 	review := "'{}'"
 	if kind != "" {
-		review = "(SELECT json_group_object(" + kind + ",token) FROM library_reviews WHERE source=s.id AND revision=g.revision)"
+		// 按本轮卡片编号排除保存进度后已入库的章节。旧版未记录失败章节，保留空值。
+		review = `(WITH drafts AS MATERIALIZED (
+			SELECT ` + kind + ` AS category,token,json_extract(data,'$.chapter') AS chapter,
+			json_extract(data,'$.Updated') AS updated,json_extract(data,'$.Series')||'-' AS prefix,
+			json_extract(data,'$.reviewed') AS checked,json_extract(data,'$.Failed') AS failed
+			FROM library_reviews WHERE source=s.id AND revision=g.revision
+		)
+		SELECT json_group_object(category,json_object(
+			'token',token,'chapter',chapter,'updated',updated,
+			'saved',(SELECT count(*) FROM note_sources WHERE source_id=s.id AND note_id GLOB prefix||'*'),
+			'reviewed',(SELECT count(*) FROM json_each(checked) WHERE NOT EXISTS
+				(SELECT 1 FROM note_sources WHERE source_id=s.id AND note_id=prefix||value)),
+			'failed',CASE WHEN failed IS NOT NULL THEN (SELECT count(*) FROM json_each(failed) WHERE NOT EXISTS
+				(SELECT 1 FROM note_sources WHERE source_id=s.id AND note_id=prefix||value)) END
+		)) FROM drafts)`
 	}
 	rows, err := db.Query(`SELECT s.id,s.name,s.chapters,g.revision,g.rights,g.revoked,(SELECT count(*) FROM note_sources WHERE source_id=s.id),`+review+`
  FROM sources s JOIN grants g ON g.source_id=s.id WHERE s.entry_id=? ORDER BY s.rowid DESC`, id)

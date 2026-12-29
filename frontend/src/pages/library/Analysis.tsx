@@ -33,7 +33,7 @@ export function Analysis() {
   const [saving, setSaving] = useState(false)
   const candidate = result?.results?.[chapter] || result
   const source = sources.find(s => s.id === id)
-  const reviewId = source?.reviews[kind] || ''
+  const reviewId = source?.reviews[kind]?.token || ''
   const savedKinds = kinds.filter(k => source?.reviews[k])
   const titleFor=(i:number)=>titles[i]??((source?.chapters[i]||'')+' · '+kind)
   const title=titleFor(chapter)
@@ -100,7 +100,7 @@ export function Analysis() {
       selection.resume=''
       if(token) {
         const target=available.find(s=>s.id===selection.source)
-        const type=kinds.find(k=>target?.reviews[k]===token)
+        const type=kinds.find(k=>target?.reviews[k]?.token===token)
         if(target && type) {
           setSources(available)
           setId(target.id)
@@ -190,7 +190,8 @@ export function Analysis() {
         await api.DeleteReview(book,id,reviewId)
         delete reviews[kind]
       } else {
-        reviews[kind]=await api.SaveReview(book,result.id,reviewId,{chapter,filter,titles,reviewed:[...reviewed]})
+        const token=await api.SaveReview(book,result.id,reviewId,{chapter,filter,titles,reviewed:[...reviewed]})
+        reviews[kind]={token,chapter,reviewed:reviewed.size,saved:saved.size,failed:states.filter(s=>s==='失败').length,updated:''}
         setDirty(new Set())
       }
       setSources(list=>list.map(s=>s.id===id?{...s,reviews}:s))

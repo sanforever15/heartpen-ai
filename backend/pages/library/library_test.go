@@ -16,6 +16,96 @@ import (
 	"heartpen-ai/python"
 )
 
+func TestReviewRestart(t *testing.T) {
+	root := t.TempDir()
+	a, err := desktop.Open(root)
+	testutil.Must(t, err)
+	defer func() {
+		if a != nil {
+			desktop.Close(a)
+		}
+	}()
+	p, err := a.CreateProject(creation.Project{Title: "重开核对", Mode: "长篇"})
+	testutil.Must(t, err)
+	id, err := a.SaveBookmark(p.ID, library.CatalogEntry{Title: "江南"})
+	testutil.Must(t, err)
+	g := library.SourceGrant{Holder: "作者", Basis: "自有", Local: true}
+	src, err := a.AttachSource(p.ID, id, "原稿", "第一章 渡口\n他走进渡口。\n第二章 归舟\n她走进船舱。\n第三章 空章", g)
+	testutil.Must(t, err)
+	wait := func(job string) library.AnalysisRun {
+		for range 500 {
+			r, e := a.GetAnalysisRun(p.ID, job)
+			testutil.Must(t, e)
+			if r.Status == "completed" {
+				return r
+			}
+			time.Sleep(10 * time.Millisecond)
+		}
+		t.Fatal("分析超时")
+		return library.AnalysisRun{}
+	}
+	job, err := a.StartAnalysis(p.ID, src, -1, "人物入场", false)
+	testutil.Must(t, err)
+	wait(job)
+	draft := library.ReviewProgress{Chapter: 1, Filter: "已核实", Titles: map[int]string{1: "归客"}, Reviewed: []int{0, 1}}
+	token, err := a.SaveReview(p.ID, job, "", draft)
+	testutil.Must(t, err)
+	if _, err = a.SaveReview(p.ID, job, "", draft); err == nil {
+		t.Fatal("覆盖了更新后的进度")
+	}
+	if _, err = a.SaveReview(p.ID, job, token, library.ReviewProgress{Reviewed: []int{2}}); err == nil {
+		t.Fatal("接受了空章核实标记")
+	}
+	note, err := a.SaveChapterNote(p.ID, job, 0, "登场")
+	testutil.Must(t, err)
+	desktop.Close(a)
+	a, err = desktop.Open(root)
+	testutil.Must(t, err)
+	_, err = a.OpenProject(p.ID)
+	testutil.Must(t, err)
+	entry, err := a.GetCatalogEntry(p.ID, id)
+	testutil.Must(t, err)
+	if entry.Sources[0].ReviewID != token {
+		t.Fatal("重启后进度不可见")
+	}
+	job, err = a.ResumeReview(p.ID, src, token)
+	testutil.Must(t, err)
+	r := wait(job)
+	d := r.Review
+	if d == nil || d.Kind != "人物入场" || d.Chapter != 1 || d.Filter != "已核实" || d.Titles[1] != "归客" || len(d.Reviewed) != 1 || d.Reviewed[0] != 1 || len(d.Saved) != 1 || d.Saved[0] != 0 || d.Titles[0] != "登场" {
+		t.Fatalf("恢复进度错误 %+v", d)
+	}
+	again, err := a.SaveChapterNote(p.ID, job, 0, "登场")
+	testutil.Must(t, err)
+	if again != note {
+		t.Fatal("恢复进度后重复生成素材卡")
+	}
+	db, err := a.Store.Project(p.ID)
+	testutil.Must(t, err)
+	_, err = db.Exec("UPDATE sources SET body=json_set(body,'$[1][0]','风吹过船舱。') WHERE id=?", src)
+	testutil.Must(t, err)
+	job, err = a.ResumeReview(p.ID, src, token)
+	testutil.Must(t, err)
+	if d = wait(job).Review; d == nil || len(d.Reviewed) != 0 || d.Titles[1] != "归客" || d.Filter != "" {
+		t.Fatal("证据变化后应保留标题并取消核实")
+	}
+	token, err = a.SaveReview(p.ID, job, token, *d)
+	testutil.Must(t, err)
+	if err = a.DeleteReview(p.ID, src, "旧编号"); err == nil {
+		t.Fatal("旧编号删除了新进度")
+	}
+	testutil.Must(t, a.DeleteReview(p.ID, src, token))
+	if _, err = a.ResumeReview(p.ID, src, token); err == nil {
+		t.Fatal("恢复了已删除的进度")
+	}
+	token, err = a.SaveReview(p.ID, job, "", *d)
+	testutil.Must(t, err)
+	testutil.Must(t, a.UpdateGrant(p.ID, src, entry.Sources[0].Revision, g))
+	if _, err = a.ResumeReview(p.ID, src, token); err == nil {
+		t.Fatal("授权变更后恢复了旧进度")
+	}
+}
+
 func TestSourceChapterProse(t *testing.T) {
 	a, p, _ := testutil.StoryFixture(t, 1)
 	title, err := a.SaveBookmark(p, library.CatalogEntry{Title: "分章测试"})

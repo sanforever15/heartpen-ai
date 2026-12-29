@@ -104,6 +104,9 @@ type AnalysisRun struct {
 	Total        int               `json:"total"`
 	Done         int               `json:"done"`
 	Results      []ChapterAnalysis `json:"results"`
+	Review       *ReviewProgress   `json:"review,omitempty"`
+	kind, series string
+	python       bool
 	source, book string
 	Revision     string `json:"-"`
 }
@@ -156,6 +159,10 @@ const LocalRights = `g.revoked='' AND json_extract(g.rights,'$.local')=1 AND (js
 func LibraryToday() string { return time.Now().Format(time.DateOnly) }
 
 func (a *Library) StartAnalysis(book, source string, chapter int, kind string, python bool) (string, error) {
+	return a.startAnalysis(book, source, chapter, kind, python, nil)
+}
+
+func (a *Library) startAnalysis(book, source string, chapter int, kind string, python bool, draft *reviewDraft) (string, error) {
 	whole := chapter == -1
 	if chapter < -1 || chapter >= 10000 || analysisPatterns[kind] == nil || a.Store.ActiveProject() != book {
 		return "", errors.New("请核对作品、章节和分析类型")
@@ -164,7 +171,7 @@ func (a *Library) StartAnalysis(book, source string, chapter int, kind string, p
 	if err != nil {
 		return "", err
 	}
-	r := AnalysisRun{ID: store.NewID(), book: book, source: source}
+	r := AnalysisRun{ID: store.NewID(), book: book, source: source, kind: kind, python: python}
 	r.Status = "running"
 	var title, name string
 	var body, headings []byte
@@ -193,6 +200,12 @@ func (a *Library) StartAnalysis(book, source string, chapter int, kind string, p
 		}
 	}
 	r.Total = len(chapters)
+	if draft != nil {
+		if draft.Revision != r.Revision || !draft.valid(r.Total) {
+			return "", errGrant
+		}
+		r.series = draft.Series
+	}
 	j := &a.jobs
 	j.Lock()
 	defer j.Unlock()
@@ -230,6 +243,9 @@ func (a *Library) StartAnalysis(book, source string, chapter int, kind string, p
 				r.Results = append(r.Results, r.ChapterAnalysis)
 			}
 			r.Done++
+			if r.Done == r.Total && draft != nil {
+				r.Review = draft.restore(r.Results)
+			}
 			j.Lock()
 			if j.run.ID != r.ID || j.run.Status != "running" {
 				j.Unlock()

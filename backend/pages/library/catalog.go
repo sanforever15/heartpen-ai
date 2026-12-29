@@ -80,6 +80,7 @@ type LibrarySource struct {
 	Available bool        `json:"available"`
 	Revoked   string      `json:"revoked"`
 	Notes     int         `json:"notes"`
+	ReviewID  string      `json:"reviewId"`
 }
 
 type LibraryNote struct {
@@ -506,7 +507,15 @@ func (a *Library) GetCatalogEntry(book, id string) (CatalogEntry, error) {
 		return e, err
 	}
 	e.Sources = []LibrarySource{}
-	rows, err := db.Query(`SELECT s.id,s.name,s.chapters,g.revision,g.rights,g.revoked,(SELECT count(*) FROM note_sources WHERE source_id=s.id)
+	var hasReviews bool
+	if err = db.QueryRow("SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='library_reviews')").Scan(&hasReviews); err != nil {
+		return e, err
+	}
+	review := "''"
+	if hasReviews {
+		review = "coalesce((SELECT token FROM library_reviews WHERE source=s.id AND revision=g.revision),'')"
+	}
+	rows, err := db.Query(`SELECT s.id,s.name,s.chapters,g.revision,g.rights,g.revoked,(SELECT count(*) FROM note_sources WHERE source_id=s.id),`+review+`
  FROM sources s JOIN grants g ON g.source_id=s.id WHERE s.entry_id=? ORDER BY s.rowid DESC`, id)
 	if err != nil {
 		return e, err
@@ -515,13 +524,16 @@ func (a *Library) GetCatalogEntry(book, id string) (CatalogEntry, error) {
 	for rows.Next() {
 		var s LibrarySource
 		var chapters, rights []byte
-		if err = rows.Scan(&s.ID, &s.Name, &chapters, &s.Revision, &rights, &s.Revoked, &s.Notes); err != nil {
+		if err = rows.Scan(&s.ID, &s.Name, &chapters, &s.Revision, &rights, &s.Revoked, &s.Notes, &s.ReviewID); err != nil {
 			return e, err
 		}
 		if err = json.Unmarshal(rights, &s.Grant); err != nil {
 			return e, err
 		}
 		s.Available = s.Revoked == "" && s.Grant.Local && s.Grant.valid()
+		if !s.Available {
+			s.ReviewID = ""
+		}
 		if s.Revoked == "" {
 			e.SourceCount++
 		}

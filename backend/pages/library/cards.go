@@ -60,7 +60,7 @@ func (a *Library) SaveChapterNotes(book, id string, items []ChapterNote) ([]stri
 			return nil, errors.New("本次分析为单章")
 		}
 		// 同一轮分析每章一张卡，重试只接受内容相同的原请求。
-		note := r.ID + "-" + strconv.Itoa(number)
+		note := r.noteSeries() + "-" + strconv.Itoa(number)
 		ids[i] = note
 		var same bool
 		err = tx.QueryRow("SELECT title=? AND body=? AND evidence=? AND source_id=? FROM notes JOIN note_sources ON note_id=id WHERE id=?", title, part.Body, part.Evidence, source, note).Scan(&same)

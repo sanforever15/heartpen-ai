@@ -46,7 +46,7 @@ export function Analysis() {
   }
   const stop = () => {
     const unsaved = reviewed.size || Object.keys(titles).some(i => !saved.has(Number(i)))
-    if (whole && unsaved && !window.confirm('结束本轮核对会丢失未保存的标题和核实标记。确定继续吗？')) return false
+    if (whole && unsaved && !window.confirm('结束后仅保留手动保存的进度和素材卡。确定继续吗？')) return false
     cancelRunning()
     discardReview()
     setJob('')
@@ -60,7 +60,6 @@ export function Analysis() {
   }
   useEffect(() => {
     if (!result?.results?.length || !source) return
-    // ponytail: 单窗口仅保留最近一轮核对进度，跨重启续审需另存草稿并重新校验来源。
     const review = {book,entry,source:id,revision:source.revision,run:result.id,kind,python,chapter,filter,titles,reviewed,saved}
     Object.assign(selection,{book,entry,source:id,review})
     running.current = ''
@@ -125,11 +124,14 @@ export function Analysis() {
     } catch(e) { showToast(String(e)) }
     finally { setJob('') }
   }
-  const start = async (token?:string) => {
+  const start = async (token?:string, resume=false) => {
     if (!stop()) return
+    if (resume) { setWhole(true); setChapter(0) }
     setJob('pending')
     try {
-      const run = token ? await api.StartModelAnalysis(book,token) : await api.StartAnalysis(book,id,whole ? -1 : chapter,kind,python && kind === '节奏')
+      const run = resume ? await api.ResumeReview(book,id,source.reviewId)
+        : token ? await api.StartModelAnalysis(book,token)
+        : await api.StartAnalysis(book,id,whole ? -1 : chapter,kind,python && kind === '节奏')
       if (!mounted.current) { await api.CancelAnalysis(book,run); return }
       running.current = run
       setJob(run)
@@ -138,6 +140,17 @@ export function Analysis() {
         if (running.current !== run) return
         setResult(res)
         if (res.status !== 'running') {
+          const d=res.review
+          if (d) {
+            setKind(d.kind)
+            setPython(d.python)
+            setChapter(d.chapter)
+            setFilter(d.filter)
+            setTitles(d.titles)
+            setReviewed(new Set<number>(d.reviewed))
+            setSaved(new Set<number>(d.saved))
+            if (d.changed) showToast(d.changed+' 章分析结果有变，请重新核实')
+          }
           setJob('')
           return
         }
@@ -145,6 +158,18 @@ export function Analysis() {
       }
     } catch(e) { if (mounted.current) { cancelRunning(); setJob(''); setResult(undefined); showToast(String(e)) } }
   }
+  const checkpoint = (remove=false) => runTask(async () => {
+    if (remove && !window.confirm('删除这份资料的核对进度？已保存的素材卡会保留。')) return
+    if (!remove && source.reviewId && !window.confirm('用当前进度覆盖这份资料上次保存的核对进度？')) return
+    setSaving(true)
+    try {
+      let reviewId=''
+      if (remove) await api.DeleteReview(book,id,source.reviewId)
+      else reviewId=await api.SaveReview(book,result.id,source.reviewId,{chapter,filter,titles,reviewed:[...reviewed]})
+      setSources(list=>list.map(s=>s.id===id?{...s,reviewId}:s))
+      showToast(remove?'已删除核对进度':'核对进度已保存到当前作品，重开后可继续')
+    } finally { setSaving(false) }
+  })
   const save = (numbers=[chapter]) => whole ? runTask(() => saveNotes(numbers)) : saveNotes(numbers)
   const saveNotes = async (numbers:number[]) => {
     setSaving(true)
@@ -169,7 +194,7 @@ export function Analysis() {
         {entries.map(e => <option key={e.id} value={e.id}>{[e.title,e.author,e.edition].filter(Boolean).join(' · ')}</option>)}
       </select>
       {!!sources.length && <select className="select grow" disabled={!!job||saving} value={id} aria-label="资料来源" onChange={e => {if(stop()){setChapter(0);setId(e.target.value)}}}>
-        {sources.map(s => <option key={s.id} value={s.id}>{s.name} · {s.chapters.length} 章</option>)}
+        {sources.map(s => <option key={s.id} value={s.id}>{s.name} · {s.chapters.length} 章{s.reviewId?' · 有核对进度':''}</option>)}
       </select>}
     </div>}
     {!source ? <Empty title="暂无可分析的资料" desc="请在小说搜索中关联有权使用的文本，或为待授权的资料更新本地许可。" /> :
@@ -192,6 +217,11 @@ export function Analysis() {
           }}>{ch}{states[i]&&states[i]!=='待核对'?'（'+states[i]+'）':''}</button>)}
         </div>
         <div className="card">
+          {source.reviewId && !job && !states.length && <div className="row gap wrap callout info sm">
+            <span className="grow">已保存整书核对进度，继续时会在本机重新分析。</span>
+            <button className="btn sm primary" disabled={saving} onClick={()=>start(undefined,true)}>继续上次核对</button>
+            <button className="btn sm" disabled={saving} onClick={()=>checkpoint(true)}>删除核对进度</button>
+          </div>}
           <div className="row gap wrap">
             {['节奏','冲突','人物入场','视角','伏笔'].map(k => <button key={k} className={'chip '+(kind===k?'on':'')} disabled={!!job||saving} onClick={() => {if(k!==kind&&stop())setKind(k)}}>{k}</button>)}
             <span className="grow"/>
@@ -205,10 +235,11 @@ export function Analysis() {
           {kind === '节奏' && <label className="check mt"><input type="checkbox" checked={python} disabled={!!job||saving} onChange={e=>{if(stop())setPython(e.target.checked)}}/>使用系统 Python 分句，缺失时回退至标点统计</label>}
           {!!job && <p role="status" className="sm muted mt">{job==='pending'?'正在准备':'正在分析'} {source.chapters[whole ? result?.done || 0 : chapter]}…{whole && result && (' 已完成 '+result.done+' / '+result.total+' 章')}</p>}
           {!!states.length&&<>
-            <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {states.filter(s=>s==='失败').length} 章，已保存 {saved.size} 张。切换页面可继续核对。关闭作品、更改授权、切换任务或重新分析会清除未保存的进度。</p>
+            <p role="status" className="sm muted mt">整书已处理 {result.done} 章，失败 {states.filter(s=>s==='失败').length} 章，已保存 {saved.size} 张。切换页面可继续核对。关闭作品前请手动保存进度，每份资料保留一份，变更授权后清除。</p>
             <div className="row gap wrap mt">
               <button className="btn sm" disabled={saving||pending<0||pending===chapter} onClick={()=>{setFilter('');setChapter(pending)}}>下一待核对章</button>
               <button className="btn sm primary" disabled={saving||!reviewed.size} onClick={()=>save([...reviewed])}>保存已核实（{reviewed.size}）</button>
+              <button className="btn sm" disabled={saving} onClick={()=>checkpoint()}>{source.reviewId?'更新核对进度':'保存核对进度'}</button>
               <button className="btn sm" disabled={saving} onClick={stop}>结束本轮核对</button>
             </div>
             <h4 className="mt">{source.chapters[chapter]} · {states[chapter]}</h4>

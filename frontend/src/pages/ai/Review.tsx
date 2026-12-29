@@ -128,7 +128,7 @@ export function Candidates({ plot }: { plot: boolean }) {
         <h4 className="grow">续写一致性检查</h4>
         <button className="btn sm" disabled={busy} onClick={checkContinuation}>{checking?'正在本机检查…':report?'重新检查':'检查续写'}</button>
       </div>
-      {!report ? <p className="sm muted mt-sm">本机检查全部待审段落的行为底线、时间线和伏笔期限，并比对章纲、未完成任务、原选区或章末及最近五章有效作者摘要。</p> :
+      {!report ? <p className="sm muted mt-sm">本机核对人物行为与成长、事件因果、时间线和伏笔期限，并比对章纲、未完成任务、原选区或章末及最近五章有效作者摘要。</p> :
         <div aria-live="polite">
           {report.reminders.length ? <div className="callout warn mt-sm">
             {report.reminders.map((m,i)=><div key={i} className="row gap wrap mt-sm">
@@ -136,7 +136,7 @@ export function Candidates({ plot }: { plot: boolean }) {
               <span className="grow">{m.text}</span>
               {m.line>=0 && <button className="btn sm" onClick={()=>document.getElementById('candidate-'+m.line)?.focus()}>定位第 {m.line+1} 段</button>}
             </div>)}
-          </div> : <p className="sm mt-sm">按已记录的行为底线、时间标记和伏笔期限，未发现待核对项。</p>}
+          </div> : <p className="sm mt-sm">根据已记录的人物、事件、时间标记和伏笔期限，未发现待核对项。</p>}
           {report.noReference ? <p className="sm muted mt-sm">暂无章纲或前文可供相似度比对。</p> : <>
           <p className="sm muted mt-sm">{report.semantic?'本地语义比对':'向量模型不可用，已用本地字词比对'} · 对照了 {report.chapters} 章前情。相似段落仅供核对，情节是否完成由你判断。</p>
           {report.clipped && <p className="callout warn sm">仅检查前 16 条章纲、前 16 条待办、每份前文前 8 句和候选前 64 句，每句最多 240 字。</p>}

@@ -10,7 +10,6 @@ import (
 	"heartpen-ai/internal/store"
 	"heartpen-ai/pages/creation"
 	"heartpen-ai/pages/library"
-	"heartpen-ai/pages/memory"
 	"heartpen-ai/pages/models"
 )
 
@@ -72,10 +71,7 @@ func (a *AI) CheckOutline(project string, chapters []creation.Section) ([]Passag
 	if err = tx.Commit(); err != nil {
 		return nil, err
 	}
-	result := []PassageMatch{}
-	for _, issue := range memory.NarrativeIssues(entries, order, "", blocks) {
-		result = append(result, PassageMatch{Line: positions[issue.Block], Source: issue.Category, Text: issue.Reason})
-	}
+	result := storyReminders("", blocks, positions, entries, order)
 	existing := len(names)
 	for _, ch := range chapters {
 		names = append(names, strings.TrimSpace(ch.Title))

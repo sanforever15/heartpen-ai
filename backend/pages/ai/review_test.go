@@ -94,6 +94,78 @@ func TestOutlineReview(t *testing.T) {
 	}
 }
 
+func TestStoryContinuity(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 2)
+	hero, err := a.SaveCharacter(p, store.StoryEntry{Name: "沈砚", Alias: "阿砚", From: ids[0]})
+	testutil.Must(t, err)
+	skill, err := a.SaveWorldEntry(p, store.StoryEntry{Name: "听火诀", Kind: "技能", From: ids[0]})
+	testutil.Must(t, err)
+	_, err = a.SaveRelation(p, store.StoryEntry{Name: "习得", Left: hero.ID, Right: skill.ID, From: ids[0], Except: "回忆"})
+	testutil.Must(t, err)
+	cause, err := a.SaveEvent(p, store.StoryEntry{Name: "灯塔熄灭", From: ids[0]})
+	testutil.Must(t, err)
+	effect, err := a.SaveEvent(p, store.StoryEntry{Name: "渡船触礁", From: ids[0]})
+	testutil.Must(t, err)
+	_, err = a.SaveRelation(p, store.StoryEntry{Name: "导致", Left: cause.ID, Right: effect.ID, From: ids[0]})
+	testutil.Must(t, err)
+	for _, clue := range []store.StoryEntry{
+		{Name: "铜钥匙", From: ids[0], Due: ids[0]},
+		{Name: "暗号", From: ids[0], Due: ids[1]},
+		{Name: "断剑", From: ids[0], Due: ids[1], Phase: "回收"},
+		{Name: "旧信", From: ids[0], Due: ids[1], Phase: "放弃"},
+	} {
+		phase := clue.Phase
+		clue.Phase = "埋设"
+		clue, err = a.SaveClue(p, clue)
+		testutil.Must(t, err)
+		if phase != "" {
+			clue.From, clue.Phase = ids[1], phase
+			_, err = a.SaveClue(p, clue)
+			testutil.Must(t, err)
+		}
+	}
+	first := "渡船触礁，阿砚首次学会听火诀。"
+	second := "灯塔熄灭，船夫用铜钥匙开门。"
+	chapters := []creation.Section{{Title: "夜航", Outline: first}, {Title: "长夜", Outline: second}}
+	got, err := a.CheckOutline(p, chapters)
+	testutil.Must(t, err)
+	for word, line := range map[string]int{"灯塔熄灭": 0, "听火诀": 0, "铜钥匙": 1, "暗号": -1} {
+		if !slices.ContainsFunc(got, func(m ai.PassageMatch) bool { return m.Line == line && strings.Contains(m.Text, word) }) {
+			t.Fatal(word, got)
+		}
+	}
+	if len(got) != 4 {
+		t.Fatal(got)
+	}
+	chapters[0].Outline = "灯塔熄灭，沈砚回忆往事。"
+	chapters[1].Outline = "渡船触礁，回忆中阿砚首次学会听火诀。"
+	got, err = a.CheckOutline(p, chapters)
+	testutil.Must(t, err)
+	if len(got) != 2 || got[0].Source != "伏笔" || got[1].Source != "伏笔" {
+		t.Fatal(got)
+	}
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Request: models.AIRequest{ProjectID: p, ChapterID: ids[1], Task: "续写", Observer: "作者"}, Text: "灯塔熄灭。\n" + first + "\n" + second, Rejected: []int{0}}
+	raw, _ := json.Marshal(r)
+	_, err = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, ids[1], string(raw))
+	testutil.Must(t, err)
+	report, err := a.CheckContinuation(p, r.ID)
+	testutil.Must(t, err)
+	_, err = a.SaveDraft(p, ids[1], 0, []store.Block{{ID: "a", Text: first}, {ID: "b", Text: second}}, store.NewID())
+	testutil.Must(t, err)
+	issues, err := a.ReviewMemory(p, ids[1], "作者")
+	testutil.Must(t, err)
+	for _, source := range []string{"事件因果", "人物成长"} {
+		if !slices.ContainsFunc(issues, func(i memory.StoryIssue) bool { return i.Category == source && i.Block == "a" }) {
+			t.Fatal(issues)
+		}
+		if !slices.ContainsFunc(report.Reminders, func(m ai.PassageMatch) bool { return m.Source == source && m.Line == 1 }) {
+			t.Fatal(report.Reminders)
+		}
+	}
+}
+
 func TestOutlineProposal(t *testing.T) {
 	a, p, ids := testutil.StoryFixture(t, 1)
 	testutil.Must(t, a.SavePlan(p, "总纲", "旧主线"))

@@ -230,8 +230,12 @@ func continuationReminders(c creation.Chapter, r AIRun, remaining []int, entries
 	for i, n := range remaining {
 		positions[blocks[start+i].ID] = n
 	}
+	return storyReminders(c.ID, blocks, positions, entries, order), nil
+}
+
+func storyReminders(chapter string, blocks []store.Block, positions map[string]int, entries []store.StoryEntry, order map[string]int) []PassageMatch {
 	result := []PassageMatch{}
-	for _, issue := range memory.NarrativeIssues(entries, order, c.ID, blocks) {
+	for _, issue := range memory.NarrativeIssues(entries, order, chapter, blocks) {
 		n, ok := positions[issue.Block]
 		if !ok && len(issue.Evidence) > 0 {
 			n, ok = positions[issue.Evidence[0].Block]
@@ -240,16 +244,20 @@ func continuationReminders(c creation.Chapter, r AIRun, remaining []int, entries
 			result = append(result, PassageMatch{Source: issue.Category, Text: issue.Reason, Line: n})
 		}
 	}
+	current, missing := order[chapter], "本章未找到同名线索"
+	if chapter == "" {
+		current, missing = len(order)+1, "已选章纲未提及，请核实是否需要安排回收"
+	}
 	for _, e := range entries {
 		due := order[e.Due]
-		if e.Kind != "伏笔" || e.Stale || e.Status != "已确认" || due == 0 || due > order[c.ID] || e.Phase == "回收" || e.Phase == "放弃" {
+		if e.Kind != "伏笔" || e.Stale || e.Status != "已确认" || due == 0 || due > current || e.Phase == "回收" || e.Phase == "放弃" {
 			continue
 		}
 		label := "本章到期"
-		if due < order[c.ID] {
+		if due < current {
 			label = fmt.Sprintf("已逾期，原计划第 %d 章回收", due)
 		}
-		n, mention := -1, "本章未找到同名线索"
+		n, mention := -1, missing
 		for _, b := range blocks {
 			if !strings.Contains(b.Text, e.Name) {
 				continue
@@ -262,5 +270,5 @@ func continuationReminders(c creation.Chapter, r AIRun, remaining []int, entries
 		}
 		result = append(result, PassageMatch{Source: "伏笔", Text: fmt.Sprintf("“%s”%s，%s", e.Name, label, mention), Line: n})
 	}
-	return result, nil
+	return result
 }

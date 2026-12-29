@@ -22,10 +22,14 @@ func NarrativeIssues(entries []store.StoryEntry, order map[string]int, c string,
 		block          store.Block
 	}
 	latest := map[string]moment{}
+	nodes := map[string]store.StoryEntry{}
 	var issues []StoryIssue
 	for _, e := range entries {
 		if e.Stale || e.Status != "已确认" {
 			continue
+		}
+		if e.Kind == "人物" || e.Kind == "技能" || e.Kind == "境界" || e.Kind == "事件" {
+			nodes[e.ID] = e
 		}
 		if e.Kind == "事实" && e.From != c {
 			key, day := storyDay(e.Name)
@@ -76,6 +80,44 @@ func NarrativeIssues(entries []store.StoryEntry, order map[string]int, c string,
 			issues = append(issues, issue)
 		} else {
 			latest[key] = moment{day: day, chapter: c, block: b}
+		}
+	}
+	for _, e := range entries {
+		if e.Kind != "关系" || e.Stale || e.Status != "已确认" {
+			continue
+		}
+		left, right := nodes[e.Left], nodes[e.Right]
+		switch e.Name {
+		case "导致":
+			// ponytail: 只比较明确单向关系的首次提及，倒叙和铺垫交由作者判断。
+			if e.Both || left.Kind != "事件" || right.Kind != "事件" || left.Name == right.Name || left.Block != "" && left.From != c {
+				continue
+			}
+			cause := slices.IndexFunc(blocks, func(b store.Block) bool { return strings.Contains(b.Text, left.Name) })
+			effect := slices.IndexFunc(blocks, func(b store.Block) bool { return strings.Contains(b.Text, right.Name) })
+			if effect < 0 || cause <= effect || e.Except != "" && strings.Contains(blocks[effect].Text, e.Except) {
+				continue
+			}
+			b := blocks[effect]
+			issues = append(issues, StoryIssue{Category: "事件因果", Entry: e.ID, Related: []string{e.Left, e.Right}, Block: b.ID, Text: b.Text,
+				Reason:   fmt.Sprintf("按设定，“%s”导致“%s”，这里先提到结果，请核对是否有意倒叙。", left.Name, right.Name),
+				Evidence: []store.StoryEvidence{{Chapter: c, Block: blocks[cause].ID, Text: blocks[cause].Text}}})
+		case "习得":
+			if left.Kind != "人物" || right.Kind != "技能" && right.Kind != "境界" || e.From == c || order[e.From] == 0 {
+				continue
+			}
+			for _, b := range blocks {
+				if !strings.Contains(b.Text, right.Name) || e.Except != "" && strings.Contains(b.Text, e.Except) {
+					continue
+				}
+				for _, verb := range []string{"首次学会", "第一次学会", "首次习得", "第一次习得", "首次掌握", "首次突破", "从未学过", "还不会", "尚未掌握"} {
+					if violatesLimit(b.Text, left, verb+right.Name) {
+						issues = append(issues, StoryIssue{Category: "人物成长", Entry: e.ID, Related: []string{e.Left, e.Right}, Block: b.ID, Text: b.Text,
+							Reason: fmt.Sprintf("%s在第 %d 章已习得“%s”，请核对“%s%s”是否为回忆或能力变化。", left.Name, order[e.From], right.Name, verb, right.Name)})
+						break
+					}
+				}
+			}
 		}
 	}
 	return issues

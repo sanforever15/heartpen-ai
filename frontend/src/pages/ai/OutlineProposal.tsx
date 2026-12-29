@@ -75,11 +75,11 @@ export function OutlineProposal({run,close}) {
       <button className="btn sm" disabled={busy} onClick={()=>{report(undefined);set({...draft,chapters:[...draft.chapters,{title:'',outline:'',keep:true}]})}}>添加一章</button>
       <button className="btn sm" disabled={busy||invalid||!chosen.length} onClick={check}>检查章纲</button>
     </div>
-    <p className="sm muted mt-sm">本机检查已选章纲的剧情推进、人物行为底线和开头的时间标记，并与书末三章比对章名、用词和收尾。提示仅供参考。</p>
+    <p className="sm muted mt-sm">本机核对剧情推进、事件因果、人物行为与成长、时间标记和到期伏笔，并与书末三章比对重复内容。提及伏笔不会自动回收。</p>
     <div aria-live="polite">
       {issues?.length===0&&<p className="sm mt-sm">未发现明显冲突或重复。</p>}
       {issues?.map((m,i)=><div className="callout warn mt-sm" key={i}>
-        <button className="btn sm" onClick={()=>document.getElementById('outline-'+m.line)?.focus()}>定位第 {m.line+1} 章</button>
+        {m.line>=0&&<button className="btn sm" onClick={()=>document.getElementById('outline-'+m.line)?.focus()}>定位第 {m.line+1} 章</button>}
         {' '}<strong>{m.source}</strong> · {m.text}
       </div>)}
     </div>

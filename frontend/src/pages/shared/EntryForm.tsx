@@ -49,7 +49,8 @@ export function EntryForm({entry,nodes,current,close,busy,evidence,act,focus}:an
     {focus&&e.id&&<div className="tag-cloud">{(edge?[e.left,e.right]:[e.id]).map(id=><button key={id} className="btn sm" onClick={()=>focus(id)}>展开邻居 · {name(id)}</button>)}</div>}
     <fieldset disabled={!author} style={{border:0,padding:0,minWidth:0}}>
       {!e.id&&worlds.includes(e.kind)&&select('kind','类型',options(worlds))}
-      {field('name',e.kind==='关系'?'关系类型（如归属、隶属、习得、克制）':e.kind==='路线'?'交通方式':'名称')}
+      {field('name',e.kind==='关系'?'关系类型（如归属、隶属、习得、克制、导致）':e.kind==='路线'?'交通方式':'名称')}
+      {author&&e.kind==='关系'&&<p className="sm muted">用单向“导致”连接前因事件和结果事件，用“习得”连接人物和技能或境界。审稿时可核对事件顺序和人物成长。</p>}
       {nodes.some(n=>n.id!==e.id&&n.name===e.name)&&<p className="err-t">已有同名条目，请通过别名或描述区分。</p>}
       {e.kind==='人物'&&field('alias','别名')}
       {edge&&<>

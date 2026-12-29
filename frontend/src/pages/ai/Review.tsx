@@ -5,7 +5,7 @@ import { Badge, Empty, Modal, PageHead } from '../../ui'
 import { pre } from './messageStyle'
 
 type Match = { source:string, text:string, line:number }
-type Report = { id:string, outline:Match[], repeats:Match[], semantic:boolean, chapters:number, clipped:boolean }
+type Report = { id:string, outline:Match[], repeats:Match[], reminders:Match[], noReference:boolean, semantic:boolean, chapters:number, clipped:boolean }
 
 export function Candidates({ plot }: { plot: boolean }) {
   const { book, chapter, draft, setDraft, go, reload, flush, observer, showToast } = useApp()
@@ -120,11 +120,19 @@ export function Candidates({ plot }: { plot: boolean }) {
     </details>}
     {q.task === '续写' && !r.applied && !stale && remaining.length>0 && <section className="card mt">
       <div className="row gap wrap">
-        <h4 className="grow">章纲与前情对照</h4>
+        <h4 className="grow">续写一致性检查</h4>
         <button className="btn sm" disabled={busy} onClick={checkContinuation}>{checking?'正在本机检查…':report?'重新检查':'检查续写'}</button>
       </div>
-      {!report ? <p className="sm muted mt-sm">仅在本机比对待审段落、当前章纲、原选区或章末及最近五章有效作者摘要。</p> :
+      {!report ? <p className="sm muted mt-sm">本机检查全部待审段落的行为底线、时间线和伏笔期限，并比对章纲、原选区或章末及最近五章有效作者摘要。</p> :
         <div aria-live="polite">
+          {report.reminders.length ? <div className="callout warn mt-sm">
+            {report.reminders.map((m,i)=><div key={i} className="row gap wrap mt-sm">
+              <Badge tone="amber">{m.source}</Badge>
+              <span className="grow">{m.text}</span>
+              {m.line>=0 && <button className="btn sm" onClick={()=>document.getElementById('candidate-'+m.line)?.focus()}>定位第 {m.line+1} 段</button>}
+            </div>)}
+          </div> : <p className="sm mt-sm">按已记录的行为底线、时间标记和伏笔期限，未发现待核对项。</p>}
+          {report.noReference ? <p className="sm muted mt-sm">暂无章纲或前文可供相似度比对。</p> : <>
           <p className="sm muted mt-sm">{report.semantic?'本地语义比对':'向量模型不可用，已用本地字词比对'} · 对照了 {report.chapters} 章前情。相似段落仅供核对，情节是否完成由你判断。</p>
           {report.clipped && <p className="callout warn sm">仅检查前 16 条章纲、每份前文前 8 句和候选前 64 句，每句最多 240 字。</p>}
           {report.outline.map((m,i)=><div key={i} className="row gap wrap mt-sm">
@@ -132,8 +140,9 @@ export function Candidates({ plot }: { plot: boolean }) {
               <button className="btn sm" onClick={()=>document.getElementById('candidate-'+m.line)?.focus()}>查看第 {m.line+1} 段</button>}
             <span className="grow">{m.text}</span>
           </div>)}
-          {!report.outline.length && <p className="sm muted mt-sm">尚未填写章纲，仅检查前文重复。</p>}
+          {!report.outline.length && <p className="sm muted mt-sm">尚未填写章纲。</p>}
           {!report.repeats.length && !hasRepeats && <p className="sm mt-sm">已检查的段落中未发现明显重复。</p>}
+          </>}
         </div>}
     </section>}
     {!plot && <div className="grid g2 mt">

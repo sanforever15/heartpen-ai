@@ -2,13 +2,16 @@ package ai
 
 import (
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 
+	"heartpen-ai/internal/store"
 	"heartpen-ai/pages/creation"
 	"heartpen-ai/pages/library"
+	"heartpen-ai/pages/memory"
 	"heartpen-ai/pages/models"
 )
 
@@ -19,16 +22,18 @@ type PassageMatch struct {
 }
 
 type ContinuationReport struct {
-	Outline  []PassageMatch `json:"outline"`
-	Repeats  []PassageMatch `json:"repeats"`
-	Semantic bool           `json:"semantic"`
-	Clipped  bool           `json:"clipped"`
-	Chapters int            `json:"chapters"`
+	Reminders   []PassageMatch `json:"reminders"`
+	NoReference bool           `json:"noReference"`
+	Outline     []PassageMatch `json:"outline"`
+	Repeats     []PassageMatch `json:"repeats"`
+	Semantic    bool           `json:"semantic"`
+	Clipped     bool           `json:"clipped"`
+	Chapters    int            `json:"chapters"`
 }
 
 // 只读当前作品的作者稿，检查结果不写入设定、摘要或对话。
 func (a *AI) CheckContinuation(project, id string) (ContinuationReport, error) {
-	out := ContinuationReport{Outline: []PassageMatch{}, Repeats: []PassageMatch{}}
+	out := ContinuationReport{Outline: []PassageMatch{}, Repeats: []PassageMatch{}, Reminders: []PassageMatch{}}
 	r, err := a.GetRun(project, id)
 	if err != nil {
 		return out, err
@@ -106,18 +111,13 @@ func (a *AI) CheckContinuation(project, id string) (ContinuationReport, error) {
 	if err = rows.Err(); err != nil {
 		return out, err
 	}
-	if err = tx.Commit(); err != nil {
-		return out, err
-	}
-	if len(refs) == 0 {
-		return out, errors.New("暂无可对照的章纲、原文或有效前情")
-	}
 	var lines []string
-	var numbers []int
+	var numbers, remaining []int
 	for n, line := range strings.Split(strings.TrimSpace(r.Text), "\n") {
-		if slices.Contains(r.Rejected, n) {
+		if _, rejected := slices.BinarySearch(r.Rejected, n); rejected {
 			continue
 		}
+		remaining = append(remaining, n)
 		for _, s := range parts(line, 64-len(lines)) {
 			lines = append(lines, s)
 			numbers = append(numbers, n)
@@ -125,6 +125,25 @@ func (a *AI) CheckContinuation(project, id string) (ContinuationReport, error) {
 	}
 	if len(lines) == 0 {
 		return out, errors.New("暂无可检查的候选段落")
+	}
+	entries, err := store.StorySnapshot(tx, c.ID, "作者")
+	if err != nil {
+		return out, err
+	}
+	order, err := store.StoryOrder(tx)
+	if err != nil {
+		return out, err
+	}
+	if err = tx.Commit(); err != nil {
+		return out, err
+	}
+	out.Reminders, err = continuationReminders(c, r, remaining, entries, order)
+	if err != nil {
+		return out, err
+	}
+	if len(refs) == 0 {
+		out.NoReference = true
+		return out, nil
 	}
 	exe, err := os.Executable()
 	if err != nil {
@@ -163,4 +182,53 @@ func (a *AI) CheckContinuation(project, id string) (ContinuationReport, error) {
 		}
 	}
 	return out, nil
+}
+
+func continuationReminders(c creation.Chapter, r AIRun, remaining []int, entries []store.StoryEntry, order map[string]int) ([]PassageMatch, error) {
+	// 与采纳共用插入逻辑，保留原段号供页面定位，不写入草稿。
+	blocks, err := CandidateBlocks(r, c, remaining)
+	if err != nil {
+		return nil, err
+	}
+	start := len(c.Blocks)
+	if s := r.Request.Selection; s != nil {
+		start = 1 + slices.IndexFunc(blocks, func(b store.Block) bool { return b.ID == s.Last })
+	}
+	positions := make(map[string]int, len(remaining))
+	for i, n := range remaining {
+		positions[blocks[start+i].ID] = n
+	}
+	result := []PassageMatch{}
+	for _, issue := range memory.NarrativeIssues(entries, order, c.ID, blocks) {
+		n, ok := positions[issue.Block]
+		if !ok && len(issue.Evidence) > 0 {
+			n, ok = positions[issue.Evidence[0].Block]
+		}
+		if ok {
+			result = append(result, PassageMatch{Source: issue.Category, Text: issue.Reason, Line: n})
+		}
+	}
+	for _, e := range entries {
+		due := order[e.Due]
+		if e.Kind != "伏笔" || e.Stale || e.Status != "已确认" || due == 0 || due > order[c.ID] || e.Phase == "回收" || e.Phase == "放弃" {
+			continue
+		}
+		label := "本章到期"
+		if due < order[c.ID] {
+			label = fmt.Sprintf("已逾期，原计划第 %d 章回收", due)
+		}
+		n, mention := -1, "本章未找到同名线索"
+		for _, b := range blocks {
+			if !strings.Contains(b.Text, e.Name) {
+				continue
+			}
+			if line, ok := positions[b.ID]; ok {
+				n, mention = line, "候选稿提及，请核实是否回收"
+				break
+			}
+			mention = "正文已提及，请核实是否回收"
+		}
+		result = append(result, PassageMatch{Source: "伏笔", Text: fmt.Sprintf("“%s”%s，%s", e.Name, label, mention), Line: n})
+	}
+	return result, nil
 }

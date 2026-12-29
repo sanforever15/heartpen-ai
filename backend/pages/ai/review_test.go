@@ -15,6 +15,57 @@ import (
 	"heartpen-ai/pages/shared"
 )
 
+func TestContinuationRules(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 3)
+	_, err := a.SaveCharacter(p, store.StoryEntry{Name: "沈砚", Alias: "阿砚", Detail: "生性谨慎。\n行为底线：绝不说谎、不弃船", From: ids[0]})
+	testutil.Must(t, err)
+	for _, clue := range []store.StoryEntry{
+		{Name: "蜡封", From: ids[0], Due: ids[1]},
+		{Name: "暗号", From: ids[0], Due: ids[0]},
+		{Name: "未来密信", From: ids[0], Due: ids[2]},
+	} {
+		_, err = a.SaveClue(p, clue)
+		testutil.Must(t, err)
+	}
+	testutil.MemoryFinal(t, a, p, ids[0], "【北境】第十天。", store.StoryEntry{Name: "【北境】第十天"})
+	db, err := a.Store.Project(p)
+	testutil.Must(t, err)
+	r := ai.AIRun{ID: store.NewID(), Status: "completed", Request: models.AIRequest{ProjectID: p, ChapterID: ids[1], Task: "续写", Observer: "作者"},
+		Text: "沈砚没有说谎。\n沈砚弃船，交出暗号。\n阿砚竟然说谎。\n【南城】第三天。\n【北境】第九天，拆开蜡封。", Rejected: []int{1}}
+	raw, _ := json.Marshal(r)
+	_, err = db.Exec("INSERT INTO ai_runs(id,chapter,data) VALUES(?,?,?)", r.ID, ids[1], string(raw))
+	testutil.Must(t, err)
+	got, err := a.CheckContinuation(p, r.ID)
+	testutil.Must(t, err)
+	if len(got.Reminders) != 4 {
+		t.Fatal(got.Reminders)
+	}
+	for word, line := range map[string]int{"说谎": 2, "时间倒退": 4, "蜡封": 4, "暗号": -1} {
+		if !slices.ContainsFunc(got.Reminders, func(m ai.PassageMatch) bool { return m.Line == line && strings.Contains(m.Text, word) }) {
+			t.Fatal(word, got.Reminders)
+		}
+	}
+	// 在章中插入“第十五天”会令原有第十二天倒退，提示应落在引起变化的候选段。
+	ch, err := a.SaveDraft(p, ids[1], 0, []store.Block{{ID: "a", Text: "出发。"}, {ID: "b", Text: "【北境】第十二天，沈砚弃船。"}}, store.NewID())
+	testutil.Must(t, err)
+	r.Request.Version = ch.Version
+	r.Request.Selection = &models.AISelection{First: "a", Last: "a", To: 3, Text: "出发。"}
+	r.Text = "沿河而下。\n已拒绝。\n【北境】第十五天。"
+	raw, _ = json.Marshal(r)
+	_, err = db.Exec("UPDATE ai_runs SET data=? WHERE id=?", string(raw), r.ID)
+	testutil.Must(t, err)
+	got, err = a.CheckContinuation(p, r.ID)
+	testutil.Must(t, err)
+	if !slices.ContainsFunc(got.Reminders, func(m ai.PassageMatch) bool { return m.Source == "时间线" && m.Line == 2 }) || slices.ContainsFunc(got.Reminders, func(m ai.PassageMatch) bool { return m.Source == "人物行为" }) {
+		t.Fatal(got.Reminders)
+	}
+	issues, err := a.ReviewMemory(p, ids[1], "作者")
+	testutil.Must(t, err)
+	if !slices.ContainsFunc(issues, func(i memory.StoryIssue) bool { return i.Category == "人物行为" && i.Block == "b" }) {
+		t.Fatal(issues)
+	}
+}
+
 func TestContinuationReview(t *testing.T) {
 	a, p, ids := testutil.StoryFixture(t, 4)
 	testutil.MemoryFinal(t, a, p, ids[0], "雾港今日封渡。")

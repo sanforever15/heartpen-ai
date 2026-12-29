@@ -10,6 +10,94 @@ import (
 	"heartpen-ai/internal/store"
 )
 
+var limitLine = regexp.MustCompile(`(?m)^\s*行为底线[：:]([^\r\n]+)`)
+var prohibition = regexp.MustCompile(`^(?:绝不|从不|不会|不可|不得|不能|禁止|不)(.+)$`)
+var modifier = regexp.MustCompile(`^(?:\s|竟然|竟|却|还是|突然|当众|决定|开始|立刻|亲手|终于|偷偷|公然|居然|再次|随即|又|便|就)*`)
+
+// ponytail: 只核对作者列出的动作和明确主语，代词、反讽与引语由作者判断。
+func NarrativeIssues(entries []store.StoryEntry, order map[string]int, c string, blocks []store.Block) []StoryIssue {
+	type moment struct {
+		day            int
+		entry, chapter string
+		block          store.Block
+	}
+	latest := map[string]moment{}
+	var issues []StoryIssue
+	for _, e := range entries {
+		if e.Stale || e.Status != "已确认" {
+			continue
+		}
+		if e.Kind == "事实" && e.From != c {
+			key, day := storyDay(e.Name)
+			old := latest[key]
+			if day > 0 && (order[e.From] > order[old.chapter] || e.From == old.chapter && day > old.day) {
+				latest[key] = moment{day: day, entry: e.ID, chapter: e.From}
+			}
+		}
+		if e.Kind != "人物" {
+			continue
+		}
+		for _, line := range limitLine.FindAllStringSubmatch(e.Detail, -1) {
+			for _, v := range strings.FieldsFunc(line[1], func(r rune) bool { return strings.ContainsRune("、，,；;。", r) }) {
+				m := prohibition.FindStringSubmatch(strings.TrimSpace(v))
+				if m == nil {
+					continue
+				}
+				action := strings.TrimSpace(m[1])
+				if action == "" {
+					continue
+				}
+				for _, b := range blocks {
+					if !strings.Contains(b.Text, action) {
+						continue
+					}
+					if violatesLimit(b.Text, e, action) {
+						issues = append(issues, StoryIssue{Category: "人物行为", Entry: e.ID, Block: b.ID, Text: b.Text, Reason: fmt.Sprintf("%s的行为底线是“%s”，请核对本段动作或人物转变", e.Name, m[0])})
+					}
+				}
+			}
+		}
+	}
+	for _, b := range blocks {
+		key, day := storyDay(b.Text)
+		if day == 0 {
+			continue
+		}
+		old := latest[key]
+		if day < old.day {
+			issue := StoryIssue{Category: "时间线", Entry: old.entry, Block: b.ID, Text: b.Text, Reason: fmt.Sprintf("%s时间倒退至第 %d 天，第 %d 章已到第 %d 天，请核实是否为倒叙", key, day, order[old.chapter], old.day)}
+			if old.chapter == c {
+				issue.Evidence = []store.StoryEvidence{{Chapter: c, Block: old.block.ID, Text: old.block.Text}}
+			}
+			issues = append(issues, issue)
+		} else {
+			latest[key] = moment{day: day, chapter: c, block: b}
+		}
+	}
+	return issues
+}
+
+func violatesLimit(text string, e store.StoryEntry, action string) bool {
+	for _, name := range strings.FieldsFunc(e.Name+"、"+e.Alias, func(r rune) bool { return strings.ContainsRune("、，,；;\n", r) }) {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		rest := text
+		for {
+			_, after, ok := strings.Cut(rest, name)
+			if !ok {
+				break
+			}
+			if strings.HasPrefix(after[len(modifier.FindString(after)):], action) {
+				return true
+			}
+			rest = after
+		}
+	}
+	return false
+}
+
 var skillAction = regexp.MustCompile("压制|克制|击败|胜过|战胜|压过")
 
 var rainy = regexp.MustCompile("下雨|雨中|大雨|暴雨|雨天|雨夜|细雨|雨水|雨势|雨幕|落雨|雨点")

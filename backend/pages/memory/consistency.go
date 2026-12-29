@@ -10,6 +10,7 @@ import (
 )
 
 type StoryIssue struct {
+	Category string                `json:"category,omitempty"`
 	Evidence []store.StoryEvidence `json:"evidence"`
 	Entry    string                `json:"entry"`
 	Related  []string              `json:"related"`
@@ -67,24 +68,11 @@ func (a *Memory) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 		return nil, err
 	}
 	names := map[string]string{}
-	type moment struct {
-		day            int
-		entry, chapter string
-		block          store.Block
-	}
-	latest := map[string]moment{}
 	for _, e := range list {
 		if !e.Stale && e.Status == "已确认" {
 			names[e.ID] = e.Name
 			if e.Kind == "伏笔" && e.Due != "" && order[e.Due] < order[c] && (e.Phase == "" || e.Phase == "埋设" || e.Phase == "推进") {
 				issues = append(issues, StoryIssue{Entry: e.ID, Reason: fmt.Sprintf("伏笔“%s”已逾期，原计划第 %d 章回收", e.Name, order[e.Due])})
-			}
-			if e.Kind == "事实" && e.From != c {
-				key, day := storyDay(e.Name)
-				old := latest[key]
-				if day > 0 && (order[e.From] > order[old.chapter] || e.From == old.chapter && day > old.day) {
-					latest[key] = moment{day: day, entry: e.ID, chapter: e.From}
-				}
 			}
 		}
 	}
@@ -107,22 +95,7 @@ func (a *Memory) ReviewMemory(p, c, who string) ([]StoryIssue, error) {
 		}
 		prior[key] = factValue{e.ID, e.From, value}
 	}
-	for _, b := range ch.Blocks {
-		key, day := storyDay(b.Text)
-		if day == 0 {
-			continue
-		}
-		old := latest[key]
-		if day < old.day {
-			issue := StoryIssue{Entry: old.entry, Block: b.ID, Text: b.Text, Reason: fmt.Sprintf("%s时间倒退至第 %d 天，第 %d 章已到第 %d 天，请核实是否为倒叙", key, day, order[old.chapter], old.day)}
-			if old.chapter == c {
-				issue.Evidence = []store.StoryEvidence{{Chapter: c, Block: old.block.ID, Text: old.block.Text}}
-			}
-			issues = append(issues, issue)
-		} else {
-			latest[key] = moment{day: day, chapter: c, block: b}
-		}
-	}
+	issues = append(issues, NarrativeIssues(list, order, c, ch.Blocks)...)
 	rows, err := tx.Query(`SELECT body FROM story_entries WHERE json_extract(body,'$.name')='习得' AND stale=0`)
 	if err != nil {
 		return nil, err

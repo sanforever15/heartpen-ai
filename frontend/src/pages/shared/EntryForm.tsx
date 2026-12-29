@@ -68,7 +68,7 @@ export function EntryForm({entry,nodes,current,close,busy,evidence,act,focus}:an
       {author&&e.people?.some(id=>!name(id))&&<p className="callout info sm">已保留历史参与人。若要在本章推进伏笔，可<button className="btn sm" onClick={()=>patch('people',e.people.filter(id=>name(id)))}>移除本章不可见的参与人</button></p>}
       {e.kind==='地图'?<img alt="底图校准预览" style={{width:'100%'}} src={e.detail}/>:<label className="label">{e.kind==='人物'?'身份、目标、外貌、性格与语气':e.kind==='技能'?'境界、条件、环境与代价':e.kind==='事件'?'时间、地点与经过':power?'克制条件（须全部满足，如 雨中、夜间）':edge?'条件与依据':'详细设定'}
         <textarea className="textarea" rows={4} value={e.detail||''} onChange={ev=>patch('detail',ev.target.value)}/></label>}
-      {author&&e.kind==='人物'&&<p className="sm muted">在档案另起一行写“变化原因：”及缘由，成长对比会单独显示。可绑定触发事件所在段落。</p>}
+      {author&&e.kind==='人物'&&<p className="sm muted">另起一行写“行为底线：不说谎、绝不弃船”，审稿时会核对人物姓名或别名后的动作。另起一行写“变化原因：”及缘由，成长对比会单独显示。可绑定触发事件所在段落。</p>}
       {select('status','状态',options(['已确认','草案','废止',...(e.kind==='人物'?['归档']:[])]))}
       <div className="grid g2">
         {select('from','自此章起生效',e.mergeStart?chapters.slice(sections.findIndex(s=>s.id===e.mergeStart)):chapters)}

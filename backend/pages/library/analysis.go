@@ -120,6 +120,9 @@ type libraryJobs struct {
 }
 
 func ClearAnalysis(a *Library, source string) {
+	if source == "" {
+		a.CancelCatalog("")
+	}
 	j := &a.jobs
 	j.Lock()
 	defer j.Unlock()

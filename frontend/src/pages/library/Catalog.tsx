@@ -5,6 +5,8 @@ import { Badge, Confirm, Drawer, Empty, Modal, PageHead } from '../../ui'
 import { api } from '../../desktop'
 import { selection, blank, grant, type Source, type Entry } from './selection'
 
+const origins=['中文维基文库','Open Library','Apple Books']
+
 export function Catalog() {
   const { book, go, prefs, showToast } = useApp()
   const [q, query] = useState('')
@@ -20,27 +22,57 @@ export function Catalog() {
   const [busy, setBusy] = useState(false)
   const [stars, setStars] = useState(false)
   const request = useRef(0)
+  const active=useRef('')
+  const [pending,setPending]=useState<string[]>([])
+  const stop=()=>{
+    ++request.current
+    if(active.current) api.CancelCatalog(active.current).catch((e:any)=>showToast(String(e)))
+    active.current=''
+  }
   const search = async (text: string, online = false, retry = false) => {
-    const n = ++request.current
+    stop()
+    const n = request.current
     setBusy(true)
+    setPending([])
+    setFailed([])
+    warn('')
     try {
-      const sources=retry?failed:online&&site?[site]:[]
-      const res = sources.length ? await api.RetryCatalog(book, text, sources) : await api.SearchCatalog(book, text, online)
-      if (n !== request.current) return
-      setList(rows => sources.length ? [...rows.filter(e=>e.id || !sources.includes(e.origin)), ...res.entries] : res.entries)
-      setFailed(res.failed || [])
-      warn(res.warning)
+      if(!online){
+        const res=await api.SearchCatalog(book,text,false)
+        if(n===request.current)setList(res.entries)
+        return
+      }
+      const sources=retry?failed:site?[site]:origins
+      setPending(sources)
+      const id=await api.BeginCatalog(book,text)
+      if(n!==request.current){await api.CancelCatalog(id);return}
+      active.current=id
+      await Promise.all(sources.map(async origin=>{
+        try{
+          const res=await api.CatalogSource(id,origin)
+          if(n!==request.current)return
+          setList(rows=>[...rows.filter(e=>e.id||e.origin!==origin),...res.entries])
+          if(res.warning)throw Error(res.warning)
+        }catch(e){
+          if(n!==request.current)return
+          setFailed(previous=>[...previous,origin])
+          warn(previous=>[previous,e instanceof Error?e.message:String(e)].filter(Boolean).join('；'))
+        }finally{
+          if(n===request.current)setPending(left=>left.filter(s=>s!==origin))
+        }
+      }))
     } catch (e) { if (n === request.current) showToast(String(e)) }
-    finally { if (n === request.current) setBusy(false) }
+    finally { if (n === request.current) {stop();setPending([]);setBusy(false)} }
   }
   useEffect(() => {
     const n = ++request.current
     setFailed([])
+    setPending([])
     warn('')
     setList([])
     setBusy(true)
     const timer = setTimeout(() => { if (n === request.current) search(q) }, 180)
-    return () => { ++request.current; clearTimeout(timer) }
+    return () => { stop(); clearTimeout(timer) }
   }, [book, q, prefs.offline])
   const open = async (id: string) => {
     try { setDetail(await api.GetCatalogEntry(book, id)) } catch (e) { showToast(String(e)) }
@@ -84,7 +116,7 @@ export function Catalog() {
         <select className="select" aria-label="联网来源" style={{width:'auto'}} disabled={busy||prefs.offline} value={site}
           onChange={e=>{setSite(e.target.value);setFailed([]);warn('')}}>
           <option value="">全部三个来源</option>
-          {['中文维基文库','Open Library','Apple Books'].map(name=><option key={name}>{name}</option>)}
+          {origins.map(name=><option key={name}>{name}</option>)}
         </select>
         <button className="btn" disabled={busy || prefs.offline || !q.trim()} onClick={() => {setStars(false); search(q, true)}}>联网查询</button>
       </div>
@@ -97,7 +129,16 @@ export function Catalog() {
       </div>}
       {visible.some(e=>e.cachedAt)&&<p className="sm muted">缓存来自本次运行中相同作品和检索词的查询，退出后清除。需要长期保留的书目可收藏到本地。</p>}
     </div>
-    {busy && <p role="status" className="mt muted">正在查询书目…</p>}
+    {pending.length>0 ? <div className="row gap wrap mt">
+      <span role="status" className="sm muted grow">正在查询 {pending.join('、')}…</span>
+      <button className="btn sm" onClick={()=>{
+        stop()
+        setBusy(false)
+        setPending([])
+        setFailed(previous=>[...previous,...pending])
+        warn(previous=>[previous,pending.join('、')+' 已停止查询'].filter(Boolean).join('；'))
+      }}>停止查询</button>
+    </div> : busy&&<p role="status" className="mt muted">正在查询书目…</p>}
     {!visible.length ? !busy &&
       <Empty title={failed.length&&!stars?'联网查询未完成':q || stars ? '没有匹配的书目' : '本地书单还是空的'}
         desc={failed.length&&!stars?'部分来源未能返回结果。可重试失败来源，或选择其他来源查询。':'新建书目后，可关联你有权使用的 TXT 或 Markdown 文本。'} /> :

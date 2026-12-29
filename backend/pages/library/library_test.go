@@ -257,6 +257,29 @@ func TestLibraryRights(t *testing.T) {
 	}
 }
 
+func TestCatalogLifecycle(t *testing.T) {
+	a, p, _ := testutil.StoryFixture(t, 1)
+	id, err := a.BeginCatalog(p, "雾港")
+	testutil.Must(t, err)
+	next, err := a.BeginCatalog(p, "渡船")
+	testutil.Must(t, err)
+	if _, err = a.CatalogSource(id, "Open Library"); err == nil {
+		t.Fatal("已替换的请求仍能联网")
+	}
+	a.CancelCatalog(id)
+	if _, err = a.CatalogSource(next, "任意网址"); err == nil {
+		t.Fatal("允许未登记来源")
+	}
+	testutil.Must(t, a.SavePreferences(store.Preferences{Offline: true, FontSize: 17, LineHeight: 2}))
+	if _, err = a.BeginCatalog(p, "旧港"); err == nil {
+		t.Fatal("离线时开始联网")
+	}
+	testutil.Must(t, a.SavePreferences(store.Preferences{FontSize: 17, LineHeight: 2}))
+	if _, err = a.CatalogSource(next, "Apple Books"); err == nil {
+		t.Fatal("离线前的请求复活")
+	}
+}
+
 func TestLibraryCancellation(t *testing.T) {
 	a, err := desktop.Open(t.TempDir())
 	if err != nil {

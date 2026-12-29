@@ -27,6 +27,13 @@ type Library struct {
 	jobs    libraryJobs
 	cacheMu sync.Mutex
 	cache   []catalogPage
+	query   catalogQuery
+}
+
+type catalogQuery struct {
+	id, book, text string
+	ctx            context.Context
+	cancel         context.CancelFunc
 }
 
 type catalogPage struct {
@@ -127,9 +134,14 @@ func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, err
 		online = false
 	}
 	if online {
-		result.SearchOnline(a.Store.Ctx, catalogClient(), q)
+		id, err := a.BeginCatalog(book, q)
+		if err != nil {
+			return result, err
+		}
+		defer a.CancelCatalog(id)
+		return a.fetchSources(id, result)
 	}
-	a.mergeCatalog(book, q, &result, online)
+	a.mergeCatalog(book, q, &result, false)
 	return result, nil
 }
 
@@ -192,8 +204,60 @@ func (a *Library) RetryCatalog(book, q string, failed []string) (CatalogResult, 
 			return result, errors.New("未知书目来源")
 		}
 	}
-	result.SearchOnline(a.Store.Ctx, catalogClient(), q, failed...)
-	a.mergeCatalog(book, q, &result, true, failed...)
+	id, err := a.BeginCatalog(book, q)
+	if err != nil {
+		return result, err
+	}
+	defer a.CancelCatalog(id)
+	return a.fetchSources(id, result, failed...)
+}
+
+// 单窗口一次只查一个检索词，三个来源共用取消信号。
+func (a *Library) BeginCatalog(book, q string) (string, error) {
+	q = strings.TrimSpace(q)
+	a.jobs.Lock()
+	defer a.jobs.Unlock()
+	if q == "" || len(q) > 500 || a.jobs.stopped || book == "" || book != a.Store.ActiveProject() || a.Store.Offline() {
+		return "", errors.New("请检查当前作品、联网设置和检索词")
+	}
+	if a.query.cancel != nil {
+		a.query.cancel()
+	}
+	ctx, cancel := context.WithTimeout(a.Store.Ctx, 15*time.Second)
+	a.query = catalogQuery{id: store.NewID(), book: book, text: q, ctx: ctx, cancel: cancel}
+	return a.query.id, nil
+}
+
+func (a *Library) CancelCatalog(id string) {
+	a.jobs.Lock()
+	defer a.jobs.Unlock()
+	if a.query.cancel != nil && (id == "" || a.query.id == id) {
+		a.query.cancel()
+		a.query = catalogQuery{}
+	}
+}
+
+func (a *Library) CatalogSource(id, site string) (CatalogResult, error) {
+	if !catalogOrigin(site) {
+		return CatalogResult{}, errors.New("未知书目来源")
+	}
+	return a.fetchSources(id, CatalogResult{Entries: []CatalogEntry{}}, site)
+}
+
+func (a *Library) fetchSources(id string, result CatalogResult, sites ...string) (CatalogResult, error) {
+	a.jobs.Lock()
+	job := a.query
+	a.jobs.Unlock()
+	if id == "" || id != job.id || job.ctx.Err() != nil || job.book != a.Store.ActiveProject() || a.Store.Offline() {
+		return result, errors.New("书目查询已停止")
+	}
+	result.SearchOnline(job.ctx, catalogClient(), job.text, sites...)
+	a.jobs.Lock()
+	defer a.jobs.Unlock()
+	if a.query.id != id || job.ctx.Err() != nil || a.Store.ActiveProject() != job.book || a.Store.Offline() {
+		return CatalogResult{}, errors.New("书目查询已停止")
+	}
+	a.mergeCatalog(job.book, job.text, &result, true, sites...)
 	return result, nil
 }
 

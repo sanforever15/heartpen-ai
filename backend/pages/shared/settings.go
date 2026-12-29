@@ -25,6 +25,7 @@ func (a *Shared) SavePreferences(p store.Preferences) error {
 	}
 	_, e = a.Store.DB.Exec("UPDATE preferences SET data=? WHERE id=1", string(data))
 	if e == nil && p.Offline {
+		a.Creation.Library.CancelCatalog("")
 		models.StopModels(a.Models)
 	}
 	return e

@@ -110,9 +110,10 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   }
   const stepDraft=(query:string,backward:boolean)=>run(()=>seekDraft(query,backward))
   const saveVersion=()=>session.current.revise((c,op)=>api.CreateRevision(book,c.id,c.version,c.blocks,op))
-  async function applyReplacement(scope:string,query:string,value:string,stamp:string,undo:boolean,selected?:string[]){
+  async function applyReplacement(scope:string,query:string,value:string,stamp:string,undo:boolean,selected?:string[],skipped?:Record<string,number[]>){
     if(composing.current||saveState!=='saved'||session.current.current()!==chapter)throw Error('正文已变化，请重新预览')
     if(undo)await api.UndoReplacement(book,stamp)
+    else if(skipped)await api.ApplyReviewedReplacement(book,scope,query,value,stamp,selected,skipped)
     else if(selected)await api.ApplySelectedReplacement(book,query,value,stamp,selected)
     else await api.ApplyReplacement(book,scope,query,value,stamp)
     await load(book,chapter.id)

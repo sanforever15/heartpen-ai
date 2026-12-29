@@ -35,14 +35,14 @@ type ReplacementPreview struct {
 }
 
 func (a *Creation) PreviewReplacement(book, scope, query, value string) (ReplacementPreview, error) {
-	return a.replaceDrafts(book, scope, query, value, "", nil)
+	return a.replaceDrafts(book, scope, query, value, "", nil, nil)
 }
 
 func (a *Creation) ApplyReplacement(book, scope, query, value, stamp string) error {
 	if len(stamp) != 64 {
 		return errors.New("请先预览替换范围")
 	}
-	_, err := a.replaceDrafts(book, scope, query, value, stamp, nil)
+	_, err := a.replaceDrafts(book, scope, query, value, stamp, nil, nil)
 	return err
 }
 
@@ -50,11 +50,19 @@ func (a *Creation) ApplySelectedReplacement(book, query, value, stamp string, se
 	if len(stamp) != 64 || len(selected) == 0 {
 		return errors.New("请先预览并勾选需要替换的章节")
 	}
-	_, err := a.replaceDrafts(book, "*", query, value, stamp, selected)
+	_, err := a.replaceDrafts(book, "*", query, value, stamp, selected, nil)
 	return err
 }
 
-func (a *Creation) replaceDrafts(book, scope, query, value, stamp string, selected []string) (out ReplacementPreview, err error) {
+func (a *Creation) ApplyReviewedReplacement(book, scope, query, value, stamp string, selected []string, skipped map[string][]int) error {
+	if len(stamp) != 64 || len(selected) == 0 || len(skipped) == 0 {
+		return errors.New("请先核对替换位置")
+	}
+	_, err := a.replaceDrafts(book, scope, query, value, stamp, selected, skipped)
+	return err
+}
+
+func (a *Creation) replaceDrafts(book, scope, query, value, stamp string, selected []string, skipped map[string][]int) (out ReplacementPreview, err error) {
 	defer translateSaveError(&err)
 	if book == "" || book != a.Store.ActiveProject() || scope == "" {
 		return out, errors.New("请先打开作品并选择替换范围")
@@ -88,7 +96,11 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string, select
 	chosen := json.NewEncoder(subset)
 	if selected != nil {
 		chosen.Encode(terms)
-		data, _ := json.Marshal([]any{terms, selected})
+		parts := []any{terms, selected}
+		if skipped != nil {
+			parts = append(parts, skipped)
+		}
+		data, _ := json.Marshal(parts)
 		request = fmt.Sprintf("%x", sha256.Sum256(data))
 	}
 	op := "批量替换:" + stamp
@@ -120,6 +132,7 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string, select
 	defer rows.Close()
 	out.Scope, out.Query, out.Value = scope, query, value
 	out.Chapters = []ReplacementChapter{}
+	reviewed := 0
 	for rows.Next() {
 		var c ReplacementChapter
 		var raw string
@@ -154,6 +167,12 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string, select
 				if i >= len(selected) || selected[i] != c.ID {
 					continue
 				}
+				if skip, ok := skipped[c.ID]; ok {
+					if err = c.excludeMatches(blocks, query, skip); err != nil {
+						return out, err
+					}
+					reviewed++
+				}
 				chosen.Encode(c)
 				chosen.Encode(digest)
 			}
@@ -175,7 +194,7 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string, select
 		return out, errors.New("正文或替换条件已变化，请重新预览")
 	}
 	if selected != nil {
-		if len(out.Chapters) != len(selected) {
+		if len(out.Chapters) != len(selected) || reviewed != len(skipped) {
 			return out, errors.New("勾选章节与预览不符，请重新预览")
 		}
 		out.UndoStamp = fmt.Sprintf("%x", subset.Sum(nil))
@@ -191,9 +210,7 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string, select
 		if e != nil {
 			return out, e
 		}
-		for i, b := range current.Blocks {
-			current.Blocks[i].Text = strings.ReplaceAll(b.Text, query, value)
-		}
+		replaceMatches(current.Blocks, query, value, skipped[c.ID])
 		if _, err = SaveTx(tx, c.ID, c.Version, current.Blocks, store.NewID(), "批量替换"); err != nil {
 			return out, err
 		}
@@ -216,6 +233,71 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string, select
 		return out, errors.New("作品已切换，请重新预览")
 	}
 	return out, tx.Commit()
+}
+
+// 撤销预览展示实际改动的第一处，不能把用户保留的位置列为已替换。
+func (c *ReplacementChapter) excludeMatches(blocks []store.Block, query string, skip []int) error {
+	if len(skip) == 0 || len(skip) >= c.Count {
+		return errors.New("章内替换范围无效，请重新核对")
+	}
+	first := 1
+	for i, n := range skip {
+		if n < 1 || n > c.Count || (i > 0 && n <= skip[i-1]) {
+			return errors.New("匹配序号无效，请重新核对")
+		}
+		if n == first {
+			first++
+		}
+	}
+	c.Count -= len(skip)
+	if first == 1 {
+		return nil
+	}
+	for _, b := range blocks {
+		for pos := 0; ; {
+			at := strings.Index(b.Text[pos:], query)
+			if at < 0 {
+				break
+			}
+			pos += at + len(query)
+			first--
+			if first == 0 {
+				left, right := matchContext(b.Text, pos-len(query), pos)
+				c.Before, c.After = strings.Clone(left), strings.Clone(right)
+				return nil
+			}
+		}
+	}
+	return errors.New("匹配位置已变化，请重新预览")
+}
+
+// 跳过序号按章从 1 开始，始终只扫描原文，避免新词中的原词被重复替换。
+func replaceMatches(blocks []store.Block, query, value string, skip []int) {
+	number := 0
+	for i, b := range blocks {
+		if len(skip) == 0 {
+			blocks[i].Text = strings.ReplaceAll(b.Text, query, value)
+			continue
+		}
+		var text strings.Builder
+		rest := b.Text
+		for {
+			before, after, found := strings.Cut(rest, query)
+			text.WriteString(before)
+			if !found {
+				break
+			}
+			number++
+			if len(skip) > 0 && skip[0] == number {
+				text.WriteString(query)
+				skip = skip[1:]
+			} else {
+				text.WriteString(value)
+			}
+			rest = after
+		}
+		blocks[i].Text = text.String()
+	}
 }
 
 func lastReplacement(db rowReader) (batch ReplacementPreview, err error) {

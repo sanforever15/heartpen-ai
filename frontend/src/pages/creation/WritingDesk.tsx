@@ -57,7 +57,8 @@ function ChapterPicker({close}:{close:()=>void}){
 
 type DraftMatch={chapter:string,version:number,block:string,paragraph:number,offset:number,before:string,after:string,number:number}
 type MatchPage={total:number,limit:number,items:DraftMatch[],offset:number}
-type ReplacementChapter={id:string,title:string,volume:string,version:number,count:number,before:string,after:string,final:boolean,excluded?:boolean}
+type ReplacementChapter={id:string,title:string,volume:string,version:number,count:number,before:string,after:string,final:boolean,excluded?:boolean,skip?:Set<number>}
+const selectedCount=(c:ReplacementChapter)=>c.excluded?0:c.count-(c.skip?.size??0)
 type ReplacementPreview={scope:string,query:string,value:string,stamp:string,total:number,undo?:boolean,conflict?:string,
   chapters:ReplacementChapter[],detail?:MatchPage&{chapter:ReplacementChapter}}
 
@@ -134,12 +135,17 @@ export function DesktopWritingDesk(){
   const closeMatch=()=>{setMatch(null);setReplacement(null);requestAnimationFrame(()=>input.current?.focus())}
   const [preview,setPreview]=useState<ReplacementPreview|null>(null)
   const selectable=preview?.scope==='*'&&!preview.undo
-  const included=preview?.chapters.filter(c=>!c.excluded)??[]
-  const count=included.reduce((n,c)=>n+c.count,0)
-  const choose=(exclude:(c:ReplacementChapter)=>boolean)=>{
-    setPreview({...preview,chapters:preview.chapters.map(c=>({...c,excluded:exclude(c)}))})
-  }
+  const included=preview?.chapters.filter(selectedCount)??[]
+  const count=included.reduce((n,c)=>n+selectedCount(c),0)
+  const choose=(change:(c:ReplacementChapter)=>ReplacementChapter)=>setPreview({...preview,chapters:preview.chapters.map(change)})
   const detail=preview?.detail
+  const reviewing=detail&&preview.chapters.find(c=>c.id===detail.chapter.id)
+  const toggleHit=(number:number)=>{
+    const skip=new Set(reviewing.skip)
+    if(skip.has(number))skip.delete(number)
+    else skip.add(number)
+    choose(c=>c===reviewing?{...c,skip}:c)
+  }
   const reviewButton=useRef<HTMLButtonElement>(null)
   const reviewList=useRef<HTMLDivElement>(null)
   useLayoutEffect(()=>{reviewList.current?.focus()},[detail])
@@ -176,8 +182,10 @@ export function DesktopWritingDesk(){
     if(!count||detail||preview.conflict)return
     applying.current=true
     try{
-      const ids=included.length<preview.chapters.length?included.map(c=>c.id):undefined
-      await applyReplacement(preview.scope,preview.query,preview.value,preview.stamp,!!preview.undo,ids)
+      const partial=included.filter(c=>c.skip?.size)
+      const skipped=partial.length?Object.fromEntries(partial.map(c=>[c.id,[...c.skip].sort((a,b)=>a-b)])):undefined
+      const ids=skipped||included.length<preview.chapters.length?included.map(c=>c.id):undefined
+      await applyReplacement(preview.scope,preview.query,preview.value,preview.stamp,!!preview.undo,ids,skipped)
       setHasBatch(!preview.undo)
       showToast((preview.undo?'已撤销替换，恢复 ':'已替换 ')+included.length+' 章，共 '+count+' 处。可在各章历史中查看')
       setPreview(null)
@@ -244,7 +252,8 @@ export function DesktopWritingDesk(){
         <button className="btn danger" disabled={busy||!count||!!preview.conflict} onClick={confirmBatch}>{busy?'正在处理…':preview.undo?'确认撤销':'确认替换'}</button>
       </>}>
       {detail&&<>
-        <strong style={{overflowWrap:'anywhere'}}>{detail.chapter.volume&&detail.chapter.volume+' · '}{detail.chapter.title}{detail.chapter.excluded?' · 未勾选':''}</strong>
+        <strong style={{overflowWrap:'anywhere'}}>{reviewing.volume&&reviewing.volume+' · '}{reviewing.title}</strong>
+        <p className="sm muted mt-sm" role="status">{reviewing.excluded?'本章未勾选，返回章节勾选后可逐处选择。':'已选 '+selectedCount(reviewing)+' 处，取消勾选可保留原文。'}</p>
         <div className="row gap-sm mt-sm">
           <span className="grow sm muted" role="status">第 {detail.offset+1}–{detail.offset+detail.items.length} 处，共 {detail.total} 处</span>
           {detail.total>detail.limit&&<>
@@ -253,21 +262,27 @@ export function DesktopWritingDesk(){
           </>}
         </div>
         <div key={detail.offset} ref={reviewList} role="region" tabIndex={0} aria-label="章内匹配明细" style={{maxHeight:'45vh',overflowY:'auto'}}>
-          {detail.items.map(hit=><div key={hit.number} className="mt-sm">
-            <span className="sm muted">第 {hit.number} 处 · 第 {hit.paragraph} 段</span>
-            <p style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>{hit.before}<del>{preview.query}</del> → <mark>{preview.value}</mark>{hit.after}</p>
-          </div>)}
+          {detail.items.map(hit=>{
+            const keep=reviewing.excluded||reviewing.skip?.has(hit.number)
+            return <label key={hit.number} className="row gap-sm mt-sm">
+              <input type="checkbox" checked={!keep} disabled={busy||reviewing.excluded} aria-label={'替换第 '+hit.number+' 处'} onChange={()=>toggleHit(hit.number)}/>
+              <span className="grow" style={{overflowWrap:'anywhere',whiteSpace:'pre-wrap'}}>
+                <span className="sm muted">第 {hit.number} 处 · 第 {hit.paragraph} 段{keep?' · 保留原文':''}</span><br/>
+                {hit.before}{keep?<mark>{preview.query}</mark>:<><del>{preview.query}</del> → <mark>{preview.value}</mark></>}{hit.after}
+              </span>
+            </label>
+          })}
         </div>
       </>}
       <div hidden={!!detail}>
       <strong role="status">{selectable?'全书 · 已选':preview.scope==='*'?'涉及':'本章'} {included.length} 章，共 {count} 处</strong>
       {preview.conflict&&<p className="callout bad mt-sm" role="alert">{preview.conflict}</p>}
       <p className="mt-sm" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}><del>{preview.undo?preview.value:preview.query}</del> → <mark>{preview.undo?preview.query:preview.value}</mark></p>
-      <p className="sm muted mt-sm">{preview.undo?'将按历史版本恢复以下章节的原文并留档。如其中任何一章已有新版本，整批撤销会停止。':selectable?'每章展示第一处原文。仅替换勾选章节内的全部匹配，并逐章留档。':'展示第一处原文。确认后替换本章全部匹配，并保留历史版本。'}</p>
+      <p className="sm muted mt-sm">{preview.undo?'将按历史版本恢复以下章节的原文并留档。如其中任何一章已有新版本，整批撤销会停止。':'每章展示第一处原文。点“逐处核对”可保留指定位置，确认后仅替换勾选内容并留档。'}</p>
       {selectable&&<div className="row gap-sm wrap mt-sm">
-        <button className="btn sm" disabled={busy||included.length===preview.chapters.length} onClick={()=>choose(()=>false)}>全选</button>
-        <button className="btn sm" disabled={busy||!count} onClick={()=>choose(()=>true)}>清空选择</button>
-        {preview.chapters.some(c=>c.final)&&<button className="btn sm" disabled={busy||!included.some(c=>c.final)} onClick={()=>choose(c=>c.final||!!c.excluded)}>排除已定稿</button>}
+        <button className="btn sm" disabled={busy||count===preview.total} title="选中全部章节和匹配位置" onClick={()=>choose(c=>({...c,excluded:false,skip:undefined}))}>全选</button>
+        <button className="btn sm" disabled={busy||!count} onClick={()=>choose(c=>({...c,excluded:true}))}>清空选择</button>
+        {preview.chapters.some(c=>c.final)&&<button className="btn sm" disabled={busy||!included.some(c=>c.final)} onClick={()=>choose(c=>c.final?{...c,excluded:true}:c)}>排除已定稿</button>}
         <span className="sm muted">共匹配 {preview.chapters.length} 章</span>
       </div>}
       {included.some(c=>c.final)&&<p className="callout warn mt-sm">替换前已定稿的章节需重新定稿，相关记忆需核对。</p>}
@@ -275,13 +290,15 @@ export function DesktopWritingDesk(){
         {preview.chapters.map(c=><div className="mt-sm" key={c.id} style={{overflowWrap:'anywhere'}}>
           <div className="row gap-sm">
             <label className="row gap-sm grow">
-              {selectable&&<input type="checkbox" disabled={busy} checked={!c.excluded} onChange={()=>choose(item=>item===c?!c.excluded:!!item.excluded)}/>}
-              <strong>{c.volume&&c.volume+' · '}{c.title} · {c.count} 处{c.final?' · 已定稿':''}</strong>
+              {selectable&&<input type="checkbox" disabled={busy} checked={!!selectedCount(c)}
+                ref={el=>{if(el)el.indeterminate=selectedCount(c)>0&&selectedCount(c)<c.count}}
+                onChange={()=>choose(item=>item===c?{...c,excluded:!!selectedCount(c),skip:c.skip?.size===c.count?undefined:c.skip}:item)}/>}
+              <strong>{c.volume&&c.volume+' · '}{c.title} · {c.skip?.size?'已选 '+selectedCount(c)+' / ':''}{c.count} 处{c.final?' · 已定稿':''}</strong>
             </label>
             {!preview.undo&&<button className="btn sm" disabled={busy||!!preview.conflict} aria-label={'逐处核对 '+c.volume+' '+c.title}
               onClick={e=>{reviewButton.current=e.currentTarget;review(c)}}>逐处核对</button>}
           </div>
-          <p className="sm" style={{whiteSpace:'pre-wrap'}}>{c.before}<mark>{preview.query}</mark>{c.after}</p>
+          <p className="sm" style={{whiteSpace:'pre-wrap'}}>{c.before}<mark>{preview.query}</mark>{c.after}{c.skip?.has(1)&&'（首处保留）'}</p>
         </div>)}
       </div>
       </div>

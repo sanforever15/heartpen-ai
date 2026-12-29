@@ -4,6 +4,7 @@ import { selection } from './pages/library/selection'
 import { Ctx, moduleOf } from './store'
 
 const newDraft=()=>({task:'改写',text:'',refs:[],words:600,perspective:'作者'})
+type EditorFocus=string|{block:string,version:number,offset:number,query:string}
 
 export function DesktopProvider({children}:{children:ReactNode}) {
   const [page,setPage]=useState('C01')
@@ -24,7 +25,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   const [saveState,status]=useState('saved')
   const [toast,setToast]=useState(null)
   const [busy,setBusy]=useState(false)
-  const [focus,setFocus]=useState('')
+  const [focus,setFocus]=useState<EditorFocus>('')
   const timer=useRef<number>()
   const session=useRef<ReturnType<typeof writer>>()
   const editor=useRef<HTMLTextAreaElement>(null)
@@ -85,7 +86,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
     const [list,c]=await Promise.all([api.ListSections(book),api.ReadChapter(book,chapter.id)])
     if(session.current===current && before===current.current())attach(book,c,list)
   }
-  function switchChapter(cid:string,block=''){
+  function switchChapter(cid:string,block:EditorFocus=''){
     return run(async()=>{
       await flush()
       await load(book,cid)

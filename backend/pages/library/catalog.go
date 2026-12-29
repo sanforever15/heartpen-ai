@@ -44,6 +44,7 @@ type catalogPage struct {
 type CatalogEntry struct {
 	SourceCount    int             `json:"sourceCount"`
 	AvailableCount int             `json:"availableCount"`
+	ReviewCount    int             `json:"reviewCount"`
 	CachedAt       string          `json:"cachedAt,omitempty"`
 	ID             string          `json:"id"`
 	Title          string          `json:"title"`
@@ -112,18 +113,28 @@ func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, err
 	if err != nil {
 		return result, err
 	}
-	rows, err := db.Query(`SELECT e.id,title,author,edition,origin,star,count(g.source_id),count(*) FILTER (WHERE `+LocalRights+`)
+	kind, err := reviewKindColumn(db)
+	if err != nil {
+		return result, err
+	}
+	count := "0"
+	if kind != "" {
+		count = "(SELECT count(*) FROM library_reviews WHERE source=s.id AND revision=g.revision)"
+	}
+	today := LibraryToday()
+	rows, err := db.Query(`SELECT e.id,title,author,edition,origin,star,count(g.source_id),count(*) FILTER (WHERE `+LocalRights+`),
+	coalesce(sum(`+count+`) FILTER (WHERE `+LocalRights+`),0)
 	FROM catalog_entries e LEFT JOIN sources s ON s.entry_id=e.id LEFT JOIN grants g ON g.source_id=s.id AND g.revoked=''
 	WHERE NOT EXISTS (
 		SELECT 1 FROM json_each(?) term WHERE instr(lower(title||' '||author||' '||edition||' '||origin),lower(term.value))=0
-	) GROUP BY e.id ORDER BY star DESC,e.rowid DESC`, LibraryToday(), string(terms))
+	) GROUP BY e.id ORDER BY star DESC,e.rowid DESC`, today, today, string(terms))
 	if err != nil {
 		return result, err
 	}
 	defer rows.Close()
 	for rows.Next() {
 		var e CatalogEntry
-		if err = rows.Scan(&e.ID, &e.Title, &e.Author, &e.Edition, &e.Origin, &e.Star, &e.SourceCount, &e.AvailableCount); err != nil {
+		if err = rows.Scan(&e.ID, &e.Title, &e.Author, &e.Edition, &e.Origin, &e.Star, &e.SourceCount, &e.AvailableCount, &e.ReviewCount); err != nil {
 			return result, err
 		}
 		result.Entries = append(result.Entries, e)
@@ -496,6 +507,19 @@ func (a *Library) saveBookmarks(book string, entries []CatalogEntry) ([]string, 
 	return ids, tx.Commit()
 }
 
+// 未保存过进度的作品没有此表，0.23.10 的旧表将分析类型写在进度数据中。
+func reviewKindColumn(db *sql.DB) (string, error) {
+	var hasReviews, hasKind bool
+	err := db.QueryRow("SELECT count(*)>0,count(*) FILTER(WHERE name='kind')>0 FROM pragma_table_info('library_reviews')").Scan(&hasReviews, &hasKind)
+	if err != nil || !hasReviews {
+		return "", err
+	}
+	if !hasKind {
+		return "json_extract(data,'$.kind')", nil
+	}
+	return "kind", nil
+}
+
 func (a *Library) GetCatalogEntry(book, id string) (CatalogEntry, error) {
 	var e CatalogEntry
 	db, err := LibraryDB(a, book)
@@ -507,16 +531,12 @@ func (a *Library) GetCatalogEntry(book, id string) (CatalogEntry, error) {
 		return e, err
 	}
 	e.Sources = []LibrarySource{}
-	var hasReviews, hasKind bool
-	if err = db.QueryRow("SELECT count(*)>0,count(*) FILTER(WHERE name='kind')>0 FROM pragma_table_info('library_reviews')").Scan(&hasReviews, &hasKind); err != nil {
+	kind, err := reviewKindColumn(db)
+	if err != nil {
 		return e, err
 	}
 	review := "'{}'"
-	if hasReviews {
-		kind := "kind"
-		if !hasKind {
-			kind = "json_extract(data,'$.kind')"
-		}
+	if kind != "" {
 		review = "(SELECT json_group_object(" + kind + ",token) FROM library_reviews WHERE source=s.id AND revision=g.revision)"
 	}
 	rows, err := db.Query(`SELECT s.id,s.name,s.chapters,g.revision,g.rights,g.revoked,(SELECT count(*) FROM note_sources WHERE source_id=s.id),`+review+`
@@ -543,6 +563,7 @@ func (a *Library) GetCatalogEntry(book, id string) (CatalogEntry, error) {
 			if err = json.Unmarshal(reviews, &s.Reviews); err != nil {
 				return e, err
 			}
+			e.ReviewCount += len(s.Reviews)
 			if err = json.Unmarshal(chapters, &s.Chapters); err != nil {
 				return e, err
 			}

@@ -3,7 +3,7 @@ import { FileUp, Search, Star, WifiOff } from 'lucide-react'
 import { useApp } from '../../store'
 import { Badge, Confirm, Drawer, Empty, Modal, PageHead } from '../../ui'
 import { api } from '../../desktop'
-import { selection, blank, grant, type Source, type Entry } from './selection'
+import { selection, kinds, blank, grant, type Source, type Entry } from './selection'
 
 const origins=['中文维基文库','Open Library','Apple Books']
 const entryKey=(e:Entry)=>JSON.stringify([e.origin,e.title.trim(),e.author,e.edition])
@@ -84,11 +84,14 @@ export function Catalog() {
     try {
       const item:Entry=await api.GetCatalogEntry(book,id)
       setDetail(item)
-      setList(rows=>rows.map(e=>e.id===id?{...e,sourceCount:item.sourceCount,availableCount:item.availableCount}:e))
+      setList(rows=>rows.map(e=>e.id===id?{...e,sourceCount:item.sourceCount,availableCount:item.availableCount,reviewCount:item.reviewCount}:e))
     } catch (e) { showToast(String(e)) }
   }
-  const analyze=(entry:string,source='')=>{
-    Object.assign(selection,{book,entry,source})
+  const analyze=(entry:string,source='',resume='')=>{
+    const current=selection.review
+    if(current?.dirty.size && (resume || entry!==current.entry || (source && source!==current.source)) &&
+      !window.confirm('当前「'+current.kind+'」还有 '+current.dirty.size+' 章修改未保存。切换将丢失这些修改，确定继续吗？')) return
+    Object.assign(selection,{book,entry,source,resume})
     go('L04')
   }
   const create = async () => {
@@ -103,7 +106,7 @@ export function Catalog() {
   }
   const saved=new Set(list.filter(e=>e.id).map(entryKey))
   const visible = list.filter(e => {
-    if(e.id)return (!stars||e.star)&&(!status||sourceState(e)===status)
+    if(e.id)return (!stars||e.star)&&(status==='有核对进度'?e.reviewCount>0:!status||sourceState(e)===status)
     if(status||stars||saved.has(entryKey(e)))return false
     saved.add(entryKey(e))
     return true
@@ -153,7 +156,7 @@ export function Catalog() {
         <label className="check"><input type="checkbox" checked={stars} onChange={e => {setStars(e.target.checked);select([])}} />仅收藏</label>
         <select className="select" aria-label="资料状态" style={{width:'auto'}} value={status} onChange={e=>{setStatus(e.target.value);select([])}}>
           <option value="">全部资料状态</option>
-          {['可分析','待授权','未关联文本'].map(label=><option key={label}>{label}</option>)}
+          {['可分析','有核对进度','待授权','未关联文本'].map(label=><option key={label}>{label}</option>)}
         </select>
         <select className="select" aria-label="联网来源" style={{width:'auto'}} disabled={busy||prefs.offline} value={site}
           onChange={e=>{setSite(e.target.value);setFailed([]);warn('')}}>
@@ -199,6 +202,7 @@ export function Catalog() {
             {e.cachedAt&&<div className="sm muted">缓存 · {e.cachedAt}</div>}</td>
           <td>{e.id ? <div className="row gap wrap">
             {e.availableCount>0&&<button className="btn sm primary" onClick={()=>analyze(e.id)}>去拆书</button>}
+            {e.reviewCount>0&&<button className="btn sm" onClick={()=>open(e.id)}>核对进度（{e.reviewCount}）</button>}
             <button className="btn sm" onClick={() => open(e.id)}>详情与授权</button>
             <button className="icon-btn" disabled={saving} aria-label="收藏" aria-pressed={e.star} onClick={() => bookmark([e])}><Star size={16} color="#a97a21" fill={e.star ? '#a97a21':'none'}/></button>
           </div> : <button className="btn sm" disabled={saving} onClick={() => bookmark([e])}>收藏到本地</button>}</td>
@@ -218,6 +222,9 @@ export function Catalog() {
         {s.revoked ? <p className="sm mt-sm">已于 {s.revoked.slice(0,10)} 撤销</p> : <>
           <p className="sm mt-sm">{s.available ? `可分析 ${s.chapters.length} 章` : '本地许可不可用'} · {s.grant.expires || '长期'} · 素材卡 {s.notes} 张</p>
           <p className="sm muted mt-sm" style={{overflowWrap:'anywhere'}}>{s.grant.destination ? (s.grant.sendChapter ? '素材卡与单章正文 · ' : '仅素材卡与证据 · ')+s.grant.destination : '禁止外发'}</p>
+          {s.available && Object.keys(s.reviews).length>0 && <div className="row gap wrap mt-sm">
+            {kinds.filter(k=>s.reviews[k]).map(k=><button key={k} className="btn sm" onClick={()=>analyze(detail.id,s.id,s.reviews[k])}>继续核对「{k}」</button>)}
+          </div>}
           <div className="row gap wrap mt">
             <button className="btn sm primary" disabled={!s.available} onClick={() => analyze(detail.id,s.id)}>拆书分析</button>
             {s.grant.training && <button className="btn sm" disabled={!s.available} onClick={() => prepareTraining(s)}>训练数据</button>}
@@ -241,7 +248,7 @@ export function Catalog() {
       <p className="callout warn sm mt">{training.source.grant.export ? '导出的文件需自行保管，撤销授权后仍会保留。' : '当前许可仅允许本地处理，导出需另行授权。'}不会上传资料或启动模型训练。</p>
     </Modal>}
     {edit !== undefined && detail && <GrantEditor source={edit} entry={detail.id} close={() => setEdit(undefined)} saved={() => {setEdit(undefined);open(detail.id)}} />}
-    {revoke && <Confirm title="撤销授权并清理资料" body={<>将删除「{revoke.name}」的本地正文和 {revoke.notes} 张相关素材卡，旧预览随即失效。原文件不受影响。已发出的内容无法撤回。请在两分钟内确认。</>} confirmText="撤销并删除" onClose={() => setRevoke(undefined)}
+    {revoke && <Confirm title="撤销授权并清理资料" body={<>将删除「{revoke.name}」的本地正文、全部核对进度和 {revoke.notes} 张相关素材卡，旧预览随即失效。原文件不受影响。已发出的内容无法撤回。请在两分钟内确认。</>} confirmText="撤销并删除" onClose={() => setRevoke(undefined)}
       onConfirm={async () => {try { await api.RevokeGrant(book,revoke.id,revoke.revision,revoke.token); await open(detail.id); showToast('授权已撤销') } catch(e) {showToast(String(e))}}} />}
   </>
 }
@@ -271,6 +278,7 @@ function GrantEditor({entry,source,close,saved}:{entry:string,source:Source|null
       <button className="btn primary" disabled={busy || !g.holder.trim() || !g.basis.trim() || (!source && (!file || !g.local))} onClick={save}>{source?'更新许可':'确认入库'}</button></>}>
     {source ? <b>{source.name}</b> : <label className="label">UTF-8 文本，最大 8 MiB，按“第一章”或 Markdown 标题切分
       <input className="input" type="file" accept=".txt,.md" onChange={e => setFile(e.target.files?.[0])}/></label>}
+    {source && <p className="callout warn sm mt">更新许可会清除这份资料的所有核对进度，已保存的素材卡会保留。</p>}
     <div className="grid g2">
       <label className="label">权利人<input className="input" maxLength={120} value={g.holder} onChange={e=>set({...g,holder:e.target.value})}/></label>
       <label className="label">授权截止日，留空为长期<input type="date" className="input" value={g.expires} onChange={e=>set({...g,expires:e.target.value})}/></label>

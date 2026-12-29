@@ -110,6 +110,11 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   }
   const stepDraft=(query:string,backward:boolean)=>run(()=>seekDraft(query,backward))
   const saveVersion=()=>session.current.revise((c,op)=>api.CreateRevision(book,c.id,c.version,c.blocks,op))
+  async function applyReplacement(scope:string,query:string,value:string,stamp:string){
+    if(composing.current||saveState!=='saved'||session.current.current()!==chapter)throw Error('正文已变化，请重新预览')
+    await api.ApplyReplacement(book,scope,query,value,stamp)
+    await load(book,chapter.id)
+  }
   function replaceDraft(hit:DraftTarget,value:string,next:boolean){
     return run(async()=>{
       if(composing.current)throw Error('请先完成中文选词')
@@ -160,7 +165,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   },[])
   const paras=chapter?.blocks.map(b=>b.text)??[]
   const value={
-    desktop:true,editor,page,module:moduleOf(page),go,book,project,chapter,books,sections,paras,openBook,switchChapter,stepDraft,replaceDraft,
+    desktop:true,editor,page,module:moduleOf(page),go,book,project,chapter,books,sections,paras,openBook,switchChapter,stepDraft,replaceDraft,applyReplacement,
     viewChapter:sections.findIndex(s=>s.id===chapter?.id)+1,setViewChapter:(n:number)=>switchChapter(sections[n-1].id),
     jump:switchChapter,focus,setFocus,observer,setObserver,sel,setSel,draft,setDraft,prefs,setPrefs,providers,
     ui,open:(k:string,v=true)=>setUi(u=>({...u,[k]:v})),close:(k:string)=>setUi(u=>({...u,[k]:false})),

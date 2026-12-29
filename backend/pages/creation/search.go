@@ -127,16 +127,7 @@ func (a *Creation) searchDrafts(book, query string, offset int, cursor *draftCur
 						}
 					}
 				} else if n >= offset {
-					left, right := at, end
-					for j := 0; j < 24 && left > 0; j++ {
-						_, size := utf8.DecodeLastRuneInString(b.Text[:left])
-						left -= size
-					}
-					for j := 0; j < 36 && right < len(b.Text); j++ {
-						_, size := utf8.DecodeRuneInString(b.Text[right:])
-						right += size
-					}
-					hit.Before, hit.After = b.Text[left:at], b.Text[end:right]
+					hit.Before, hit.After = matchContext(b.Text, at, end)
 					out.Items = append(out.Items, hit)
 				}
 				units += queryUnits
@@ -162,4 +153,17 @@ func (a *Creation) searchDrafts(book, query string, offset int, cursor *draftCur
 		}
 	}
 	return out, nil
+}
+
+func matchContext(text string, at, end int) (string, string) {
+	left, right := at, end
+	for j := 0; j < 24 && left > 0; j++ {
+		_, size := utf8.DecodeLastRuneInString(text[:left])
+		left -= size
+	}
+	for j := 0; j < 36 && right < len(text); j++ {
+		_, size := utf8.DecodeRuneInString(text[right:])
+		right += size
+	}
+	return text[left:at], text[end:right]
 }

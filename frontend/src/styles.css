@@ -177,4 +177,4 @@ button.chip:hover { border-color: var(--line2); }
 .stat b { display: block; font-family: var(--serif); font-size: 24px; } 
 mark.ev { background: #f3d68a; padding: 1px 2px; border-radius: 3px; }
 .quote { font-family: var(--serif); background: #f4eddd; padding: 10px 14px; border-radius: 8px; line-height: 1.9; }
-@media (max-width: 1180px) { .desk { grid-template-columns: minmax(0,1fr) 344px; } .desk .tree { display: none; } .g4 { grid-template-columns: repeat(2, 1fr); } }
+@media (max-width: 1180px) { .desk { grid-template-columns: minmax(0,1fr) 344px; } .desk.no-chat { grid-template-columns: minmax(0,1fr); } .desk .tree, .desk .tree-toggle { display: none; } .g4 { grid-template-columns: repeat(2, 1fr); } }

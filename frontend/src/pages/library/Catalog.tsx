@@ -16,6 +16,7 @@ export function Catalog() {
   const [training, setTraining] = useState<{source:Source,count:number,sample:string}>()
   const [warning, warn] = useState('')
   const [failed, setFailed] = useState<string[]>([])
+  const [site,setSite]=useState('')
   const [busy, setBusy] = useState(false)
   const [stars, setStars] = useState(false)
   const request = useRef(0)
@@ -23,9 +24,10 @@ export function Catalog() {
     const n = ++request.current
     setBusy(true)
     try {
-      const res = retry ? await api.RetryCatalog(book, text, failed) : await api.SearchCatalog(book, text, online)
+      const sources=retry?failed:online&&site?[site]:[]
+      const res = sources.length ? await api.RetryCatalog(book, text, sources) : await api.SearchCatalog(book, text, online)
       if (n !== request.current) return
-      setList(rows => retry ? [...rows, ...res.entries] : res.entries)
+      setList(rows => sources.length ? [...rows.filter(e=>e.id || !sources.includes(e.origin)), ...res.entries] : res.entries)
       setFailed(res.failed || [])
       warn(res.warning)
     } catch (e) { if (n === request.current) showToast(String(e)) }
@@ -51,7 +53,9 @@ export function Catalog() {
       await search(view ? '' : q)
     } catch (e) { showToast(String(e)) }
   }
-  const visible = list.filter(e => !stars || e.star)
+  const key=(e:Entry)=>JSON.stringify([e.origin,e.title,e.author,e.edition])
+  const saved=new Set(list.filter(e=>e.id).map(key))
+  const visible = list.filter(e => (!stars || e.star) && (e.id || !saved.has(key(e))))
   const prepareTraining = async (source:Source) => {
     try {
       const info = await api.PreviewTraining(book,source.id,source.revision)
@@ -77,23 +81,31 @@ export function Catalog() {
         <Search size={16} />
         <input type="search" className="input grow" aria-label="本地检索词" placeholder="本地按书名、作者、版本、来源检索，用空格组合" value={q} onChange={e => query(e.target.value)} />
         <label className="check"><input type="checkbox" checked={stars} onChange={e => setStars(e.target.checked)} />仅收藏</label>
-        <button className="btn" disabled={busy || prefs.offline || !q.trim()} onClick={() => {setStars(false); search(q, true)}}>联网查询中文维基文库、Open Library 和 Apple Books</button>
+        <select className="select" aria-label="联网来源" style={{width:'auto'}} disabled={busy||prefs.offline} value={site}
+          onChange={e=>{setSite(e.target.value);setFailed([]);warn('')}}>
+          <option value="">全部三个来源</option>
+          {['中文维基文库','Open Library','Apple Books'].map(name=><option key={name}>{name}</option>)}
+        </select>
+        <button className="btn" disabled={busy || prefs.offline || !q.trim()} onClick={() => {setStars(false); search(q, true)}}>联网查询</button>
       </div>
-      {prefs.offline ? <div className="row gap sm muted"><WifiOff size={14} />纯离线模式，仅查询本地书单</div> :
+      {prefs.offline ? <div className="row gap sm muted"><WifiOff size={14} />纯离线模式，仅查询本地书单和本次运行的缓存</div> :
         <div className="row gap wrap sm muted">站外入口
           {['起点','番茄','晋江','Open Library'].map(site => <button key={site} className="btn sm" onClick={() => api.OpenCatalogSite(site,q).catch((e:any) => showToast(String(e)))}>{site}{site === '晋江' ? '首页' : '搜索'} ↗</button>)}
         </div>}
       {warning && <div className="callout warn sm row gap wrap"><span role="status" className="grow">{warning}</span>
         {!prefs.offline && failed.length > 0 && <button className="btn sm" disabled={busy} onClick={() => search(q, true, true)}>只重试失败来源</button>}
       </div>}
+      {visible.some(e=>e.cachedAt)&&<p className="sm muted">缓存来自本次运行中相同作品和检索词的查询，退出后清除。需要长期保留的书目可收藏到本地。</p>}
     </div>
     {busy && <p role="status" className="mt muted">正在查询书目…</p>}
     {!visible.length ? !busy &&
-      <Empty title={q || stars ? '没有匹配的书目' : '本地书单还是空的'} desc="新建书目后，可关联你有权使用的 TXT 或 Markdown 文本。" /> :
+      <Empty title={failed.length&&!stars?'联网查询未完成':q || stars ? '没有匹配的书目' : '本地书单还是空的'}
+        desc={failed.length&&!stars?'部分来源未能返回结果。可重试失败来源，或选择其他来源查询。':'新建书目后，可关联你有权使用的 TXT 或 Markdown 文本。'} /> :
       <table className="t mt"><thead><tr><th>书名</th><th>作者</th><th>版本</th><th>来源</th><th>操作</th></tr></thead>
         <tbody>{visible.map((e,i) => <tr key={e.id || i}>
           <td>{e.id ? <button className="btn ghost" onClick={() => open(e.id)}>{e.title}</button> : e.title}</td><td>{e.author || '未署名'}</td><td>{e.edition || '—'}</td>
-          <td><Badge tone={e.origin === '本地书单' ? 'gray' : 'blue'}>{e.origin}</Badge></td>
+          <td><Badge tone={e.origin === '本地书单' ? 'gray' : 'blue'}>{e.origin}</Badge>
+            {e.cachedAt&&<div className="sm muted">缓存 · {e.cachedAt}</div>}</td>
           <td>{e.id ? <div className="row gap">
             <button className="btn sm" onClick={() => open(e.id)}>详情与授权</button>
             <button className="icon-btn" aria-label="收藏" aria-pressed={e.star} onClick={() => save({...e,star:!e.star})}><Star size={16} color="#a97a21" fill={e.star ? '#a97a21':'none'}/></button>

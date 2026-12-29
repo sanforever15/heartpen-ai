@@ -22,19 +22,27 @@ import (
 )
 
 type Library struct {
-	Store  *store.State
-	Models *models.Models
-	jobs   libraryJobs
+	Store   *store.State
+	Models  *models.Models
+	jobs    libraryJobs
+	cacheMu sync.Mutex
+	cache   []catalogPage
+}
+
+type catalogPage struct {
+	book, query string
+	entries     []CatalogEntry
 }
 
 type CatalogEntry struct {
-	ID      string          `json:"id"`
-	Title   string          `json:"title"`
-	Author  string          `json:"author"`
-	Edition string          `json:"edition"`
-	Origin  string          `json:"origin"`
-	Star    bool            `json:"star"`
-	Sources []LibrarySource `json:"sources"`
+	CachedAt string          `json:"cachedAt,omitempty"`
+	ID       string          `json:"id"`
+	Title    string          `json:"title"`
+	Author   string          `json:"author"`
+	Edition  string          `json:"edition"`
+	Origin   string          `json:"origin"`
+	Star     bool            `json:"star"`
+	Sources  []LibrarySource `json:"sources"`
 }
 
 type CatalogResult struct {
@@ -111,15 +119,59 @@ func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, err
 	if err = rows.Err(); err != nil {
 		return result, err
 	}
-	if !online || q == "" {
+	if q == "" {
 		return result, nil
 	}
-	if a.Store.Offline() {
-		result.Warning = "纯离线模式，仅显示本地书单"
-		return result, nil
+	if online && a.Store.Offline() {
+		result.Warning = "纯离线模式，仅显示本地书单和本次运行的缓存"
+		online = false
 	}
-	result.SearchOnline(a.Store.Ctx, catalogClient(), q)
+	if online {
+		result.SearchOnline(a.Store.Ctx, catalogClient(), q)
+	}
+	a.mergeCatalog(book, q, &result, online)
 	return result, nil
+}
+
+// ponytail: 内存只保留最近十组书目，跨次启动需要的书目由作者收藏。
+func (a *Library) mergeCatalog(book, q string, result *CatalogResult, online bool, only ...string) {
+	a.cacheMu.Lock()
+	defer a.cacheMu.Unlock()
+	page := catalogPage{book: book, query: q}
+	for i, old := range a.cache {
+		if old.book == book && old.query == q {
+			page = old
+			a.cache = slices.Delete(a.cache, i, i+1)
+			break
+		}
+	}
+	// 成功返回空列表也应替换旧结果。重试时不返回其他来源的条目。
+	requested := func(site string) bool { return len(only) == 0 || slices.Contains(only, site) }
+	if online {
+		page.entries = slices.DeleteFunc(page.entries, func(e CatalogEntry) bool { return requested(e.Origin) && !slices.Contains(result.Failed, e.Origin) })
+	}
+	fresh := len(result.Entries)
+	for _, e := range page.entries {
+		if requested(e.Origin) {
+			result.Entries = append(result.Entries, e)
+		}
+	}
+	if online {
+		now := time.Now().Format("2006-01-02 15:04")
+		for _, e := range result.Entries[:fresh] {
+			if e.ID != "" {
+				continue
+			}
+			e.CachedAt = now
+			page.entries = append(page.entries, e)
+		}
+	}
+	if len(page.entries) > 0 {
+		if len(a.cache) == 10 {
+			a.cache = slices.Delete(a.cache, 0, 1)
+		}
+		a.cache = append(a.cache, page)
+	}
 }
 
 func catalogClient() *http.Client {
@@ -141,6 +193,7 @@ func (a *Library) RetryCatalog(book, q string, failed []string) (CatalogResult, 
 		}
 	}
 	result.SearchOnline(a.Store.Ctx, catalogClient(), q, failed...)
+	a.mergeCatalog(book, q, &result, true, failed...)
 	return result, nil
 }
 

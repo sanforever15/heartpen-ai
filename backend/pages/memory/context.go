@@ -13,6 +13,9 @@ func ContextScope(story, facts string, data map[string]string) string {
 	// 0.20.0 之前没有规划字段，记忆任务复核旧候选时仍核对原设定和事实。
 	if data != nil {
 		facts += strings.Join([]string{data["总纲"], data["卷纲"], data["章纲"], data["场景规划"], data["上一章结尾"]}, "\x00")
+		if recent := data["前两章章纲结尾"]; recent != "" {
+			facts += "\x00" + recent
+		}
 	}
 	return fmt.Sprintf("%x", sha256.Sum256([]byte(story+"\x00"+facts)))
 }

@@ -65,7 +65,11 @@ func NarrativeIssues(entries []store.StoryEntry, order map[string]int, c string,
 		}
 		old := latest[key]
 		if day < old.day {
-			issue := StoryIssue{Category: "时间线", Entry: old.entry, Block: b.ID, Text: b.Text, Reason: fmt.Sprintf("%s时间倒退至第 %d 天，第 %d 章已到第 %d 天，请核实是否为倒叙", key, day, order[old.chapter], old.day)}
+			where := "前文"
+			if old.chapter != "" {
+				where = fmt.Sprintf("第 %d 章", order[old.chapter])
+			}
+			issue := StoryIssue{Category: "时间线", Entry: old.entry, Block: b.ID, Text: b.Text, Reason: fmt.Sprintf("%s时间倒退至第 %d 天，%s已到第 %d 天，请核实是否为倒叙", key, day, where, old.day)}
 			if old.chapter == c {
 				issue.Evidence = []store.StoryEvidence{{Chapter: c, Block: old.block.ID, Text: old.block.Text}}
 			}

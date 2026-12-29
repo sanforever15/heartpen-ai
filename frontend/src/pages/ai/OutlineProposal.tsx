@@ -32,10 +32,21 @@ export function OutlineProposal({run,close}) {
   const [scope,confirm]=useState('')
   const [busy,lock]=useState(false)
   const [error,fail]=useState('')
+  const [issues,report]=useState<{line:number,source:string,text:string}[]>()
   const chosen=draft.chapters.filter(c=>c.keep)
+  const chapters=chosen.map(({title,outline})=>({title,outline}))
   const invalid=chosen.length>30||(!chosen.length&&!draft.summary.trim())||chosen.some(c=>!c.title.trim()||!c.outline.trim())
   function edit(index:number,patch:Partial<typeof chosen[number]>){
+    report(undefined)
     set({...draft,chapters:draft.chapters.map((c,i)=>i===index?{...c,...patch}:c)})
+  }
+  async function check(){
+    lock(true)
+    fail('')
+    report(undefined)
+    try{report(await api.CheckOutline(book,chapters))}
+    catch(e){fail(String(e))}
+    finally{lock(false)}
   }
   async function save(){
     lock(true)
@@ -44,7 +55,6 @@ export function OutlineProposal({run,close}) {
       await flush()
       const current=await api.PreviewChangeScope(book,run.id)
       if(current && scope!==current){confirm(current);return}
-      const chapters=chosen.map(({title,outline})=>({title,outline}))
       await api.ApplyOutline(book,run.id,run.request.version,{summary:draft.summary,volume,chapters},crypto.randomUUID(),current)
       close()
       showToast('规划已追加，新增 '+chapters.length+' 章')
@@ -61,17 +71,27 @@ export function OutlineProposal({run,close}) {
       <textarea className="textarea" rows={5} value={draft.summary} onChange={e=>set({...draft,summary:e.target.value})}/>
     </label>
     <label className="label">新章节所属卷（可留空）<input className="input" value={volume} placeholder="第二卷/渡口" onChange={e=>setVolume(e.target.value)}/></label>
-    <div className="row sp mt"><h4>已选 {chosen.length} 章 · 最多 30 章</h4>
-      <button className="btn sm" onClick={()=>set({...draft,chapters:[...draft.chapters,{title:'',outline:'',keep:true}]})}>添加一章</button>
+    <div className="row gap wrap mt"><h4 className="grow">已选 {chosen.length} 章 · 最多 30 章</h4>
+      <button className="btn sm" disabled={busy} onClick={()=>{report(undefined);set({...draft,chapters:[...draft.chapters,{title:'',outline:'',keep:true}]})}}>添加一章</button>
+      <button className="btn sm" disabled={busy||invalid||!chosen.length} onClick={check}>检查章纲</button>
     </div>
+    <p className="sm muted mt-sm">本机检查已选章纲的剧情推进、人物行为底线和开头的时间标记，并与书末三章比对章名、用词和收尾。提示仅供参考。</p>
+    <div aria-live="polite">
+      {issues?.length===0&&<p className="sm mt-sm">未发现明显冲突或重复。</p>}
+      {issues?.map((m,i)=><div className="callout warn mt-sm" key={i}>
+        <button className="btn sm" onClick={()=>document.getElementById('outline-'+m.line)?.focus()}>定位第 {m.line+1} 章</button>
+        {' '}<strong>{m.source}</strong> · {m.text}
+      </div>)}
+    </div>
+    {error&&<p className="callout bad mt" role="alert">{error}</p>}
     {!draft.chapters.length&&<p className="sm muted mt-sm">未识别到“章名｜章纲”格式。请核对上方文字，也可以手动添加章节。</p>}
     {draft.chapters.map((c,i)=><section key={i} className="card mt-sm">
-      <div className="row gap"><input type="checkbox" aria-label={'选用第 '+(i+1)+' 章'} checked={c.keep} onChange={e=>edit(i,{keep:e.target.checked})}/>
-        <input className="input grow" aria-label={'候选章名 '+(i+1)} placeholder="章名" value={c.title} onChange={e=>edit(i,{title:e.target.value})}/>
+      <div className="row gap"><input type="checkbox" disabled={busy} aria-label={'选用第 '+(i+1)+' 章'} checked={c.keep} onChange={e=>edit(i,{keep:e.target.checked})}/>
+        {c.keep&&<span className="sm muted">第 {chosen.indexOf(c)+1} 章</span>}
+        <input className="input grow" disabled={busy} aria-label={'候选章名 '+(i+1)} placeholder="章名" value={c.title} onChange={e=>edit(i,{title:e.target.value})}/>
       </div>
-      <textarea className="textarea mt-sm" aria-label={'候选章纲 '+(i+1)} placeholder="章纲" value={c.outline} onChange={e=>edit(i,{outline:e.target.value})}/>
+      <textarea className="textarea mt-sm" disabled={busy} id={c.keep?'outline-'+chosen.indexOf(c):undefined} aria-label={'候选章纲 '+(i+1)} placeholder="章纲" value={c.outline} onChange={e=>edit(i,{outline:e.target.value})}/>
     </section>)}
     {scope&&<p className="callout warn mt" role="alert">生成后创作上下文已变化，请核对总纲和章节后再确认。</p>}
-    {error&&<p className="callout bad mt" role="alert">{error}</p>}
   </Drawer>
 }

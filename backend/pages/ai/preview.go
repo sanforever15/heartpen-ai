@@ -101,6 +101,18 @@ func addPlans(db store.StoryReader, q models.AIRequest, c creation.Chapter, data
 		if c.Outline != "" {
 			data["章纲"] = c.Outline
 		}
+		if q.Task == "大纲规划" {
+			var recent string
+			err := db.QueryRow(`SELECT coalesce(group_concat(substr(title,1,48)||'｜'||substr(outline,-120),char(10) ORDER BY sort_key),'')
+			 FROM (SELECT title,outline,sort_key FROM sections WHERE sort_key<(SELECT sort_key FROM sections WHERE id=?)
+			 ORDER BY sort_key DESC LIMIT 2) WHERE trim(outline)!=''`, c.ID).Scan(&recent)
+			if err != nil {
+				return err
+			}
+			if recent != "" {
+				data["前两章章纲结尾"] = recent
+			}
+		}
 		if ok, err := creation.HasPlans(db); err != nil {
 			return err
 		} else if ok {

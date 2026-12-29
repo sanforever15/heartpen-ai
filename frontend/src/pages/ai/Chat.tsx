@@ -160,7 +160,7 @@ function Chat({ compact = false }) {
     </div>
     <div className="compose">
       {!preview && warning}
-      {observer==='作者' && !memory && <label className="check sm"><input type="checkbox" checked={!draft.skipPlan} onChange={e=>update({skipPlan:!e.target.checked})}/>引用总纲、卷纲、章纲和场景，空章续写时附上章定稿结尾</label>}
+      {observer==='作者' && !memory && <label className="check sm"><input type="checkbox" checked={!draft.skipPlan} onChange={e=>update({skipPlan:!e.target.checked})}/>引用总纲、卷纲、章纲和场景{task==='大纲规划'?'，附前两章章纲结尾（各 120 字以内）':task==='续写'?'，空章续写时附上章定稿结尾':''}</label>}
       {observer==='作者' && !memory && <label className="label">本轮引用前章原文（选填，最多 5 段）
         <input className="input" maxLength={64} value={recall} onChange={e=>setRecall(e.target.value)} placeholder="输入关键词，从此前已定稿章节摘录，发送前可预览" />
       </label>}

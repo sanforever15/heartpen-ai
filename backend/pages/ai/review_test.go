@@ -15,6 +15,85 @@ import (
 	"heartpen-ai/pages/shared"
 )
 
+func TestOutlineContext(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 5)
+	for i, text := range []string{"更早的旧事", "找到船票", "灯塔熄灭", "追查船夫", "未来的秘密"} {
+		_, err := a.SaveSection(p, creation.Section{ID: ids[i], Title: "雾港", Outline: text})
+		testutil.Must(t, err)
+	}
+	q := models.AIRequest{ProjectID: p, ChapterID: ids[3], Task: "大纲规划", Observer: "作者", Limit: 512}
+	for _, provider := range []models.Provider{{}, {Channel: "local", Model: "heartpen-qwen"}} {
+		msg, err := ai.Prompt(a.AI, q, provider)
+		testutil.Must(t, err)
+		if !strings.Contains(msg, "找到船票") || strings.Index(msg, "灯塔熄灭") < strings.Index(msg, "找到船票") || strings.Contains(msg, "未来的秘密") || strings.Contains(msg, "更早的旧事") {
+			t.Fatal(msg)
+		}
+	}
+	q.SkipPlan = true
+	msg, err := ai.Prompt(a.AI, q, models.Provider{})
+	testutil.Must(t, err)
+	if strings.Contains(msg, "灯塔熄灭") || strings.Contains(msg, "追查船夫") {
+		t.Fatal(msg)
+	}
+}
+
+func TestOutlineProgress(t *testing.T) {
+	a, p, _ := testutil.StoryFixture(t, 1)
+	got, err := a.CheckOutline(p, []creation.Section{
+		{Title: "起疑", Outline: "船长发现失踪的渡船线索，决定进行调查。"},
+		{Title: "迷雾", Outline: "船长和调查组进行深入调查，揭示失踪的真相！"},
+		{Title: "重访", Outline: "沈砚未能揭开真相。"},
+		{Title: "暗格", Outline: "解开谜团后，阿砚烧掉了密信。"},
+	})
+	testutil.Must(t, err)
+	if len(got) != 2 || got[0].Line != 0 || got[1].Line != 1 || got[0].Source != "剧情推进" || !strings.Contains(got[1].Text, "揭示失踪的真相") {
+		t.Fatal(got)
+	}
+}
+
+func TestOutlineReview(t *testing.T) {
+	a, p, ids := testutil.StoryFixture(t, 2)
+	_, err := a.SaveCharacter(p, store.StoryEntry{Name: "沈砚", Alias: "阿砚", Detail: "行为底线：绝不弃船", From: ids[0]})
+	testutil.Must(t, err)
+	_, err = a.SaveSection(p, creation.Section{ID: ids[1], Title: "追踪", Outline: "船夫冒雨潜入码头，发现船票被换成了白纸。"})
+	testutil.Must(t, err)
+	testutil.MemoryFinal(t, a, p, ids[1], "【北境】第十天。", store.StoryEntry{Name: "【北境】第十天"})
+	chapters := []creation.Section{
+		{Title: "旧案", Outline: "船夫冒雨潜入码头，发现船票被换成白纸。"},
+		{Title: "水路", Outline: "【北境】第九天，阿砚竟然弃船，解开谜团。"},
+		{Title: "密室", Outline: "【南城】第二天，沈砚没有弃船。重返密室后解开谜团！"},
+		{Title: "密室", Outline: "【南城】第一天，守卫放走证人。"},
+	}
+	got, err := a.CheckOutline(p, chapters)
+	testutil.Must(t, err)
+	for _, want := range []ai.PassageMatch{
+		{Line: 0, Source: "情节相似", Text: "追踪"},
+		{Line: 1, Source: "人物行为", Text: "沈砚"},
+		{Line: 1, Source: "剧情推进", Text: "解开谜团"},
+		{Line: 1, Source: "时间线", Text: "第 10 天"},
+		{Line: 2, Source: "收尾重复", Text: "解开谜团"},
+		{Line: 3, Source: "章名重复", Text: "密室"},
+		{Line: 3, Source: "时间线", Text: "前文已到第 2 天"},
+	} {
+		if !slices.ContainsFunc(got, func(m ai.PassageMatch) bool {
+			return m.Line == want.Line && m.Source == want.Source && strings.Contains(m.Text, want.Text)
+		}) {
+			t.Fatal(want, got)
+		}
+	}
+	if len(got) != 7 {
+		t.Fatal(got)
+	}
+	got, err = a.CheckOutline(p, chapters[2:3])
+	testutil.Must(t, err)
+	if len(got) != 0 {
+		t.Fatal(got)
+	}
+	if _, err = a.CheckOutline(p, make([]creation.Section, 31)); err == nil {
+		t.Fatal("检查超过三十章")
+	}
+}
+
 func TestOutlineProposal(t *testing.T) {
 	a, p, ids := testutil.StoryFixture(t, 1)
 	testutil.Must(t, a.SavePlan(p, "总纲", "旧主线"))

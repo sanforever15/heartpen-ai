@@ -56,7 +56,7 @@ function ChapterPicker({close}:{close:()=>void}){
 }
 
 type DraftMatch={chapter:string,version:number,block:string,paragraph:number,offset:number,before:string,after:string,number:number}
-type ReplacementPreview={scope:string,query:string,value:string,stamp:string,total:number,
+type ReplacementPreview={scope:string,query:string,value:string,stamp:string,total:number,undo?:boolean,conflict?:string,
   chapters:{id:string,title:string,volume:string,count:number,before:string,after:string,final:boolean}[]}
 
 function DraftSearch({close,replacing}:{close:()=>void,replacing:boolean}){
@@ -131,18 +131,32 @@ export function DesktopWritingDesk(){
   const canReplace=atMatch&&saveState==='saved'&&!busy&&replacement&&replacement!==match.query
   const closeMatch=()=>{setMatch(null);setReplacement(null);requestAnimationFrame(()=>input.current?.focus())}
   const [preview,setPreview]=useState<ReplacementPreview|null>(null)
+  const [hasBatch,setHasBatch]=useState(false)
+  useEffect(()=>{
+    let live=true
+    setHasBatch(false)
+    api.LastReplacement(book).then(data=>{if(live&&data.stamp)setHasBatch(true)}).catch(showToast)
+    return ()=>{live=false}
+  },[book])
   const applying=useRef(false)
+  const previewUndo=()=>run(async()=>{
+    await flush()
+    const batch=await api.LastReplacement(book)
+    if(!batch.stamp){setHasBatch(false);showToast('当前作品没有可撤销的批量替换');return}
+    setPreview({...batch,undo:true})
+  })
   const previewScope=(scope:string)=>run(async()=>{
     await flush()
     const data=await api.PreviewReplacement(book,scope,match.query,replacement)
     if(!data.total){showToast('所选范围内没有匹配正文');return}
-    setPreview({...data,scope,query:match.query,value:replacement})
+    setPreview(data)
   })
   const confirmBatch=()=>run(async()=>{
     applying.current=true
     try{
-      await applyReplacement(preview.scope,preview.query,preview.value,preview.stamp)
-      showToast('已替换 '+preview.chapters.length+' 章，共 '+preview.total+' 处。可在各章历史中恢复')
+      await applyReplacement(preview.scope,preview.query,preview.value,preview.stamp,!!preview.undo)
+      setHasBatch(!preview.undo)
+      showToast((preview.undo?'已撤销替换，恢复 ':'已替换 ')+preview.chapters.length+' 章，共 '+preview.total+' 处。可在各章历史中查看')
       setPreview(null)
       closeMatch()
     }finally{applying.current=false}
@@ -198,18 +212,19 @@ export function DesktopWritingDesk(){
     setSel({text:el.value.slice(a,b),start:start.length-1,end:end.length-1,from:start[start.length-1].length,to:end[end.length-1].length})
   }
   return <>
-    {preview&&<Modal title="批量替换预览" onClose={()=>{if(!applying.current)setPreview(null)}}
+    {preview&&<Modal title={preview.undo?'撤销最近一次批量替换':'批量替换预览'} onClose={()=>{if(!applying.current)setPreview(null)}}
       footer={<>
         <button className="btn" disabled={busy} onClick={()=>setPreview(null)}>取消</button>
-        <button className="btn danger" disabled={busy} onClick={confirmBatch}>{busy?'正在替换…':'确认替换'}</button>
+        <button className="btn danger" disabled={busy||!!preview.conflict} onClick={confirmBatch}>{busy?'正在处理…':preview.undo?'确认撤销':'确认替换'}</button>
       </>}>
       <strong>{preview.scope==='*'?'全书':'本章'} · {preview.chapters.length} 章，共 {preview.total} 处</strong>
-      <p className="mt-sm" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}><del>{preview.query}</del> → <mark>{preview.value}</mark></p>
-      <p className="sm muted mt-sm">每章展示第一处原文。确认后替换全部匹配并逐章留档，可从各章历史恢复。</p>
-      {preview.chapters.some(c=>c.final)&&<p className="callout warn mt-sm">标记为已定稿的章节需重新定稿，相关记忆将待核对。</p>}
+      {preview.conflict&&<p className="callout bad mt-sm" role="alert">{preview.conflict}</p>}
+      <p className="mt-sm" style={{whiteSpace:'pre-wrap',overflowWrap:'anywhere'}}><del>{preview.undo?preview.value:preview.query}</del> → <mark>{preview.undo?preview.query:preview.value}</mark></p>
+      <p className="sm muted mt-sm">{preview.undo?'将按历史版本恢复以下章节的原文并留档。如其中任何一章已有新版本，整批撤销会停止。':'每章展示第一处原文。确认后替换全部匹配并逐章留档，可从各章历史恢复。'}</p>
+      {preview.chapters.some(c=>c.final)&&<p className="callout warn mt-sm">替换前已定稿的章节需重新定稿，相关记忆需核对。</p>}
       <div style={{maxHeight:'40vh',overflowY:'auto'}} tabIndex={0} aria-label="涉及章节">
         {preview.chapters.map(c=><div className="mt-sm" key={c.id} style={{overflowWrap:'anywhere'}}>
-          <strong>{c.volume&&c.volume+' · '}{c.title} · {c.count} 处{c.final?' · 已定稿':''}</strong>
+          <strong>{c.volume&&c.volume+' · '}{c.title} · {c.count} 处{c.final?' · 原已定稿':''}</strong>
           <p className="sm" style={{whiteSpace:'pre-wrap'}}>{c.before}<mark>{preview.query}</mark>{c.after}</p>
         </div>)}
       </div>
@@ -246,6 +261,7 @@ export function DesktopWritingDesk(){
         <button className="icon-btn tree-toggle" aria-label="切换目录" onClick={()=>fold(!tree)}><PanelLeft size={16}/></button>
         <button ref={jumpButton} className="btn sm" disabled={busy} aria-keyshortcuts="Control+G" title="跳转章节（Ctrl+G）" onClick={()=>pick(true)}>跳转章节</button>
         <button className="btn sm" disabled={busy} aria-keyshortcuts="Control+F Control+H" title="查找正文（Ctrl+F）或查找并替换（Ctrl+H）" onClick={()=>search(true)}>查找正文</button>
+        {hasBatch&&<button className="btn sm" disabled={busy} onClick={previewUndo}>撤销批量替换</button>}
         <button className="btn sm" onClick={manual}>保存版本</button>
         <button className="btn sm" onClick={()=>go('C05')}><History size={14}/>历史</button>
         <button className="btn sm" onClick={()=>send(true)}>导出</button>

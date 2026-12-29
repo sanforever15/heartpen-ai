@@ -24,6 +24,10 @@ type ReplacementChapter struct {
 }
 
 type ReplacementPreview struct {
+	Conflict string               `json:"conflict,omitempty"`
+	Scope    string               `json:"scope"`
+	Query    string               `json:"query"`
+	Value    string               `json:"value"`
 	Stamp    string               `json:"stamp"`
 	Total    int                  `json:"total"`
 	Chapters []ReplacementChapter `json:"chapters"`
@@ -71,9 +75,12 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string) (out R
 	request := fmt.Sprintf("%x", hash.Sum(nil))
 	op := "批量替换:" + stamp
 	if stamp != "" {
-		var previous string
-		err = tx.QueryRow("SELECT request FROM story_receipts WHERE operation=?", op).Scan(&previous)
+		var previous, result string
+		err = tx.QueryRow("SELECT request,result FROM story_receipts WHERE operation=?", op).Scan(&previous, &result)
 		if err == nil {
+			if result == "已撤销" {
+				return out, errors.New("该批替换已撤销，请重新预览")
+			}
 			if previous != request {
 				return out, errors.New("替换条件已变化，请重新预览")
 			}
@@ -93,6 +100,7 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string) (out R
 		return out, err
 	}
 	defer rows.Close()
+	out.Scope, out.Query, out.Value = scope, query, value
 	out.Chapters = []ReplacementChapter{}
 	for rows.Next() {
 		var c ReplacementChapter
@@ -163,8 +171,152 @@ func (a *Creation) replaceDrafts(book, scope, query, value, stamp string) (out R
 	if _, err = tx.Exec("INSERT INTO story_receipts VALUES(?,?,?)", op, request, "已完成"); err != nil {
 		return out, err
 	}
+	// 只保留最近一批的清单，原文复用各章已有的历史版本。
+	data, err := json.Marshal(out)
+	if err != nil {
+		return out, err
+	}
+	if _, err = tx.Exec("INSERT OR REPLACE INTO story_receipts VALUES('最近批量替换',?,?)", stamp, string(data)); err != nil {
+		return out, err
+	}
 	if book != a.Store.ActiveProject() {
 		return out, errors.New("作品已切换，请重新预览")
 	}
 	return out, tx.Commit()
+}
+
+func lastReplacement(db rowReader) (batch ReplacementPreview, err error) {
+	var stamp, raw string
+	err = db.QueryRow("SELECT request,result FROM story_receipts WHERE operation='最近批量替换'").Scan(&stamp, &raw)
+	if err == sql.ErrNoRows {
+		return batch, nil
+	}
+	if err != nil {
+		return batch, err
+	}
+	if json.Unmarshal([]byte(raw), &batch) != nil || len(stamp) != 64 || batch.Stamp != stamp || len(batch.Chapters) == 0 {
+		return ReplacementPreview{}, errors.New("批量替换记录异常，请核对各章历史")
+	}
+	return batch, nil
+}
+
+func (a *Creation) LastReplacement(book string) (ReplacementPreview, error) {
+	if book == "" || book != a.Store.ActiveProject() {
+		return ReplacementPreview{}, errors.New("请先打开当前作品")
+	}
+	db, err := a.Store.Project(book)
+	if err != nil {
+		return ReplacementPreview{}, err
+	}
+	batch, err := lastReplacement(db)
+	if err != nil || batch.Stamp == "" {
+		return batch, err
+	}
+	rows, err := db.Query("SELECT chapter_id,version FROM drafts")
+	if err != nil {
+		return batch, err
+	}
+	defer rows.Close()
+	versions := make(map[string]int)
+	for rows.Next() {
+		var id string
+		var version int
+		if err = rows.Scan(&id, &version); err != nil {
+			return batch, err
+		}
+		versions[id] = version
+	}
+	if err = rows.Err(); err != nil {
+		return batch, err
+	}
+	for _, c := range batch.Chapters {
+		if versions[c.ID] != c.Version+1 {
+			batch.Conflict = fmt.Sprintf("《%s》已有新版本或已移除，无法整批撤销。请在各章历史中核对原文。", c.Title)
+			break
+		}
+	}
+	return batch, nil
+}
+
+func (a *Creation) UndoReplacement(book, stamp string) (err error) {
+	defer translateSaveError(&err)
+	if book == "" || book != a.Store.ActiveProject() || len(stamp) != 64 {
+		return errors.New("请先核对当前作品的替换记录")
+	}
+	db, err := a.Store.Project(book)
+	if err != nil {
+		return err
+	}
+	tx, err := store.BeginEdit(db)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	op := "批量替换:" + stamp
+	var result, last string
+	if err = tx.QueryRow("SELECT result FROM story_receipts WHERE operation=?", op).Scan(&result); err != nil {
+		if err == sql.ErrNoRows {
+			return errors.New("缺少批量替换回执，请核对历史")
+		}
+		return err
+	}
+	if result == "已撤销" {
+		return nil
+	}
+	batch, err := lastReplacement(tx)
+	if err != nil {
+		return err
+	}
+	if result != "已完成" || stamp != batch.Stamp {
+		return errors.New("最近一次替换已变化，请重新核对")
+	}
+	if err = CheckChapters(tx); err != nil {
+		return err
+	}
+	if err = tx.QueryRow("SELECT last_id FROM project_meta").Scan(&last); err != nil {
+		return err
+	}
+
+	// 按原预览的顺序校验历史正文。不能用反向替换，原稿里可能早已有替换词。
+	hash := sha256.New()
+	encoder := json.NewEncoder(hash)
+	encoder.Encode([]string{book, batch.Scope, batch.Query, batch.Value})
+	for _, c := range batch.Chapters {
+		var raw string
+		err = tx.QueryRow(`SELECT old.blocks_json FROM revisions old
+			JOIN drafts d ON d.chapter_id=old.chapter_id AND d.version=old.version+1
+			JOIN revisions r ON r.chapter_id=d.chapter_id AND r.version=d.version AND r.blocks_json=d.blocks_json
+			WHERE old.chapter_id=? AND old.version=? AND r.source='批量替换'`, c.ID, c.Version).Scan(&raw)
+		if err == sql.ErrNoRows {
+			return fmt.Errorf("《%s》已改动或历史不完整，整批未撤销，请核对章节历史", c.Title)
+		}
+		if err != nil {
+			return err
+		}
+		encoder.Encode(c)
+		encoder.Encode(sha256.Sum256([]byte(raw)))
+		blocks, e := store.DecodeBlocks(raw, nil)
+		if e != nil {
+			return e
+		}
+		if _, err = SaveTx(tx, c.ID, c.Version+1, blocks, store.NewID(), "撤销批量替换"); err != nil {
+			return err
+		}
+	}
+	if fmt.Sprintf("%x", hash.Sum(nil)) != stamp {
+		return errors.New("替换前原文与预览不符，整批未撤销")
+	}
+	if _, err = tx.Exec("UPDATE project_meta SET last_id=?", last); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("UPDATE story_receipts SET result='已撤销' WHERE operation=?", op); err != nil {
+		return err
+	}
+	if _, err = tx.Exec("DELETE FROM story_receipts WHERE operation='最近批量替换'"); err != nil {
+		return err
+	}
+	if book != a.Store.ActiveProject() {
+		return errors.New("作品已切换，整批未撤销")
+	}
+	return tx.Commit()
 }

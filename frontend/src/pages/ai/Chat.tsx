@@ -1,5 +1,5 @@
 import { lazy, type Dispatch, type RefObject, type SetStateAction, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
-import { FileDiff, Plus, Send, Square } from 'lucide-react'
+import { FileDiff, Plus, Send, Square, Star } from 'lucide-react'
 import { api, hasVisibleText } from '../../desktop'
 import { useApp } from '../../store'
 import { Drawer, Empty, Modal, PageHead } from '../../ui'
@@ -11,7 +11,7 @@ import { OutlineProposal } from './OutlineProposal'
 const Candidates = lazy(() => import('./Review'))
 const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
 type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string, turns?:number, reusable?:boolean}
-type Instruction = {task:string, text:string, planCount?:number, source?:string, selection?:{text:string}}
+type Instruction = {task:string, text:string, planCount?:number, source?:string, id?:string, favorite?:boolean, selection?:{text:string}}
 type ChatPage = {items:ChatHit[], more:boolean, error?:string}
 type ThreadPage = {items:any[], page:number, more:boolean}
 type ChatSearch = {query:string, page:number, all:boolean, target?:ChatHit}
@@ -86,6 +86,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const messages = past?.items ?? latest
   const [pending, setPreview] = useState<any>()
   const [recovery,setRecovery] = useState<Instruction>()
+  const [favorites,setFavorites] = useState<ChatPage & {page:number}>()
   const pageInput = useRef<HTMLTextAreaElement>(null)
   const input = instructionRef ?? pageInput
   const [checking, setChecking] = useState(null)
@@ -175,12 +176,33 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     return at<0 ? text : <>{text.slice(0,at)}<mark style={{background:'var(--amber-soft)',color:'var(--accent-d)'}}>{keyword}</mark>{text.slice(at+keyword.length)}</>
   }
 
+  async function openFavorites(page:number) {
+    setBusy(true)
+    setError('')
+    try {
+      const data=await api.ListFavoriteInstructions(book,observer,page)
+      setFavorites({...data,page})
+    } catch(e){fail(e)}
+    finally{setBusy(false)}
+  }
+
+  async function toggleFavorite() {
+    setBusy(true)
+    setError('')
+    try {
+      await api.SetInstructionFavorite(book,recovery.source,observer,recovery.id,!recovery.favorite)
+      setRecovery(current=>current===recovery ? {...current,favorite:!current.favorite} : current)
+    } catch(e){fail(e)}
+    finally{setBusy(false)}
+  }
+
   async function reuseInstruction(id:string,source:string) {
     setBusy(true)
     setError('')
     try {
       const original=await api.ReadChatInstruction(book,source,observer,id)
-      setRecovery({...original,source})
+      setFavorites(undefined)
+      setRecovery({...original,source,id})
     } catch(e){fail(e)}
     finally{setBusy(false)}
   }
@@ -407,7 +429,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       </div>)}
     </div>
     <div className="compose">
-      {!preview && warning}
+      {!preview && !favorites && !recovery && warning}
       {observer==='作者' && !memory && <label className="check sm"><input type="checkbox" checked={!draft.skipPlan} onChange={e=>update({skipPlan:!e.target.checked})}/>引用总纲、卷纲、章纲和场景{task==='大纲规划'?'，附前两章章纲结尾（各 120 字以内）':task==='续写'?'，空章续写时附上章定稿结尾':''}</label>}
       {observer==='作者' && !memory && <label className="label">本轮引用前章原文（选填，最多 5 段）
         <input className="input" maxLength={64} value={recall} onChange={e=>setRecall(e.target.value)} placeholder="输入关键词，从此前已定稿章节摘录，发送前可预览" />
@@ -428,7 +450,9 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         setRefs(next)
       }}>{notes.find(x => x.id === id)?.title || '移除引用'} ×</button>)}</div>}
       <div className="row gap-sm wrap">{tasks.filter(t => observer === '作者' || t === '构思' || t === '剧情推演').map(t =>
-        <button className={'chip ' + (t === task ? 'on' : '')} key={t} onClick={() => update({ task: t, model: '' })}>{t}</button>)}</div>
+        <button className={'chip ' + (t === task ? 'on' : '')} key={t} onClick={() => update({ task: t, model: '' })}>{t}</button>)}
+        <button className="chip" disabled={busy||switching||!!active} onClick={()=>openFavorites(0)}><Star size={13}/>常用指令</button>
+      </div>
       {needsSelection&&<p className="sm muted" role="status">请在写作台选中需要{task}的正文，不能只选空白。</p>}
       <textarea ref={input} className="textarea" style={{ minHeight: 65 }} aria-label="对话指令" value={draft.text || ''} placeholder={needsSelection?'可先填写修改要求':'输入指令，Ctrl + Enter 预览'} onChange={e => update({ text: e.target.value })} onKeyDown={e => {
         if (!e.nativeEvent.isComposing && e.ctrlKey && e.key === 'Enter') {
@@ -450,13 +474,32 @@ function Chat({ compact, instructionRef, search, setSearch }:{
           : <button className="btn primary" disabled={busy || !canUse || needsSelection} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
     </div>
+    {favorites && <Drawer title="常用指令" sub="本书当前视角 · 按收藏时间从新到旧" onClose={()=>setFavorites(undefined)}
+      footer={(favorites.page>0||favorites.more)&&<>
+        <button className="btn sm" disabled={busy||!favorites.page} onClick={()=>openFavorites(favorites.page-1)}>上一页</button>
+        <span role="status">第 {favorites.page+1} 页</span>
+        <button className="btn sm" disabled={busy||!favorites.more} onClick={()=>openFavorites(favorites.page+1)}>下一页</button>
+      </>}>
+      {warning}
+      {!favorites.items.length&&<p className="muted sm">在已完成的对话里点击“复用指令”，再点击“收藏指令”即可加入这里。</p>}
+      <div className="side-list" key={favorites.page}>{favorites.items.map(hit=>
+        <button key={hit.id} disabled={busy} onClick={()=>reuseInstruction(hit.id,hit.chapter)}>
+          <span className="grow" style={pre}><span className="sm muted">{chapterName(hit.chapter)} · {hit.task}</span><br/>{hit.excerpt}</span>
+        </button>)}</div>
+    </Drawer>}
     {recovery && <Modal title={recovery.source?'复用'+recovery.task+'指令':'恢复'+recovery.task+'任务'} onClose={()=>setRecovery(undefined)}
       footer={<><button className="btn" onClick={()=>setRecovery(undefined)}>取消</button>
         {different && <button className="btn" onClick={()=>restoreInstruction(recovery.text)}>替换当前指令</button>}
         <button className="btn primary" onClick={()=>restoreInstruction(different ? draft.text+'\n'+recovery.text : recovery.text || draft.text || '')}>
           {different?'追加原指令':recovery.source?'填入指令':'恢复到输入框'}
         </button></>}>
-      {recovery.source && <p className="callout info" style={pre}>来源 · {chapterName(recovery.source)}<br/>用于 · {chapterName(chapter.id)}（当前会话）</p>}
+      {warning}
+      {recovery.source && <div className="callout info row sp wrap gap-sm">
+        <span className="grow" style={pre}>来源 · {chapterName(recovery.source)}<br/>用于 · {chapterName(chapter.id)}（当前会话）</span>
+        <button className="btn sm" aria-pressed={!!recovery.favorite} disabled={busy} onClick={toggleFavorite}>
+          <Star size={14} fill={recovery.favorite?'currentColor':'none'}/>{recovery.favorite?'取消收藏':'收藏指令'}
+        </button>
+      </div>}
       {draft.text && <><h4>当前未发送的指令</h4><p className="card mt-sm" style={pre}>{draft.text}</p></>}
       <h4 className="mt">原指令</h4><p className="card mt-sm" style={pre}>{recovery.text || '原任务没有附加指令，将保留当前输入。'}</p>
       {observer==='作者' && recovery.selection && <details className="mt-sm">

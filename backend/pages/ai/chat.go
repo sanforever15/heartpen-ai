@@ -24,6 +24,7 @@ type AI struct {
 }
 
 type AIRun struct {
+	FavoriteAt  int64            `json:"favoriteAt,omitempty"`
 	Accepted    []int            `json:"accepted,omitempty"`
 	Rejected    []int            `json:"rejected,omitempty"`
 	Repeated    []int            `json:"repeated,omitempty"`
@@ -356,6 +357,7 @@ type ChatInstruction struct {
 	Task      string `json:"task"`
 	Text      string `json:"text"`
 	PlanCount int    `json:"planCount,omitempty"`
+	Favorite  bool   `json:"favorite,omitempty"`
 }
 
 func (a *AI) ReadChatInstruction(project, chapter, observer, id string) (ChatInstruction, error) {
@@ -368,9 +370,9 @@ func (a *AI) ReadChatInstruction(project, chapter, observer, id string) (ChatIns
 		return q, err
 	}
 	err = db.QueryRow(`SELECT data->>'$.request.task',coalesce(data->>'$.request.text',''),
-		coalesce(data->>'$.request.planCount',0) FROM ai_runs`+chatWhere+`
+		coalesce(data->>'$.request.planCount',0),coalesce(data->>'$.favoriteAt',0)>0 FROM ai_runs`+chatWhere+`
 		AND id=?4 AND data->>'$.id'=id AND data->>'$.status'='completed'`,
-		chapter, observer, project, id).Scan(&q.Task, &q.Text, &q.PlanCount)
+		chapter, observer, project, id).Scan(&q.Task, &q.Text, &q.PlanCount, &q.Favorite)
 	if err != nil && err != sql.ErrNoRows {
 		return ChatInstruction{}, err
 	}
@@ -379,6 +381,32 @@ func (a *AI) ReadChatInstruction(project, chapter, observer, id string) (ChatIns
 		return ChatInstruction{}, errors.New("当前视角下没有可复用的已完成指令")
 	}
 	return q, nil
+}
+
+func (a *AI) SetInstructionFavorite(project, chapter, observer, id string, favorite bool) error {
+	q, err := a.ReadChatInstruction(project, chapter, observer, id)
+	if err != nil || q.Favorite == favorite {
+		return err
+	}
+	db, err := a.Store.Project(project)
+	if err != nil {
+		return err
+	}
+	var stamp int64
+	if favorite {
+		stamp = time.Now().UnixMilli()
+	}
+	result, err := db.Exec(`UPDATE ai_runs SET data=CASE WHEN ?5=0 THEN json_remove(data,'$.favoriteAt')
+		ELSE json_set(data,'$.favoriteAt',?5) END`+chatWhere+`
+		AND id=?4 AND data->>'$.id'=id AND data->>'$.status'='completed'
+		AND (SELECT status FROM project_meta)='在写'`, chapter, observer, project, id, stamp)
+	if err != nil {
+		return err
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return errors.New("作品或对话状态已变化，请重新打开指令")
+	}
+	return nil
 }
 
 type ChatHit struct {
@@ -403,14 +431,18 @@ func (a *AI) SearchChat(project, chapter, observer, query string, page int) (Cha
 	if query == "" || strings.ContainsRune(query, 0) || utf8.RuneCountInString(query) > 64 {
 		return ChatPage{}, errors.New("请输入 1 至 64 个字符的关键词")
 	}
-	return a.chatPage(project, chapter, observer, query, page)
+	return a.chatPage(project, chapter, observer, query, page, false)
 }
 
 func (a *AI) ListChatThreads(project, chapter, observer string, page int) (ChatPage, error) {
-	return a.chatPage(project, chapter, observer, "", page)
+	return a.chatPage(project, chapter, observer, "", page, false)
 }
 
-func (a *AI) chatPage(project, chapter, observer, query string, page int) (ChatPage, error) {
+func (a *AI) ListFavoriteInstructions(project, observer string, page int) (ChatPage, error) {
+	return a.chatPage(project, "*", observer, "", page, true)
+}
+
+func (a *AI) chatPage(project, chapter, observer, query string, page int, favorites bool) (ChatPage, error) {
 	const size = 20
 	out := ChatPage{Items: []ChatHit{}}
 	if project != a.Store.ActiveProject() || chapter == "" || observer == "" || page < 0 || page > math.MaxInt/size {
@@ -430,7 +462,12 @@ func (a *AI) chatPage(project, chapter, observer, query string, page int) (ChatP
 	SELECT id,chapter,thread,data->>'$.request.task',coalesce(data->>'$.stamp',''),1,
 		substr(coalesce(data->>'$.request.text',''),1,40),turns,0
 	FROM latest JOIN ai_runs ON ai_runs.rowid=n ORDER BY n DESC`
-	if query != "" {
+	if favorites {
+		stmt = `SELECT id,chapter,thread,data->>'$.request.task',coalesce(data->>'$.stamp',''),1,
+			substr(data->>'$.request.text',1,80),0,1` + scope + `
+			AND data->>'$.favoriteAt'>0 AND data->>'$.status'='completed' AND data->>'$.id'=id
+			ORDER BY data->>'$.favoriteAt' DESC,rowid DESC LIMIT ?4 OFFSET ?5`
+	} else if query != "" {
 		// 每轮只列一次，指令优先。仅检索对话中可见的两段文字。
 		stmt = `WITH turns AS (
 			SELECT rowid AS n,id,chapter,thread,data->>'$.request.task' AS task,coalesce(data->>'$.stamp','') AS stamp,

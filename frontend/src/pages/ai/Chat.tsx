@@ -14,6 +14,7 @@ type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:str
 type ChatPage = {items:ChatHit[], more:boolean, error?:string}
 type ThreadPage = {items:any[], page:number, more:boolean}
 type ChatSearch = {query:string, page:number, all:boolean, target?:ChatHit}
+type ReadingPoint = {id:string, prompt:boolean, fraction:number}
 const emptySearch:ChatSearch = {query:'', page:0, all:false}
 
 export function DesktopAI() {
@@ -26,19 +27,24 @@ export function DesktopAI() {
   return <ChatWorkspace key={JSON.stringify([book,observer])} chapterId={chapter.id} />
 }
 
-function ChatWorkspace({chapterId}:{chapterId:string}) {
-  const [search,setSearch] = useState(emptySearch)
-  useEffect(()=>setSearch(current=>current.all ? current : emptySearch),[chapterId])
-  return <Chat key={chapterId} search={search} setSearch={setSearch} />
+function ChatWorkspace({chapterId,instructionRef}:{chapterId:string,instructionRef?:RefObject<HTMLTextAreaElement>}) {
+  const {draft}=useApp()
+  const [search,setSearch] = useState<ChatSearch>(()=>draft.chatView?.search ?? emptySearch)
+  const previous=useRef(chapterId)
+  useEffect(()=>{
+    if(previous.current!==chapterId)setSearch(current=>current.all ? current : emptySearch)
+    previous.current=chapterId
+  },[chapterId])
+  return <Chat key={chapterId} compact={!!instructionRef} instructionRef={instructionRef} search={search} setSearch={setSearch} />
 }
 
 export function DesktopChatPanel({instructionRef}:{instructionRef:RefObject<HTMLTextAreaElement>}) {
   const { book, chapter, observer } = useApp()
-  return chapter && <Chat compact instructionRef={instructionRef} key={[book, chapter.id, observer].join('/')} />
+  return chapter && <ChatWorkspace chapterId={chapter.id} instructionRef={instructionRef} key={[book, chapter.id, observer].join('/')} />
 }
 
-function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }:{
-  compact?:boolean, instructionRef?:RefObject<HTMLTextAreaElement>, search?:ChatSearch, setSearch?:Dispatch<SetStateAction<ChatSearch>>
+function Chat({ compact, instructionRef, search, setSearch }:{
+  compact:boolean, instructionRef?:RefObject<HTMLTextAreaElement>, search:ChatSearch, setSearch:Dispatch<SetStateAction<ChatSearch>>
 }) {
   const { go, book, chapter, sections, switchChapter, busy:switching, draft, setDraft, sel, flush, saveState, composing, observer = '作者' } = useApp()
   const { defaults, usable } = useModels()
@@ -72,6 +78,7 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   const [refs, setRefs] = useState(() => observer === '作者' ? noteRefs(book) : [])
   const [notes, setNotes] = useState<any[]>([])
   const scroll = useRef<HTMLDivElement>(null)
+  const resume = useRef<ReadingPoint>(draft.chatView?.point)
   const task = observer !== '作者' && draft.task !== '剧情推演' ? '构思' : draft.task || '构思'
   const model = draft.model || defaults[task] || ''
   const memory = memoryPage[task]
@@ -89,6 +96,29 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   const update = patch => setDraft({ ...draft, ...patch })
   const fail = e => setError(String(e))
 
+  function switchView() {
+    const el=scroll.current
+    const bounds=el.getBoundingClientRect()
+    const middle=(bounds.top+bounds.bottom)/2
+    const mark=el.querySelector('mark')?.getBoundingClientRect()
+    const keepHit=mark && mark.bottom>bounds.top && mark.top<bounds.bottom
+    let point:ReadingPoint
+    // 两个视图的行宽不同，记录屏幕中间的消息及其相对位置。
+    if(!keepHit && (past || el.scrollHeight-el.clientHeight-el.scrollTop>2)){
+      const item=Array.from(el.querySelectorAll<HTMLElement>('.msg')).find(m=>m.getBoundingClientRect().bottom>=middle)
+      if(item){
+        const rect=item.getBoundingClientRect()
+        point={id:item.dataset.run,prompt:item.classList.contains('user'),fraction:Math.max(0,(middle-rect.top)/rect.height)}
+      }
+    }
+    const chatView={search:keepHit ? search : {...search,target:undefined},point}
+    setDraft(current=>({...current,thread:thread||current.thread,threadScope:scope,chatView}))
+    go(compact?'A01':'C03')
+  }
+  useEffect(()=>{
+    if(!switching&&draft.chatView)setDraft(current=>({...current,chatView:undefined}))
+  },[switching,draft.chatView])
+
   useEffect(()=>{
     if(switching || !search.target)return
     if(!chosen)setSearch({query,page,all})
@@ -98,7 +128,7 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
 
   useEffect(()=>{
     setOtherPage(undefined)
-    if(firstPage)return
+    if(compact||firstPage)return
     let live=true
     const timer=window.setTimeout(()=>{
       const chapterId=all?'*':chapter.id
@@ -177,8 +207,9 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   }
   useEffect(()=>{
     setPast(undefined)
-    readHistory(0,target && !latest.some(r=>r.id===target.id) ? target.id : '')
-    return ()=>{historyRequest.current++}
+    const focus=resume.current?.id ?? target?.id
+    readHistory(0,focus && !latest.some(r=>r.id===focus) ? focus : '')
+    return ()=>{historyRequest.current++;resume.current=undefined}
   },[thread,chosen,sent])
 
   useEffect(() => {
@@ -206,6 +237,16 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   useEffect(() => {
     const el=scroll.current
     if(!el)return
+    const point=resume.current
+    if(point){
+      const item=Array.from(el.querySelectorAll<HTMLElement>(point.prompt?'.msg.user':'.msg.ai')).find(m=>m.dataset.run===point.id)
+      if(item){
+        const rect=item.getBoundingClientRect()
+        el.scrollTop+=rect.top+rect.height*point.fraction-el.getBoundingClientRect().top-el.clientHeight/2
+        resume.current=undefined
+        return
+      }
+    }
     const mark=target && el.querySelector('mark')
     if(mark)mark.scrollIntoView({block:'center'})
     else el.scrollTop=past ? 0 : el.scrollHeight
@@ -260,7 +301,7 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
         setRecall(current => current === recall ? '' : current)
       }
       setSent(id)
-      setSearch?.(current=>current.target===chosen ? {...current,target:undefined,page:current.query.trim()?current.page:0} : current)
+      setSearch(current=>current.target===chosen ? {...current,target:undefined,page:current.query.trim()?current.page:0} : current)
       if(latest.length>=30)setHasEarlier(true)
       setLatest(rows => [...rows.filter(x => x.id !== id), r].slice(-30))
       setPreview(null)
@@ -269,7 +310,7 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   }
   const warning = error && <div role="alert" className="callout bad">{error}</div>
   const panel = <aside className="chat-side" aria-label="随文对话" style={{ minWidth: 0 }}>
-    {compact && <header><b>随文对话</b><button className="btn sm ghost" onClick={() => go('A01')}>展开 ↗</button></header>}
+    {compact && <header><b>随文对话</b><button className="btn sm ghost" disabled={busy||reading||switching} onClick={switchView}>展开 ↗</button></header>}
     {(hasEarlier||past) && <div className="row sp wrap gap-sm sm" style={{padding:'6px 12px'}} role="group" aria-label="对话翻页">
       <button className="btn sm" disabled={reading||busy||!(past?.more??hasEarlier)} onClick={()=>readHistory((past?.page??0)+1)}>更早</button>
       <span className="muted" role="status">{reading?'读取中…':past?'倒数第 '+(past.page+1)+' 页':'最新消息'}</span>
@@ -279,8 +320,8 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
     <div className="thread" ref={scroll}>
       {!messages.length && <p className="sm muted">本章对话保存在作品中。每次仅发送预览列出的内容，历史消息不会自动外发。</p>}
       {messages.map(r => <div key={r.id} style={{ display: 'contents' }}>
-        <div className="msg user" style={pre}>{r.request.task} · {target?.id===r.id && target.prompt ? highlight(r.request.text) : r.request.text || '按选定任务生成'}</div>
-        <div className="msg ai" style={pre}>
+        <div className="msg user" data-run={r.id} style={pre}>{r.request.task} · {target?.id===r.id && target.prompt ? highlight(r.request.text) : r.request.text || '按选定任务生成'}</div>
+        <div className="msg ai" data-run={r.id} style={pre}>
           <div className="xs muted">{r.destination}</div>
           {target?.id===r.id && !target.prompt ? highlight(r.text) : r.text}
           {r.status==='completed'&&!r.request.refs?.length&&!r.rejected?.length&&!r.undone&&!memoryPage[r.request.task]&&r.request.version===chapter.version&&canUse&&model!==r.request.providerId&&
@@ -398,7 +439,7 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   const emptyText = keyword ? '未找到相关对话' : rangeName+'暂无会话'
   const listStatus = !results ? '加载中…' : results.error || (results.items.length ? listTitle+' · 第 '+(page+1)+' 页' : emptyText)
   return <>
-    <PageHead title="对话工作区" desc={chapterName(chapter.id) + ' · 与写作台共用当前会话'} actions={<button className="btn" onClick={() => go('C03')}>收回到写作台</button>} />
+    <PageHead title="对话工作区" desc={chapterName(chapter.id) + ' · 与写作台共用当前会话'} actions={<button className="btn" disabled={busy||reading||switching} onClick={switchView}>收回到写作台</button>} />
     <div className="chat-page">
       <aside className="sess">
         <button className="btn sm" onClick={() => {setSearch(emptySearch);update({ thread: '', threadScope: scope })}}><Plus size={14} />新建会话</button>

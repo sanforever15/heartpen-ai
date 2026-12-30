@@ -2,7 +2,7 @@ import { lazy, type RefObject, Suspense, useEffect, useMemo, useRef, useState } 
 import { FileDiff, Plus, Send, Square } from 'lucide-react'
 import { api, hasVisibleText } from '../../desktop'
 import { useApp } from '../../store'
-import { Drawer, Empty, PageHead } from '../../ui'
+import { Drawer, Empty, Modal, PageHead } from '../../ui'
 import { noteRefs, setNoteRefs } from '../library/selection'
 import { money, tasks, useModels } from '../models/useModels'
 import { pre } from './messageStyle'
@@ -32,6 +32,9 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
   const [threads, setThreads] = useState<any[]>([])
   const [messages, setMessages] = useState<any[]>([])
   const [pending, setPreview] = useState<any>()
+  const [recoverId, setRecoverId] = useState('')
+  const pageInput = useRef<HTMLTextAreaElement>(null)
+  const input = instructionRef ?? pageInput
   const [checking, setChecking] = useState(null)
   const [proposal, setProposal] = useState<any>()
   const [pair,compare] = useState<string[]>([])
@@ -53,8 +56,18 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
   const scope = JSON.stringify([book, chapter.id, observer])
   const thread = (draft.threadScope === scope ? draft.thread : null) ?? threads[0]?.request.thread ?? ''
   const active = messages.find(r => r.status === 'running')
+  const recovery = recoverId && messages.find(r => r.id === recoverId && r.request.thread === thread)?.request
+  const different = recovery?.text && draft.text && recovery.text !== draft.text
   const update = patch => setDraft({ ...draft, ...patch })
   const fail = e => setError(String(e))
+
+  function restoreInstruction(text:string) {
+    update({task:recovery.task, text, history:false,
+      ...(recovery.task==='大纲规划' ? {planCount:recovery.planCount || 3} : {})})
+    setRecoverId('')
+    setError('')
+    requestAnimationFrame(()=>input.current?.focus())
+  }
 
   // 保存草稿可能更新版本号，按预览实际读取的版本核对正文。
   const form = useMemo(() => ({}), [task, model, thread, refs, recall, draft.text, draft.limit,
@@ -171,6 +184,10 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
           {!!r.rejected?.length && <p className="sm muted">{r.status==='rejected'?'已拒绝整稿':'已拒绝 '+r.rejected.length+' 段'} · 此轮不再作为历史发送</p>}
           {r.status === 'running' && <span role="status"> 正在生成…</span>}
           {r.error && <p className="sm muted">{r.error}</p>}
+          {['failed','cancelled','truncated'].includes(r.status) &&
+            <button className="btn sm mt-sm" disabled={busy || !!active} onClick={()=>setRecoverId(r.id)}>
+              {r.request.text?'恢复指令':'恢复任务'}
+            </button>}
           {r.status === 'completed' && r.request.task === '大纲规划' &&
             <div className="mt-sm">{r.inOutline ? '已采纳到大纲与目录' : <button className="btn sm" onClick={()=>setProposal(r)}>审阅大纲与章节</button>}</div>}
           {r.status === 'completed' && !['构思','大纲规划'].includes(r.request.task) && <div className="mt-sm">
@@ -203,7 +220,7 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
       <div className="row gap-sm wrap">{tasks.filter(t => observer === '作者' || t === '构思' || t === '剧情推演').map(t =>
         <button className={'chip ' + (t === task ? 'on' : '')} key={t} onClick={() => update({ task: t, model: '' })}>{t}</button>)}</div>
       {needsSelection&&<p className="sm muted" role="status">请在写作台选中需要{task}的正文，不能只选空白。</p>}
-      <textarea ref={instructionRef} className="textarea" style={{ minHeight: 65 }} aria-label="对话指令" value={draft.text || ''} placeholder={needsSelection?'可先填写修改要求':'输入指令，Ctrl + Enter 预览'} onChange={e => update({ text: e.target.value })} onKeyDown={e => {
+      <textarea ref={input} className="textarea" style={{ minHeight: 65 }} aria-label="对话指令" value={draft.text || ''} placeholder={needsSelection?'可先填写修改要求':'输入指令，Ctrl + Enter 预览'} onChange={e => update({ text: e.target.value })} onKeyDown={e => {
         if (!e.nativeEvent.isComposing && e.ctrlKey && e.key === 'Enter') {
           e.preventDefault()
           if (canUse && !needsSelection && !busy && !active) prepare()
@@ -222,6 +239,25 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
           : <button className="btn primary" disabled={busy || !canUse || needsSelection} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
     </div>
+    {recovery && <Modal title={'恢复'+recovery.task+'任务'} onClose={()=>setRecoverId('')}
+      footer={<><button className="btn" onClick={()=>setRecoverId('')}>取消</button>
+        {different && <button className="btn" onClick={()=>restoreInstruction(recovery.text)}>替换当前指令</button>}
+        <button className="btn primary" onClick={()=>restoreInstruction(different ? draft.text+'\n'+recovery.text : recovery.text || draft.text || '')}>
+          {different?'追加原指令':'恢复到输入框'}
+        </button></>}>
+      {draft.text && <><h4>当前未发送的指令</h4><p className="card mt-sm" style={pre}>{draft.text}</p></>}
+      <h4 className="mt">原指令</h4><p className="card mt-sm" style={pre}>{recovery.text || '原任务没有附加指令，将保留当前输入。'}</p>
+      {observer==='作者' && recovery.selection && <details className="mt-sm">
+        <summary>查看原选区 · 仅供核对</summary>
+        <p style={{...pre,maxHeight:140,overflow:'auto'}}>{recovery.selection.text}</p>
+      </details>}
+      {recovery.task==='大纲规划' && <p className="mt-sm">恢复规划章数 · {recovery.planCount || 3} 章</p>}
+      {memoryPage[recovery.task] ? <p className="callout warn mt">重新预览将包含当前章全文。</p> :
+        observer==='作者' && (sel ? <><h4 className="mt">本轮使用当前选区</h4>
+          <p style={{...pre,maxHeight:140,overflow:'auto'}}>{sel.text}</p></> :
+          <p className="callout info mt">{recovery.task==='续写'?'当前未选正文，将从章末续写。':recovery.task==='改写'||recovery.task==='润色'?'请在写作台重新选中正文。':'本轮未选正文。'}</p>)}
+      <p className="sm muted mt">恢复后可继续编辑，不会自动发送。重新预览时不带历史对话或未完成的回复，请核对模型、输出上限和引用内容。再次发送可能产生费用。</p>
+    </Modal>}
     {selected && checking === selected && <Drawer title="选区原文" width={540} onClose={()=>setChecking(null)}
       sub={chapter.title+' · '+summary}
       footer={<><button className="btn" onClick={()=>setChecking(null)}>返回对话</button>

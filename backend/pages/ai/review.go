@@ -73,11 +73,10 @@ nextLine:
 }
 
 type CandidatePreview struct {
-	Start     int      `json:"start"`
-	End       int      `json:"end"`
-	Lines     []string `json:"lines"`
-	Entries   int      `json:"entries"`
-	Summaries int      `json:"summaries"`
+	revisionImpact
+	Start int      `json:"start"`
+	End   int      `json:"end"`
+	Lines []string `json:"lines"`
 }
 
 // 仅返回当前稿 [start,end) 的替换内容，保留两处改动之间未勾选的原段。
@@ -127,14 +126,10 @@ func (a *AI) PreviewCandidate(project, id string, base int, selected []int) (Can
 		lines[i] = b.Text
 	}
 	out.Start, out.End, out.Lines = start, end, lines
-	if r.Request.Observer == "作者" && (start != end || len(lines) > 0) {
-		impact, err := changeDependencies(tx, c, r)
-		if err != nil {
-			return CandidatePreview{}, err
-		}
-		out.Entries, out.Summaries = impact.Entries, impact.Summaries
+	if start != end || len(lines) > 0 {
+		out.revisionImpact, err = changeDependencies(tx, c, r, selected)
 	}
-	return out, nil
+	return out, err
 }
 
 func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block, error) {
@@ -318,6 +313,7 @@ type revisionImpact struct {
 	Snapshot  string `json:"snapshot"`
 	Entries   int    `json:"entries"`
 	Summaries int    `json:"summaries"`
+	Locked    int    `json:"locked"`
 	dependent bool
 }
 
@@ -408,17 +404,17 @@ func undoPlan(tx *sql.Tx, c creation.Chapter, r AIRun, before string) (UndoImpac
 	if len(out.Changes) == 0 || out.Conflict != "" {
 		return out, nil
 	}
-	out.revisionImpact, err = changeDependencies(tx, c, r)
+	out.revisionImpact, err = changeDependencies(tx, c, r, nil)
 	return out, err
 }
 
-func changeDependencies(tx *sql.Tx, c creation.Chapter, r AIRun) (revisionImpact, error) {
+func changeDependencies(tx *sql.Tx, c creation.Chapter, r AIRun, selected []int) (revisionImpact, error) {
 	var out revisionImpact
 	// 草稿证据和定稿依赖可能同时命中一份摘要，按行计数并核对内容与锁定状态。
-	rows, err := tx.Query(`SELECT 0,chapter,id,json_array(chapter,id,revision,body) FROM story_entries
+	rows, err := tx.Query(`SELECT 0,chapter,id,0,json_array(chapter,id,revision,body) FROM story_entries
 	WHERE stale=0 AND revision IN(SELECT id FROM revisions WHERE chapter_id=?)
 	UNION ALL
-	SELECT 1,chapter,observer,json_array(chapter,observer,revision,body,locked,updated)
+	SELECT 1,chapter,observer,locked,json_array(chapter,observer,revision,body,locked,updated)
 	FROM summaries WHERE stale=0 AND (chapter=? OR `+creation.EvidenceSummaryScope+` OR (chapter,observer) IN(
 	SELECT d.chapter,d.observer FROM story_dependencies d JOIN story_finals f ON f.revision=d.revision WHERE f.chapter=?))
 	ORDER BY 1,2,3`, c.ID, c.ID, c.ID, c.ID)
@@ -428,10 +424,13 @@ func changeDependencies(tx *sql.Tx, c creation.Chapter, r AIRun) (revisionImpact
 	defer rows.Close()
 	hash := sha256.New()
 	fmt.Fprintf(hash, "%q %q %d\n", r.Request.ProjectID, r.ID, c.Version)
+	if selected != nil {
+		fmt.Fprintf(hash, "采纳 %v %q\n", selected, r.Text)
+	}
 	for rows.Next() {
-		var kind int
+		var kind, locked int
 		var chapter, key, record string
-		if err = rows.Scan(&kind, &chapter, &key, &record); err != nil {
+		if err = rows.Scan(&kind, &chapter, &key, &locked, &record); err != nil {
 			return revisionImpact{}, err
 		}
 		fmt.Fprintf(hash, "%d%s\n", kind, record)
@@ -439,12 +438,13 @@ func changeDependencies(tx *sql.Tx, c creation.Chapter, r AIRun) (revisionImpact
 			out.Entries++
 		} else {
 			out.Summaries++
+			out.Locked += locked
 		}
 	}
 	out.dependent = out.Entries+out.Summaries > 0
 	out.Snapshot = fmt.Sprintf("%x", hash.Sum(nil))
 	if r.Request.Observer != "作者" {
-		out.Entries, out.Summaries = 0, 0
+		out.Entries, out.Summaries, out.Locked = 0, 0, 0
 	}
 	return out, rows.Err()
 }
@@ -478,7 +478,7 @@ func (a *AI) UndoChangeAt(project, id string, base int, snapshot, op string) (cr
 	if base <= 0 {
 		return creation.Chapter{}, errors.New("请重新预览撤销影响")
 	}
-	return a.reviewChange(project, id, base, nil, op, true, snapshot, nil)
+	return a.reviewChange(project, id, base, nil, op, true, snapshot, "", nil)
 }
 
 func (a *AI) RejectCandidate(project, id string, selected []int) error {
@@ -587,23 +587,30 @@ func (a *AI) PreviewChangeScope(project, id string) (string, error) {
 }
 
 func (a *AI) ApplyChangeAt(project, id string, base int, selected []int, op, scope string) (creation.Chapter, error) {
-	return a.reviewChange(project, id, base, selected, op, false, scope, nil)
+	return a.reviewChange(project, id, base, selected, op, false, scope, "", nil)
+}
+
+func (a *AI) ApplyPreviewedChange(project, id string, base int, selected []int, op, scope, preview string) (creation.Chapter, error) {
+	if len(preview) != 64 || len(selected) == 0 {
+		return creation.Chapter{}, errors.New("请重新预览采纳结果")
+	}
+	return a.reviewChange(project, id, base, selected, op, false, scope, preview, nil)
 }
 
 func (a *AI) ApplyChange(project, id string, base int, selected []int, op string) (creation.Chapter, error) {
-	return a.reviewChange(project, id, base, selected, op, false, "", nil)
+	return a.ApplyChangeAt(project, id, base, selected, op, "")
 }
 
 func (a *AI) UndoChange(project, id, op string) (creation.Chapter, error) {
-	return a.reviewChange(project, id, 0, nil, op, true, "", nil)
+	return a.reviewChange(project, id, 0, nil, op, true, "", "", nil)
 }
 
 func (a *AI) ApplyOutline(project, id string, base int, draft creation.OutlineDraft, op, scope string) error {
-	_, err := a.reviewChange(project, id, base, nil, op, false, scope, &draft)
+	_, err := a.reviewChange(project, id, base, nil, op, false, scope, "", &draft)
 	return err
 }
 
-func (a *AI) reviewChange(project, id string, base int, selected []int, op string, undo bool, snapshot string, draft *creation.OutlineDraft) (c creation.Chapter, e error) {
+func (a *AI) reviewChange(project, id string, base int, selected []int, op string, undo bool, snapshot, preview string, draft *creation.OutlineDraft) (c creation.Chapter, e error) {
 	db, e := a.Store.Project(project)
 	if e != nil {
 		return
@@ -626,6 +633,9 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 	}
 	// 采纳、推演和撤销共用作品内的事务回执。旧版仅存操作号，不能证明两次请求一致。
 	request := []any{id, base, selected, undo, snapshot}
+	if preview != "" {
+		request = append(request, preview)
+	}
 	if draft != nil {
 		if r.Request.Task != "大纲规划" || r.Request.Observer != "作者" || len(r.Rejected) > 0 || len(draft.Chapters) > 30 {
 			return c, errors.New("请选择有效的作者规划稿，最多三十章")
@@ -695,6 +705,15 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 	} else {
 		if base != c.Version {
 			return c, errors.New("REV_CONFLICT 章节已更新，请重新对比")
+		}
+		if preview != "" {
+			impact, err := changeDependencies(tx, c, r, selected)
+			if err != nil {
+				return c, err
+			}
+			if impact.Snapshot != preview {
+				return c, errors.New("IMPACT_CHANGED 选段、关联记录或摘要已变化，请重新核对采纳结果")
+			}
 		}
 		scope, err := changedScope(tx, r, c)
 		if err != nil {

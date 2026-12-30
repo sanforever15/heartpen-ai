@@ -5,7 +5,7 @@ import { Badge, Empty, Modal, PageHead } from '../../ui'
 import { pre } from './messageStyle'
 
 type Match = { source:string, text:string, line:number }
-type MergePreview = { id:string, version:number, selected:number[], start:number, end:number, lines:string[], entries:number, summaries:number }
+type MergePreview = { id:string, version:number, selected:number[], start:number, end:number, lines:string[], entries:number, summaries:number, locked:number, snapshot:string, refreshed:boolean }
 type Report = { id:string, outline:Match[], tasks:Match[], repeats:Match[], reminders:Match[], noReference:boolean, semantic:boolean, chapters:number, clipped:boolean }
 
 export default function Candidates({ plot }: { plot: boolean }) {
@@ -15,7 +15,7 @@ export default function Candidates({ plot }: { plot: boolean }) {
   const [confirmedVersion, confirm] = useState<number>()
   const [impact, setImpact] = useState<any>()
   const [merge, setMerge] = useState<MergePreview>()
-  const [scope, setScope] = useState('')
+  const [scope, setScope] = useState<{hash:string, id:string, version:number, selected:number[], snapshot?:string}>()
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<Report>()
   const [checking, setChecking] = useState(false)
@@ -75,12 +75,12 @@ export default function Candidates({ plot }: { plot: boolean }) {
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
-  async function previewCandidate() {
+  async function previewCandidate(refreshed = false) {
     setBusy(true)
     try {
       await flush()
       const data = await api.PreviewCandidate(book, r.id, chapter.version, selected)
-      setMerge({ ...data, id:r.id, version:chapter.version, selected })
+      setMerge({ ...data, id:r.id, version:chapter.version, selected, refreshed })
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
@@ -92,7 +92,7 @@ export default function Candidates({ plot }: { plot: boolean }) {
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
-  async function commit(undo = false, accepted = '') {
+  async function commit(undo = false, accepted = '', snapshot?:string) {
     setBusy(true)
     try {
       await flush()
@@ -100,11 +100,12 @@ export default function Candidates({ plot }: { plot: boolean }) {
       else {
         if (!accepted) {
           const changed = await api.PreviewChangeScope(book, r.id)
-          if (changed) { setScope(changed); return }
+          if (changed) { setScope({hash:changed, id:r.id, version:chapter.version, selected, snapshot}); return }
         }
-        await api.ApplyChangeAt(book, r.id, chapter.version, selected, crypto.randomUUID(), accepted)
+        if (snapshot !== undefined) await api.ApplyPreviewedChange(book, r.id, chapter.version, selected, crypto.randomUUID(), accepted, snapshot)
+        else await api.ApplyChangeAt(book, r.id, chapter.version, selected, crypto.randomUUID(), accepted)
       }
-      setScope('')
+      setScope(undefined)
       setImpact(undefined)
       await reload()
       load()
@@ -113,7 +114,11 @@ export default function Candidates({ plot }: { plot: boolean }) {
       showToast(plot ? '已追加到待审章纲' : undo ? '已创建反向修订' : '已创建采纳修订')
       if (plot) go('C04')
     } catch (e) {
-      setScope('')
+      setScope(undefined)
+      if (String(e).includes('IMPACT_CHANGED')) {
+        await previewCandidate(true)
+        return
+      }
       if (undo && String(e).includes('REV_CONFLICT')) {
         setImpact(undefined)
         await reload().catch(fail)
@@ -225,7 +230,7 @@ export default function Candidates({ plot }: { plot: boolean }) {
       {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>
         {!r.undone && <button className="btn" disabled={busy} onClick={previewUndo}>预览撤销</button>}
       </div> : <div className="row gap wrap">
-        {!plot && <button className={finalized?'btn primary':'btn'} disabled={invalid} onClick={previewCandidate}>预览采纳结果</button>}
+        {!plot && <button className={finalized?'btn primary':'btn'} disabled={invalid} onClick={()=>previewCandidate()}>预览采纳结果</button>}
         {!finalized && <button className="btn primary" disabled={invalid || needsConfirmation || sameText} onClick={() => commit()}>{plot ? '加入待审章纲' : selectedRepeats ? '采纳所选段落（含 '+selectedRepeats+' 段疑似重复）' : '采纳所选段落'}</button>}
         {sameText && !conflict ? <span role="status">所选段落与原文相同，无需采纳。</span>
           : finalized && <span className="sm">本章已定稿，请预览后再确认采纳。</span>}
@@ -242,14 +247,16 @@ export default function Candidates({ plot }: { plot: boolean }) {
     </section>
     {preview && <Modal title="预览采纳结果" width={880} onClose={()=>setMerge(undefined)}
       footer={<><button className="btn" onClick={()=>setMerge(undefined)}>返回选段</button>
-        <button className="btn primary" disabled={invalid || needsConfirmation || unchanged} onClick={()=>{setMerge(undefined);commit()}}>确认采纳</button></>}>
+        <button className="btn primary" disabled={invalid || needsConfirmation || unchanged || !preview.snapshot} onClick={()=>{setMerge(undefined);commit(false,'',preview.snapshot)}}>确认采纳</button></>}>
       <p className="sm">{chapter.title} · v{preview.version} · 已选 {selected.length} 段 · 尚未写入正文</p>
+      {preview.refreshed && <p role="alert" className="callout warn mt-sm">选段或关联记忆已变化，未写入正文。预览已刷新，请重新核对。</p>}
       {needsConfirmation && <p className="callout warn mt-sm">请先返回选段，核对并确认当前稿。</p>}
       {selectedRepeats>0 && <p className="callout warn mt-sm">选中了 {selectedRepeats} 段疑似重复内容，请核对。</p>}
       {unchanged ? <p className="callout info mt">所选内容与当前稿相同，无需采纳。</p> : <>
         {(finalized || preview.entries>0 || preview.summaries>0) && <p className="callout warn mt-sm">
           {finalized && '本章已定稿，采纳后需要重新定稿。'}
           {q.observer==='作者' && preview.entries+preview.summaries>0 && '采纳后将有 '+preview.entries+' 条关联记录和 '+preview.summaries+' 份摘要标为过期，请重新核对。'}
+          {preview.locked>0 && '其中 '+preview.locked+' 份摘要已锁定，原文会保留。'}
         </p>}
         <p className="mt">{preview.start===preview.end ? '在第 '+preview.start+' 段后插入' : '从第 '+(preview.start+1)+' 段起'} · 显示改动范围及相邻段落</p>
         <div className="grid mt-sm" style={{gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 280px), 1fr))'}}>
@@ -267,9 +274,9 @@ export default function Candidates({ plot }: { plot: boolean }) {
         </div>
       </>}
     </Modal>}
-    {scope && <Modal title="请重新核对候选稿" onClose={() => setScope('')}
-      footer={<><button className="btn" onClick={() => setScope('')}>返回核对</button>
-        <button className="btn primary" disabled={busy} onClick={() => commit(false, scope)}>仍然采纳所选内容</button></>}>
+    {scope?.id===r.id && scope.version===chapter.version && scope.selected===selected && <Modal title="请重新核对候选稿" onClose={() => setScope(undefined)}
+      footer={<><button className="btn" onClick={() => setScope(undefined)}>返回核对</button>
+        <button className="btn primary" disabled={invalid || needsConfirmation} onClick={() => commit(false, scope.hash, scope.snapshot)}>仍然采纳所选内容</button></>}>
       <p className="callout warn">相关规划、人物、设定或前情可能已有变化。{q.history && '引用的历史回复也可能已被拒绝、撤销或无法核对。'}请确认以下内容仍符合当前剧情。</p>
       <p style={pre}>{lines.filter((_, i) => selected.includes(i)).join('\n')}</p>
     </Modal>}
@@ -280,6 +287,7 @@ export default function Candidates({ plot }: { plot: boolean }) {
         <p className="callout info">仅撤销以下改动，其余手稿保留。{!impact.changes?.length ? '采纳前后正文相同。' : q.observer === '作者'
           ? `若已定稿需重新定稿，${impact.entries} 条关联记录和 ${impact.summaries} 份摘要将标为过期。`
           : '若已定稿需重新定稿，关联记录和摘要将标为过期。'}</p>
+        {impact.locked>0 && <p className="callout warn mt-sm">其中 {impact.locked} 份摘要已锁定，撤销会将其标为过期并保留原文。</p>}
         {chapter.version !== impact.version && <p role="alert">正文已变化，请重新预览。</p>}
         {impact.changes?.map(part => <div key={part.number} className="card mt-sm" style={pre}>
           <h4>当前稿第 {part.number} 段起 · {part.remove.length} 段</h4>

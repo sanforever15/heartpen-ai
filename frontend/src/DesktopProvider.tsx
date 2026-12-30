@@ -5,7 +5,7 @@ import { Ctx, moduleOf } from './store'
 
 const newDraft=()=>({task:'改写',text:'',refs:[],words:600,perspective:'作者'})
 type DraftTarget={chapter:string,block:string,paragraph:number,version:number,offset:number,query:string,number:number,total:number}
-type EditorFocus=string|DraftTarget|{selection:true}
+type EditorFocus=string|DraftTarget|{selection:true}|{retry:{version:number,offset:number,text:string,task:string,instruction:string}}
 
 export function DesktopProvider({children}:{children:ReactNode}) {
   const [page,setPage]=useState('C01')

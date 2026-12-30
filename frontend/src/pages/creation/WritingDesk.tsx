@@ -230,6 +230,19 @@ export function DesktopWritingDesk(){
   useEffect(()=>{
     if(!focus)return
     if(searching){search(false);return}
+    if(focus.retry){
+      const {version,offset,text,task,instruction}=focus.retry
+      const el=input.current
+      const found=version===chapter.version && text && el.value.slice(offset,offset+text.length)===text
+      el.setSelectionRange(offset,found?offset+text.length:offset)
+      select(el)
+      el.focus()
+      revealSelection(el)
+      setDraft({...draft,task,text:instruction,history:false})
+      showToast(found?'已选中原文，请核对指令后预览':'原选区已变化，请重新选中要'+task+'的正文')
+      setFocus('')
+      return
+    }
     if(focus.selection){
       const el=input.current
       if(!sel||composing.current||el.value.slice(sel.offset,sel.offset+sel.text.length)!==sel.text)

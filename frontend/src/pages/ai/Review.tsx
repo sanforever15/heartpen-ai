@@ -19,6 +19,7 @@ export default function Candidates({ plot }: { plot: boolean }) {
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<Report>()
   const [checking, setChecking] = useState(false)
+  const [reuse, setReuse] = useState('')
   const r = list.find(row => row.id === draft.review) || list[0]
   const title = plot ? '剧情推演' : '改稿审阅'
   const q = r?.request
@@ -47,7 +48,7 @@ export default function Candidates({ plot }: { plot: boolean }) {
     ))).catch(fail)
   }
   useEffect(() => {setResult(undefined); load()}, [book, chapter.id, chapter.version, observer])
-  const start = <button className="btn primary" onClick={() => { setDraft({ ...draft, task: plot ? '剧情推演' : '润色', model: '' }); go(plot ? 'A01' : 'C03') }}>{plot ? '推演新分支' : '去写作台选段'}</button>
+  const start = <button className="btn primary" onClick={() => { setDraft({ ...draft, task: plot ? '剧情推演' : editing ? q.task : '润色', model: '' }); go(plot ? 'A01' : 'C03') }}>{plot ? '推演新分支' : '去写作台选段'}</button>
   if (!r) return <Empty title={'本章暂无' + title + '结果'} action={start} />
   function develop(task:string) {
     const direction=task==='剧情推演'?'沿此分支推演三种后续，分别写出动机、代价和后果。':'把此分支展开为连续章节，逐章推进冲突。'
@@ -144,8 +145,30 @@ export default function Candidates({ plot }: { plot: boolean }) {
   const needsConfirmation = stale && confirmedVersion!==chapter.version
   const preview = merge?.id===r.id && merge.version===chapter.version && merge.selected===selected && !r.applied ? merge : undefined
   const unchanged = preview && preview.start===preview.end && !preview.lines.length
+  const canReuse = editing && s && !r.applied && observer==='作者'
+  function retry(instruction:string) {
+    const paragraphStart = first < 0 ? 0 : chapter.blocks.slice(0,first).reduce((n,b)=>n+b.text.length+1,0)
+    const found = anchored && !conflict
+    const from = stale ? offset : s.from
+    go('C03',{retry:{version:chapter.version, task:q.task, instruction,
+      offset:paragraphStart+(found ? from : 0), text:found ? s.text : ''}})
+  }
   return <>
-    <PageHead title={title} desc={plot ? '选择一个分支，仅追加到待审章纲。' : '逐段核对后生成新修订。候选稿不会自动写入事实。'} actions={start} />
+    <PageHead title={title} desc={plot ? '选择一个分支，仅追加到待审章纲。' : '逐段核对后生成新修订。候选稿不会自动写入事实。'} actions={<>
+      {canReuse && <button className="btn" disabled={busy} onClick={()=>{
+        if(q.text && draft.text && draft.text!==q.text)setReuse(r.id)
+        else retry(q.text || draft.text || '')
+      }}>{q.text?'沿用改稿指令':'沿用改稿任务'}</button>}
+      {start}
+    </>} />
+    {canReuse && reuse===r.id && <Modal title={'沿用'+q.task+'指令'} onClose={()=>setReuse('')}
+      footer={<><button className="btn" onClick={()=>setReuse('')}>取消</button>
+        <button className="btn" onClick={()=>retry(q.text)}>替换当前指令</button>
+        <button className="btn primary" onClick={()=>retry(draft.text+'\n'+q.text)}>追加原指令</button></>}>
+      <h4>当前未发送的指令</h4><p className="card mt-sm" style={pre}>{draft.text}</p>
+      <h4 className="mt">候选稿原指令</h4><p className="card mt-sm" style={pre}>{q.text}</p>
+      <p className="sm muted mt">返回写作台后可继续编辑，不会自动发送。</p>
+    </Modal>}
     <select className="select" disabled={busy} aria-label="候选记录" value={r.id} onChange={e => { setResult(undefined); setDraft({ ...draft, review: e.target.value }); choose([]); confirm(undefined) }}>
       {list.map(x => <option key={x.id} value={x.id}>{x.stamp} · {x.request.task} · {x.destination}</option>)}
     </select>

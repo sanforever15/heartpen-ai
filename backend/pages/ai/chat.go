@@ -283,6 +283,7 @@ func (a *AI) ReadThread(project, thread string) ([]AIRun, error) {
 
 type ChatHit struct {
 	ID      string `json:"id"`
+	Chapter string `json:"chapter"`
 	Thread  string `json:"thread"`
 	Task    string `json:"task"`
 	Stamp   string `json:"stamp"`
@@ -311,14 +312,15 @@ func (a *AI) SearchChat(project, chapter, observer, query string, page int) (Cha
 	}
 	// 每轮只列一次，指令优先。仅检索对话中可见的两段文字。
 	rows, err := db.Query(`WITH turns AS (
-		SELECT rowid AS n,id,thread,data->>'$.request.task' AS task,coalesce(data->>'$.stamp','') AS stamp,
+		SELECT rowid AS n,id,chapter,thread,data->>'$.request.task' AS task,coalesce(data->>'$.stamp','') AS stamp,
 		coalesce(data->>'$.request.text','') AS prompt,data->>'$.text' AS reply FROM ai_runs
-		WHERE chapter=?1 AND data->>'$.request.chapterId'=?1 AND data->>'$.request.observer'=?2
+		WHERE (?1='*' OR chapter=?1) AND chapter IN (SELECT id FROM sections)
+		AND data->>'$.request.chapterId'=chapter AND data->>'$.request.observer'=?2
 		AND thread=data->>'$.request.thread' AND thread<>'' AND data->>'$.request.projectId'=?3
 	), hits AS (
 		SELECT *,instr(prompt,?4) AS p,instr(reply,?4) AS r FROM turns
 	)
-	SELECT id,thread,task,stamp,p>0,substr(CASE WHEN p>0 THEN prompt ELSE reply END,
+	SELECT id,chapter,thread,task,stamp,p>0,substr(CASE WHEN p>0 THEN prompt ELSE reply END,
 		max(1,(CASE WHEN p>0 THEN p ELSE r END)-16),length(?4)+40)
 	FROM hits WHERE p>0 OR r>0 ORDER BY n DESC LIMIT ?5 OFFSET ?6`,
 		chapter, observer, project, query, size+1, page*size)
@@ -332,7 +334,7 @@ func (a *AI) SearchChat(project, chapter, observer, query string, page int) (Cha
 			break
 		}
 		var hit ChatHit
-		if err = rows.Scan(&hit.ID, &hit.Thread, &hit.Task, &hit.Stamp, &hit.Prompt, &hit.Excerpt); err != nil {
+		if err = rows.Scan(&hit.ID, &hit.Chapter, &hit.Thread, &hit.Task, &hit.Stamp, &hit.Prompt, &hit.Excerpt); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, hit)

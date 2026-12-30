@@ -55,13 +55,14 @@ func (a *AI) compose(q models.AIRequest, p models.Provider, info *models.AIPrevi
 		return "", errors.New("REV_CONFLICT 章节已变化，请重新预览")
 	}
 	data := map[string]string{}
+	if (q.Task == "润色" || q.Task == "改写") && (q.Selection == nil || !models.HasVisibleText(q.Selection.Text)) {
+		return "", errors.New("请在写作台选中需要修改的正文，不能只选空白")
+	}
 	if q.Selection != nil {
 		if _, _, _, _, e = q.Selection.Locate(c.Blocks); e != nil {
 			return "", e
 		}
 		data["选区"] = q.Selection.Text
-	} else if q.Task == "润色" || q.Task == "改写" {
-		return "", errors.New("请在写作台选择需要修改的内容")
 	}
 	memory := q.Task == "前情摘要" || q.Task == "一致性检查"
 	if memory {

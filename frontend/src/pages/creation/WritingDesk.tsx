@@ -2,7 +2,7 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { Plus, PanelRight, PanelLeft, History } from 'lucide-react'
 import { Modal } from '../../ui'
 import { useApp } from '../../store'
-import { api } from '../../desktop'
+import { api, hasVisibleText } from '../../desktop'
 import { DesktopChatPanel } from '../ai/Chat'
 
 function ChapterPicker({close}:{close:()=>void}){
@@ -122,8 +122,17 @@ function revealSelection(el:HTMLTextAreaElement){
 }
 
 export function DesktopWritingDesk(){
-  const {book,sections,chapter,paras,edit,manual,go,run,flush,busy,composing,showToast,sel,setSel,focus,setFocus,switchChapter,stepDraft,replaceDraft,applyReplacement,saveState,viewChapter,editor:input}=useApp()
+  const {book,sections,chapter,paras,edit,manual,go,run,flush,busy,composing,showToast,sel,setSel,focus,setFocus,switchChapter,
+    stepDraft,replaceDraft,applyReplacement,saveState,viewChapter,editor:input,draft,setDraft,observer}=useApp()
   const [chat,toggle]=useState(true)
+  const instruction=useRef<HTMLTextAreaElement>(null)
+  const canRevise=observer==='作者'&&hasVisibleText(sel?.text??'')
+  const revise=(task:string)=>{
+    if(busy||composing.current||!canRevise)return
+    if(draft.task!==task)setDraft({...draft,task,model:''})
+    toggle(true)
+    requestAnimationFrame(()=>instruction.current?.focus())
+  }
   const [tree,fold]=useState(true)
   const [picking,pick]=useState(false)
   const [searching,search]=useState(false)
@@ -380,7 +389,17 @@ export function DesktopWritingDesk(){
         </div>
       </div>
       <footer className="ed-status wrap">
-        <span className="grow">本章 {Array.from(text.replace(/\s/g,'')).length} 字 · Ctrl + S 保存版本</span>
+        {canRevise?<div className="row gap-sm wrap grow" role="group" aria-label="选区创作">
+          <span>已选 {Array.from(sel.text.replace(/\s/g,'')).length} 字</span>
+          <button className="btn sm" disabled={busy} onClick={()=>revise('改写')}>改写选区</button>
+          <button className="btn sm" disabled={busy} onClick={()=>revise('润色')}>润色选区</button>
+          <button className="btn sm ghost" disabled={busy} onClick={()=>{
+            const el=input.current
+            el.setSelectionRange(el.selectionEnd,el.selectionEnd)
+            setSel(null)
+            el.focus()
+          }}>取消选区</button>
+        </div>:<span className="grow">本章 {Array.from(text.replace(/\s/g,'')).length} 字 · Ctrl + S 保存版本</span>}
         <nav aria-label="章节导航" className="row gap-sm">
           <button className="btn sm" disabled={busy||viewChapter<=1} onClick={()=>switchChapter(sections[viewChapter-2].id)}>上一章</button>
           <span aria-live="polite">{viewChapter} / {sections.length}</span>
@@ -388,7 +407,7 @@ export function DesktopWritingDesk(){
         </nav>
       </footer>
     </section>
-    {chat&&<DesktopChatPanel/>}
+    {chat&&<DesktopChatPanel instructionRef={instruction}/>}
     {picking&&<ChapterPicker close={()=>pick(false)}/>}
     {searching&&<DraftSearch replacing={replacement!==null} close={()=>{search(false);if(!match)setReplacement(null)}}/>}
     {exporting&&<Modal title="导出正文" onClose={()=>send(false)} footer={<button className="btn primary" onClick={()=>run(async()=>{await flush();if(await (scope==='range'?api.ExportRange(book,first,last,md):api.ExportProject(book,scope==='all'?'':chapter.id,md))){send(false);showToast('已导出正文')}})}>选择保存位置</button>}>

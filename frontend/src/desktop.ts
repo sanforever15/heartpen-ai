@@ -1,5 +1,6 @@
 export const api = (globalThis as any).go?.main?.App
 export type Block = {id:string, text:string}
+export const hasVisibleText=(text:string)=>/[\p{L}\p{N}\p{P}\p{S}]/u.test(text)
 export function editBlocks(old:Block[], value:string) {
   const lines=value.split('\n')
   let left=0, end=lines.length, last=old.length

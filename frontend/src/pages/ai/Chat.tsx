@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useRef, useState } from 'react'
 import { FileDiff, Plus, Send, Square } from 'lucide-react'
-import { api } from '../../desktop'
+import { api, hasVisibleText } from '../../desktop'
 import { useApp } from '../../store'
 import { Drawer, Empty, PageHead } from '../../ui'
 import { noteRefs, setNoteRefs } from '../library/selection'
@@ -19,12 +19,12 @@ export function DesktopAI() {
   return <Chat key={key} />
 }
 
-export function DesktopChatPanel() {
+export function DesktopChatPanel({instructionRef}:{instructionRef:RefObject<HTMLTextAreaElement>}) {
   const { book, chapter, observer } = useApp()
-  return chapter && <Chat compact key={[book, chapter.id, observer].join('/')} />
+  return chapter && <Chat compact instructionRef={instructionRef} key={[book, chapter.id, observer].join('/')} />
 }
 
-function Chat({ compact = false }) {
+function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionRef?:RefObject<HTMLTextAreaElement>}) {
   const { go, book, chapter, draft, setDraft, sel, flush, observer = '作者' } = useApp()
   const { defaults, usable } = useModels()
   const [threads, setThreads] = useState<any[]>([])
@@ -41,6 +41,7 @@ function Chat({ compact = false }) {
   const task = observer !== '作者' && draft.task !== '剧情推演' ? '构思' : draft.task || '构思'
   const model = draft.model || defaults[task] || ''
   const memory = memoryPage[task]
+  const needsSelection = (task==='改写'||task==='润色')&&!hasVisibleText(sel?.text??'')
   const codex = usable.find(p=>p.id===model)?.channel==='codex'
   const canUse = usable.some(p => p.id === model)
   const scope = JSON.stringify([book, chapter.id, observer])
@@ -176,8 +177,12 @@ function Chat({ compact = false }) {
       }}>{notes.find(x => x.id === id)?.title || '移除引用'} ×</button>)}</div>}
       <div className="row gap-sm wrap">{tasks.filter(t => observer === '作者' || t === '构思' || t === '剧情推演').map(t =>
         <button className={'chip ' + (t === task ? 'on' : '')} key={t} onClick={() => update({ task: t, model: '' })}>{t}</button>)}</div>
-      <textarea className="textarea" style={{ minHeight: 65 }} aria-label="对话指令" value={draft.text || ''} placeholder={['润色', '改写'].includes(task) ? '请先选中正文，可补充修改要求' : '输入指令，Ctrl + Enter 预览'} onChange={e => update({ text: e.target.value })} onKeyDown={e => {
-        if (!e.nativeEvent.isComposing && e.ctrlKey && e.key === 'Enter' && canUse && !busy && !active) prepare()
+      {needsSelection&&<p className="sm muted" role="status">请在写作台选中需要{task}的正文，不能只选空白。</p>}
+      <textarea ref={instructionRef} className="textarea" style={{ minHeight: 65 }} aria-label="对话指令" value={draft.text || ''} placeholder={needsSelection?'可先填写修改要求':'输入指令，Ctrl + Enter 预览'} onChange={e => update({ text: e.target.value })} onKeyDown={e => {
+        if (!e.nativeEvent.isComposing && e.ctrlKey && e.key === 'Enter') {
+          e.preventDefault()
+          if (canUse && !needsSelection && !busy && !active) prepare()
+        }
       }} />
       <div className="row gap-sm">
         <select className="select" style={{ minWidth: 0 }} aria-label="本轮模型" value={canUse ? model : ''} onChange={e => update({ model: e.target.value })}>
@@ -189,7 +194,7 @@ function Chat({ compact = false }) {
       <div className="row sp">
         {memory ? <button className="btn ghost sm" onClick={()=>go(memory)}>返回智能记忆</button> : observer === '作者' ? <button className="btn ghost sm" onClick={() => go('L05')}>＋ 引用素材</button> : <span className="sm muted">仅使用可见设定</span>}
         {active ? <button className="btn" onClick={() => api.CancelRun(book, active.id).catch(fail)}><Square size={13} />停止</button>
-          : <button className="btn primary" disabled={busy || !canUse} onClick={prepare}><Send size={13} />预览并发送</button>}
+          : <button className="btn primary" disabled={busy || !canUse || needsSelection} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
     </div>
     {proposal&&<OutlineProposal run={proposal} close={()=>setProposal(undefined)} />}

@@ -21,6 +21,7 @@ type AI struct {
 }
 
 type AIRun struct {
+	Accepted    []int            `json:"accepted,omitempty"`
 	Rejected    []int            `json:"rejected,omitempty"`
 	Repeated    []int            `json:"repeated,omitempty"`
 	InOutline   bool             `json:"inOutline"`

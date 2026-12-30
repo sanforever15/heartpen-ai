@@ -658,8 +658,17 @@ func TestUndoAfterEdit(t *testing.T) {
 	testutil.Must(t, e)
 	_, e = db.Exec("INSERT INTO ai_runs(id,data) VALUES(?,?)", r.ID, string(raw))
 	testutil.Must(t, e)
-	c, e = a.ApplyChange(p, r.ID, c.Version, []int{0, 2}, store.NewID())
+	c, e = a.ApplyChange(p, r.ID, c.Version, []int{2, 0}, store.NewID())
 	testutil.Must(t, e)
+	checkAccepted := func() {
+		t.Helper()
+		run, err := a.GetRun(p, r.ID)
+		testutil.Must(t, err)
+		if !slices.Equal(run.Accepted, []int{0, 2}) {
+			t.Fatalf("未保留按原文顺序采纳的首尾两段，得到 %v", run.Accepted)
+		}
+	}
+	checkAccepted()
 	c.Blocks[1].Text = "手改"
 	c, e = a.SaveDraft(p, c.ID, c.Version, c.Blocks, store.NewID())
 	testutil.Must(t, e)
@@ -726,6 +735,7 @@ func TestUndoAfterEdit(t *testing.T) {
 	op := store.NewID()
 	got, e := a.UndoChangeAt(p, r.ID, plan.Version, plan.Snapshot, op)
 	testutil.Must(t, e)
+	checkAccepted()
 	if !slices.Equal(got.Blocks, []store.Block{{ID: "a", Text: "甲"}, {ID: "b", Text: "手改"}, {ID: "c", Text: "丙"}}) {
 		t.Fatal(got)
 	}

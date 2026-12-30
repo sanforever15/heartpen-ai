@@ -31,8 +31,11 @@ export function Candidates({ plot }: { plot: boolean }) {
   const original = q?.selection?.text.split('\n') || []
   const editing = ['改写','润色'].includes(q?.task)
   const grouped = editing && lines.length !== original.length
+  const aligned = editing && !grouped
+  const marked = new Set<number>(r?.applied ? r.accepted : selected)
   const visible = /[\p{L}\p{N}\p{P}\p{S}]/u
-  const blank = (i:number) => editing && !grouped && !visible.test(lines[i]) && visible.test(original[i])
+  const blank = (i:number) => aligned && !visible.test(lines[i]) && visible.test(original[i])
+  const changes = aligned ? remaining.filter(i => lines[i] !== original[i] && visible.test(lines[i])) : []
   const emptyContinuation = q?.task === '续写' && selected.length > 0 && !selected.some(i => visible.test(lines[i] ?? ''))
   const blocked = emptyContinuation || selected.some(blank)
   const fail = e => showToast(String(e))
@@ -158,23 +161,34 @@ export function Candidates({ plot }: { plot: boolean }) {
           </>}
         </div>}
     </section>}
-    {!plot && <div className="grid g2 mt">
+    {!plot && (!aligned || stale) && <div className="grid g2 mt">
       <section className="card"><h4>生成基线 · v{q.version}</h4><p style={pre}>{s?.text || '章末续写'}</p></section>
       <section className="card"><h4>当前稿 · v{chapter.version}</h4><div style={{ ...pre, maxHeight: 240, overflow: 'auto' }}>{current.map(b => b.text).join('\n')}</div></section>
     </div>}
     <section className="card mt">
-      <div className="row sp"><h4>{plot ? '备选分支' : '候选稿'}</h4>
-        {!plot && !r.applied && <button className="btn sm" onClick={() => choose(selected.length === remaining.length ? [] : remaining)}>全选 / 清空</button>}
+      <div className="row gap wrap"><h4 className="grow">{plot ? '备选分支' : aligned ? '逐段对照' : '候选稿'}</h4>
+        {!plot && !r.applied && <>
+          <span className="sm" role="status">已选 {selected.length} / {remaining.length} 段</span>
+          {aligned && <button className="btn sm" disabled={busy || !changes.length} onClick={()=>choose(changes)}>仅选改动段落</button>}
+          <button className="btn sm" disabled={busy} onClick={() => choose(selected.length === remaining.length ? [] : remaining)}>全选 / 清空</button>
+        </>}
+        {!!r.applied && <span className="sm">{r.undone ? '已撤销' : '已采纳'} · {r.accepted ? '采纳时选中 '+marked.size+' / '+lines.length+' 段' : '旧记录未保存逐段采纳范围'}</span>}
       </div>
+      {aligned && !r.applied && <p className="sm muted mt-sm">按生成时的选区逐段对照，未选段落保留原文。仅选改动时会跳过相同、空白和已拒绝的段落。</p>}
       {hasRepeats && <div className="callout warn row gap wrap mt-sm">
         <span className="grow">标记段落与前文有文字重合或内容相似。请核对后决定是否保留。</span>
         <button className="btn sm" disabled={busy} onClick={()=>choose(remaining.filter(i=>!repeated.has(i)))}>仅选未标记段落</button>
       </div>}
-      {lines.map((text, i) => <label key={i} className="fact mt-sm" style={pre}>
+      {lines.map((text, i) => <label key={i} className="fact mt-sm" style={{...pre, background:marked.has(i) && !plot && !r.undone ? 'var(--jade-soft)' : undefined}}>
         {repeated.has(i) && !r.rejected?.includes(i) && <Badge tone="amber">疑似重复</Badge>}
-        <input id={'candidate-'+i} type={plot ? 'radio' : 'checkbox'} disabled={!!r.applied || r.inOutline || r.rejected?.includes(i)} checked={selected.includes(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />
-        <span className="grow">{r.rejected?.includes(i)?<del>已拒绝 · {text}</del>:blank(i)?'空白候选，无法覆盖原文':text}
-          {report?.repeats.filter(m=>m.line===i).map(m=><span key={i} className="sm muted" style={{display:'block'}}>相似前文 · {m.source} 「{m.text}」</span>)}
+        {(!r.applied || r.accepted) && <input id={'candidate-'+i} type={plot ? 'radio' : 'checkbox'} disabled={busy || !!r.applied || r.inOutline || r.rejected?.includes(i)} checked={marked.has(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />}
+        <span className={aligned ? 'grow grid g2' : 'grow'}>
+          {aligned && <span><b className="sm">第 {i+1} 段 · 选区原文</b><br/>{original[i] || '（空行）'}</span>}
+          <span>
+            {aligned && <><b className="sm">候选稿</b> {text===original[i] && <Badge>未改动</Badge>}<br/></>}
+            {r.rejected?.includes(i)?<del>已拒绝 · {text}</del>:blank(i)?'空白候选，无法覆盖原文':text || '（空行）'}
+            {report?.repeats.filter(m=>m.line===i).map(m=><span key={i} className="sm muted" style={{display:'block'}}>相似前文 · {m.source} 「{m.text}」</span>)}
+          </span>
         </span>
       </label>)}
       {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>

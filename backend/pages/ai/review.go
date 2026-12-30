@@ -663,6 +663,8 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 		}
 		applied = op
 		r.Applied = base + 1
+		r.Accepted = slices.Clone(selected)
+		slices.Sort(r.Accepted)
 	}
 	c, e = creation.SaveTx(tx, c.ID, base, blocks, op, source)
 	if e != nil {

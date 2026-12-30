@@ -437,18 +437,29 @@ func (a *AI) SearchChat(project, chapter, observer, query string, page int) (Cha
 	if query == "" || strings.ContainsRune(query, 0) || utf8.RuneCountInString(query) > 64 {
 		return ChatPage{}, errors.New("请输入 1 至 64 个字符的关键词")
 	}
-	return a.chatPage(project, chapter, observer, query, page, false)
+	return a.chatPage(project, chapter, observer, query, page, nil)
 }
 
 func (a *AI) ListChatThreads(project, chapter, observer string, page int) (ChatPage, error) {
-	return a.chatPage(project, chapter, observer, "", page, false)
+	return a.chatPage(project, chapter, observer, "", page, nil)
 }
 
 func (a *AI) ListFavoriteInstructions(project, observer string, page int) (ChatPage, error) {
-	return a.chatPage(project, "*", observer, "", page, true)
+	return a.SearchFavoriteInstructions(project, observer, "", "", page)
 }
 
-func (a *AI) chatPage(project, chapter, observer, query string, page int, favorites bool) (ChatPage, error) {
+func (a *AI) SearchFavoriteInstructions(project, observer, task, query string, page int) (ChatPage, error) {
+	query = strings.TrimSpace(query)
+	if strings.ContainsRune(query, 0) || utf8.RuneCountInString(query) > 64 {
+		return ChatPage{}, errors.New("关键词最多 64 个字符，不能包含空字符")
+	}
+	if task != "" && (models.AITasks[task] == "" || observer != "作者" && task != "构思" && task != "剧情推演") {
+		return ChatPage{}, errors.New("请选择当前视角可用的任务")
+	}
+	return a.chatPage(project, "*", observer, query, page, &task)
+}
+
+func (a *AI) chatPage(project, chapter, observer, query string, page int, favoriteTask *string) (ChatPage, error) {
 	const size = 20
 	out := ChatPage{Items: []ChatHit{}}
 	if project != a.Store.ActiveProject() || chapter == "" || observer == "" || page < 0 || page > math.MaxInt/size {
@@ -468,11 +479,16 @@ func (a *AI) chatPage(project, chapter, observer, query string, page int, favori
 	SELECT id,chapter,thread,data->>'$.request.task',coalesce(data->>'$.stamp',''),1,
 		substr(coalesce(data->>'$.request.text',''),1,40),turns,0
 	FROM latest JOIN ai_runs ON ai_runs.rowid=n ORDER BY n DESC`
-	if favorites {
-		stmt = `SELECT id,chapter,thread,data->>'$.request.task',coalesce(data->>'$.stamp',''),1,
-			substr(data->>'$.request.text',1,80),0,1` + scope + `
+	if favoriteTask != nil {
+		stmt = `WITH favorites AS (
+			SELECT rowid AS n,id,chapter,thread,data->>'$.request.task' AS task,coalesce(data->>'$.stamp','') AS stamp,
+			data->>'$.request.text' AS prompt,data->>'$.favoriteAt' AS saved` + scope + `
 			AND data->>'$.favoriteAt'>0 AND ` + reusableRun + ` AND data->>'$.id'=id
-			ORDER BY data->>'$.favoriteAt' DESC,rowid DESC LIMIT ?4 OFFSET ?5`
+		)
+		SELECT id,chapter,thread,task,stamp,1,substr(prompt,max(1,instr(prompt,?6)-16),80),0,1
+		FROM favorites WHERE (?7='' OR task=?7) AND instr(prompt,?6)>0
+		ORDER BY saved DESC,n DESC LIMIT ?4 OFFSET ?5`
+		args = append(args, query, *favoriteTask)
 	} else if query != "" {
 		// 每轮只列一次，指令优先。仅检索对话中可见的两段文字。
 		stmt = `WITH turns AS (

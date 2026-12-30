@@ -6,9 +6,9 @@ import { Drawer, Empty, Modal, PageHead } from '../../ui'
 import { noteRefs, setNoteRefs } from '../library/selection'
 import { money, tasks, useModels } from '../models/useModels'
 import { pre } from './messageStyle'
-import { OutlineProposal } from './OutlineProposal'
 
 const Candidates = lazy(() => import('./Review'))
+const OutlineProposal = lazy(() => import('./OutlineProposal').then(m=>({default:m.OutlineProposal})))
 const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
 type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string, turns?:number, reusable?:boolean}
 type Instruction = {task:string, text:string, planCount?:number, source?:string, id?:string, favorite?:boolean, archived?:boolean, selection?:{text:string}}
@@ -17,6 +17,7 @@ type ThreadPage = {items:any[], page:number, more:boolean}
 type ChatSearch = {query:string, page:number, all:boolean, target?:ChatHit}
 type ReadingPoint = {id:string, prompt:boolean, fraction:number}
 const emptySearch:ChatSearch = {query:'', page:0, all:false}
+const allFavorites = {query:'', task:'', page:0}
 
 function readingPoint(el:HTMLElement):ReadingPoint|undefined {
   const bounds=el.getBoundingClientRect()
@@ -86,7 +87,10 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const messages = past?.items ?? latest
   const [pending, setPreview] = useState<any>()
   const [recovery,setRecovery] = useState<Instruction>()
-  const [favorites,setFavorites] = useState<ChatPage & {page:number}>()
+  const [favorites,setFavorites] = useState<typeof allFavorites>()
+  const [favoriteResults,setFavoriteResults] = useState<ChatPage>()
+  const favoriteWord = favorites?.query.trim()
+  const availableTasks = tasks.filter(t=>observer==='作者'||t==='构思'||t==='剧情推演')
   const pageInput = useRef<HTMLTextAreaElement>(null)
   const input = instructionRef ?? pageInput
   const [checking, setChecking] = useState(null)
@@ -171,20 +175,26 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     return observer==='作者'?sections[i].title:'第 '+(i+1)+' 章'
   }
 
-  function highlight(text:string) {
-    const at=text.indexOf(keyword)
-    return at<0 ? text : <>{text.slice(0,at)}<mark style={{background:'var(--amber-soft)',color:'var(--accent-d)'}}>{keyword}</mark>{text.slice(at+keyword.length)}</>
+  function highlight(text:string,word=keyword) {
+    const at=word ? text.indexOf(word) : -1
+    return at<0 ? text : <>{text.slice(0,at)}<mark style={{background:'var(--amber-soft)',color:'var(--accent-d)'}}>{word}</mark>{text.slice(at+word.length)}</>
   }
 
-  async function openFavorites(page:number) {
-    setBusy(true)
-    setError('')
-    try {
-      const data=await api.ListFavoriteInstructions(book,observer,page)
-      setFavorites({...data,page})
-    } catch(e){fail(e)}
-    finally{setBusy(false)}
-  }
+  useEffect(()=>{
+    setFavoriteResults(undefined)
+    if(!favorites||recovery)return
+    let live=true
+    const timer=window.setTimeout(()=>{
+      api.SearchFavoriteInstructions(book,observer,favorites.task,favoriteWord,favorites.page)
+        .then((data:ChatPage)=>{
+          if(!live)return
+          if(favorites.page&&!data.items.length)setFavorites({...favorites,page:favorites.page-1})
+          else setFavoriteResults(data)
+        })
+        .catch(e=>{if(live)setFavoriteResults({items:[],more:false,error:String(e)})})
+    },favoriteWord?200:0)
+    return ()=>{live=false;clearTimeout(timer)}
+  },[book,observer,favorites,recovery])
 
   async function toggleFavorite() {
     setBusy(true)
@@ -201,7 +211,6 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     setError('')
     try {
       const original=await api.ReadChatInstruction(book,source,observer,id)
-      setFavorites(undefined)
       setRecovery({...original,source,id})
     } catch(e){fail(e)}
     finally{setBusy(false)}
@@ -210,6 +219,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   function restoreInstruction(text:string) {
     update({task:recovery.task, text, history:false,
       ...(recovery.task==='大纲规划' ? {planCount:recovery.planCount || 3} : {})})
+    setFavorites(undefined)
     setRecovery(undefined)
     setError('')
     requestAnimationFrame(()=>input.current?.focus())
@@ -449,9 +459,9 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         setNoteRefs(book, next)
         setRefs(next)
       }}>{notes.find(x => x.id === id)?.title || '移除引用'} ×</button>)}</div>}
-      <div className="row gap-sm wrap">{tasks.filter(t => observer === '作者' || t === '构思' || t === '剧情推演').map(t =>
+      <div className="row gap-sm wrap">{availableTasks.map(t =>
         <button className={'chip ' + (t === task ? 'on' : '')} key={t} onClick={() => update({ task: t, model: '' })}>{t}</button>)}
-        <button className="chip" disabled={busy||switching||!!active} onClick={()=>openFavorites(0)}><Star size={13}/>常用指令</button>
+        <button className="chip" disabled={busy||switching||!!active} onClick={()=>{setError('');setFavorites(allFavorites)}}><Star size={13}/>常用指令</button>
       </div>
       {needsSelection&&<p className="sm muted" role="status">请在写作台选中需要{task}的正文，不能只选空白。</p>}
       <textarea ref={input} className="textarea" style={{ minHeight: 65 }} aria-label="对话指令" value={draft.text || ''} placeholder={needsSelection?'可先填写修改要求':'输入指令，Ctrl + Enter 预览'} onChange={e => update({ text: e.target.value })} onKeyDown={e => {
@@ -474,17 +484,28 @@ function Chat({ compact, instructionRef, search, setSearch }:{
           : <button className="btn primary" disabled={busy || !canUse || needsSelection} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
     </div>
-    {favorites && <Drawer title="常用指令" sub="本书当前视角 · 按收藏时间从新到旧" onClose={()=>setFavorites(undefined)}
-      footer={(favorites.page>0||favorites.more)&&<>
-        <button className="btn sm" disabled={busy||!favorites.page} onClick={()=>openFavorites(favorites.page-1)}>上一页</button>
+    {favorites && !recovery && <Drawer title="常用指令" sub="本书当前视角 · 按收藏时间从新到旧" onClose={()=>setFavorites(undefined)}
+      footer={(favorites.page>0||favoriteResults?.more)&&<>
+        <button className="btn sm" disabled={busy||!favorites.page} onClick={()=>setFavorites({...favorites,page:favorites.page-1})}>上一页</button>
         <span role="status">第 {favorites.page+1} 页</span>
-        <button className="btn sm" disabled={busy||!favorites.more} onClick={()=>openFavorites(favorites.page+1)}>下一页</button>
+        <button className="btn sm" disabled={busy||!favoriteResults?.more} onClick={()=>setFavorites({...favorites,page:favorites.page+1})}>下一页</button>
       </>}>
       {warning}
-      {!favorites.items.length&&<p className="muted sm">在已完成的对话里点击“复用指令”，再点击“收藏指令”即可加入这里。</p>}
-      <div className="side-list" key={favorites.page}>{favorites.items.map(hit=>
+      <input className="input" type="search" aria-label="搜索常用指令" placeholder="搜索指令全文" value={favorites.query}
+        onChange={e=>setFavorites({...favorites,query:e.target.value,page:0})}/>
+      <div className="row sp mt-sm">
+        <select className="select" style={{width:'auto'}} aria-label="按任务筛选常用指令" value={favorites.task}
+          onChange={e=>setFavorites({...favorites,task:e.target.value,page:0})}>
+          <option value="">全部任务</option>
+          {availableTasks.map(t=><option key={t}>{t}</option>)}
+        </select>
+        {(favorites.query||favorites.task)&&<button className="btn ghost sm" onClick={()=>setFavorites(allFavorites)}>清除筛选</button>}
+      </div>
+      {!favoriteResults?.items.length&&<p role="status" className="muted sm mt">{!favoriteResults?'读取中…':favoriteResults.error||
+        (favoriteWord||favorites.task?'未找到符合条件的常用指令。':'在已完成的对话里点击“复用指令”，再点击“收藏指令”即可加入这里。')}</p>}
+      <div className="side-list mt-sm" key={favorites.page}>{favoriteResults?.items.map(hit=>
         <button key={hit.id} disabled={busy} onClick={()=>reuseInstruction(hit.id,hit.chapter)}>
-          <span className="grow" style={pre}><span className="sm muted">{chapterName(hit.chapter)} · {hit.task}</span><br/>{hit.excerpt}</span>
+          <span className="grow" style={pre}><span className="sm muted">{chapterName(hit.chapter)} · {hit.task}</span><br/>{highlight(hit.excerpt,favoriteWord)}</span>
         </button>)}</div>
     </Drawer>}
     {recovery && <Modal title={recovery.source?'复用'+recovery.task+'指令':'恢复'+recovery.task+'任务'} onClose={()=>setRecovery(undefined)}
@@ -520,7 +541,9 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         <button className="btn primary" onClick={()=>{setChecking(null);go('C03',{selection:true})}}>定位到正文</button></>}>
       <article style={pre}>{sel.text}</article>
     </Drawer>}
-    {proposal&&<OutlineProposal run={proposal} close={()=>setProposal(undefined)} />}
+    {proposal&&<Suspense fallback={<p role="status">正在打开大纲审阅…</p>}>
+      <OutlineProposal run={proposal} close={()=>setProposal(undefined)} />
+    </Suspense>}
     {comparison&&<Drawer title="同一指令 · 模型对照" width={880} onClose={()=>compare(undefined)}>
       <div className="grid g2">{[pair.original,comparison].map(r=><section className="card" key={r.id}><h4 style={pre}>{r.destination}</h4><p style={pre}>{r.text || (!r.error && '生成中…')}</p>{r.error && <p role="status" className="callout warn">{r.error}</p>}</section>)}</div>
     </Drawer>}

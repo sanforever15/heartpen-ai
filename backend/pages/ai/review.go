@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strings"
 	"unicode"
+	"unicode/utf16"
 
 	"heartpen-ai/internal/store"
 	"heartpen-ai/pages/creation"
@@ -94,11 +95,28 @@ func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block
 			if err != nil {
 				return nil, err
 			}
+		} else if s.First != s.Last {
+			// 跨段选区从首段末尾反推起点，末段偏移不变。再核对首尾标识与完整原文。
+			i = slices.IndexFunc(b, func(part store.Block) bool { return part.ID == s.First })
+			head, _, multiline := strings.Cut(s.Text, "\n")
+			if i < 0 || !multiline || !strings.HasSuffix(b[i].Text, head) {
+				return nil, errors.New("REV_CONFLICT 原选区起点已变化，请重新选择")
+			}
+			moved := *s
+			moved.From = 0
+			for _, ch := range strings.TrimSuffix(b[i].Text, head) {
+				moved.From += utf16.RuneLen(ch)
+			}
+			var err error
+			i, j, from, to, err = moved.Locate(b)
+			if err != nil {
+				return nil, err
+			}
 		} else {
 			// 即使原位置仍命中，也可能是作者刚插入的同一段文字。
 			i = slices.IndexFunc(b, func(part store.Block) bool { return part.ID == s.First })
-			if i < 0 || s.First != s.Last || s.Text == "" {
-				return nil, errors.New("REV_CONFLICT 旧选区跨段或已移除，请重新选择")
+			if i < 0 || s.Text == "" {
+				return nil, errors.New("REV_CONFLICT 旧选区已移除，请重新选择")
 			}
 			from = strings.Index(b[i].Text, s.Text)
 			if from < 0 || from != strings.LastIndex(b[i].Text, s.Text) {

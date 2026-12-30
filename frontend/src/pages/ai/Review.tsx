@@ -11,7 +11,7 @@ export function Candidates({ plot }: { plot: boolean }) {
   const { book, chapter, draft, setDraft, go, reload, flush, observer, showToast } = useApp()
   const [list, setList] = useState<any[]>([])
   const [selected, choose] = useState<number[]>([])
-  const [ok, confirm] = useState(false)
+  const [confirmedVersion, confirm] = useState<number>()
   const [impact, setImpact] = useState<any>()
   const [scope, setScope] = useState('')
   const [busy, setBusy] = useState(false)
@@ -68,7 +68,7 @@ export function Candidates({ plot }: { plot: boolean }) {
     try {
       await api.RejectCandidate(book,r.id,indexes)
       setResult(undefined)
-      choose([]); confirm(false); load()
+      choose([]); confirm(undefined); load()
       showToast('已拒绝，原稿未改动')
     } catch (e) { fail(e) }
     finally { setBusy(false) }
@@ -98,7 +98,7 @@ export function Candidates({ plot }: { plot: boolean }) {
       await reload()
       load()
       choose([])
-      confirm(false)
+      confirm(undefined)
       showToast(plot ? '已追加到待审章纲' : undo ? '已创建反向修订' : '已创建采纳修订')
       if (plot) go('C04')
     } catch (e) {
@@ -115,13 +115,23 @@ export function Candidates({ plot }: { plot: boolean }) {
   const s = q.selection
   const first = chapter.blocks.findIndex(b => b.id === s?.first)
   const last = chapter.blocks.findIndex(b => b.id === s?.last)
-  const current = first >= 0 && last >= first ? chapter.blocks.slice(first, last + 1) : chapter.blocks
+  const anchored = first >= 0 && last >= first
+  const showBaseline = !plot && (!aligned || stale)
+  const current = showBaseline ? (anchored ? chapter.blocks.slice(first, last + 1) : chapter.blocks).map(b => b.text).join('\n') : ''
+  const relocating = stale && !r.applied && !plot && !!s
+  const offset = relocating && anchored && s.text ? current.indexOf(s.text) : -1
+  const conflict = relocating && (offset < 0 || offset !== current.lastIndexOf(s.text) || last-first+1 !== original.length)
+  const relocated = relocating && !conflict
   return <>
     <PageHead title={title} desc={plot ? '选择一个分支，仅追加到待审章纲。' : '逐段核对后生成新修订。候选稿不会自动写入事实。'} actions={start} />
-    <select className="select" disabled={busy} aria-label="候选记录" value={r.id} onChange={e => { setResult(undefined); setDraft({ ...draft, review: e.target.value }); choose([]); confirm(false) }}>
+    <select className="select" disabled={busy} aria-label="候选记录" value={r.id} onChange={e => { setResult(undefined); setDraft({ ...draft, review: e.target.value }); choose([]); confirm(undefined) }}>
       {list.map(x => <option key={x.id} value={x.id}>{x.stamp} · {x.request.task} · {x.destination}</option>)}
     </select>
-    {stale && !r.applied && <label className="callout warn mt"><input type="checkbox" checked={ok} onChange={e => confirm(e.target.checked)} />正文已变化。我已核对差异，同意在原段中重新定位唯一未变的选区。选区已改动时请重新生成。</label>}
+    {conflict ? <p className="callout warn mt" role="alert">无法唯一定位原选区，可能已改动、移除或出现重复。请回写作台重新选段生成。</p>
+      : stale && !r.applied && !r.inOutline && <label className="callout warn mt">
+        <input type="checkbox" checked={confirmedVersion === chapter.version} onChange={e => confirm(e.target.checked ? chapter.version : undefined)} />
+        {relocating ? '正文已变化。我已核对下方高亮的原选区，同意按当前位置采纳。' : '正文已变化。我已核对当前稿，同意继续采纳。'}
+      </label>}
     {q.task === '续写' && chapter.outline && <details className="card mt" open>
       <summary>当前章纲{q.skipPlan ? ' · 生成时未引用规划' : ''}</summary>
       <p className="mt-sm" style={{...pre, maxHeight:150, overflow:'auto'}}>{chapter.outline}</p>
@@ -161,9 +171,13 @@ export function Candidates({ plot }: { plot: boolean }) {
           </>}
         </div>}
     </section>}
-    {!plot && (!aligned || stale) && <div className="grid g2 mt">
+    {showBaseline && <div className="grid g2 mt">
       <section className="card"><h4>生成基线 · v{q.version}</h4><p style={pre}>{s?.text || '章末续写'}</p></section>
-      <section className="card"><h4>当前稿 · v{chapter.version}</h4><div style={{ ...pre, maxHeight: 240, overflow: 'auto' }}>{current.map(b => b.text).join('\n')}</div></section>
+      <section className="card"><h4>当前稿 · v{chapter.version}{relocated && (first===last ? ' · 第 '+(first+1)+' 段' : ' · 第 '+(first+1)+' 至 '+(last+1)+' 段')}</h4>
+        <div style={{ ...pre, maxHeight: 240, overflow: 'auto' }}>{relocated
+          ? <>{current.slice(0,offset)}<mark style={{background:'var(--jade-soft)',color:'var(--jade)'}}>{s.text}</mark>{current.slice(offset+s.text.length)}</>
+          : current}</div>
+      </section>
     </div>}
     <section className="card mt">
       <div className="row gap wrap"><h4 className="grow">{plot ? '备选分支' : aligned ? '逐段对照' : '候选稿'}</h4>
@@ -194,7 +208,7 @@ export function Candidates({ plot }: { plot: boolean }) {
       {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>
         {!r.undone && <button className="btn" disabled={busy} onClick={previewUndo}>预览撤销</button>}
       </div> : <div className="row gap wrap">
-        <button className="btn primary" disabled={busy || blocked || !selected.length || grouped && selected.length!==lines.length || stale && !ok} onClick={() => commit()}>{plot ? '加入待审章纲' : selectedRepeats ? '采纳所选段落（含 '+selectedRepeats+' 段疑似重复）' : '采纳所选段落'}</button>
+        <button className="btn primary" disabled={busy || blocked || conflict || !selected.length || grouped && selected.length!==lines.length || stale && confirmedVersion!==chapter.version} onClick={() => commit()}>{plot ? '加入待审章纲' : selectedRepeats ? '采纳所选段落（含 '+selectedRepeats+' 段疑似重复）' : '采纳所选段落'}</button>
         {blocked && <span role="status">{emptyContinuation ? '请至少选择一段含可见文字的续写稿。' : '请取消勾选空白候选，保留对应原文。'}</span>}
         {plot&&observer==='作者'&&!q.refs?.length&&<>
           <button className="btn" disabled={busy||!selected.length||stale} onClick={()=>develop('剧情推演')}>沿此分支推演</button>

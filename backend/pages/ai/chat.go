@@ -295,6 +295,23 @@ type ThreadPage struct {
 	More  bool    `json:"more"`
 }
 
+func (a *AI) ChatThreadForRun(project, chapter, observer, id string) (string, error) {
+	if project != a.Store.ActiveProject() || chapter == "" || chapter == "*" || observer == "" || id == "" {
+		return "", errors.New("请选择当前作品的章节、视角和对话轮次")
+	}
+	db, err := a.Store.Project(project)
+	if err != nil {
+		return "", err
+	}
+	var thread string
+	err = db.QueryRow("SELECT thread FROM ai_runs"+chatWhere+" AND id=?4 AND data->>'$.id'=id",
+		chapter, observer, project, id).Scan(&thread)
+	if err == sql.ErrNoRows {
+		return "", nil
+	}
+	return thread, err
+}
+
 func (a *AI) ReadThreadPage(project, chapter, observer, thread, focus string, page int) (ThreadPage, error) {
 	const size = 30
 	const where = chatWhere + " AND thread=?4"

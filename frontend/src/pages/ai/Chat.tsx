@@ -1,4 +1,4 @@
-import { lazy, type Dispatch, type RefObject, type SetStateAction, Suspense, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, type Dispatch, type RefObject, type SetStateAction, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { FileDiff, Plus, Send, Square } from 'lucide-react'
 import { api, hasVisibleText } from '../../desktop'
 import { useApp } from '../../store'
@@ -16,6 +16,25 @@ type ThreadPage = {items:any[], page:number, more:boolean}
 type ChatSearch = {query:string, page:number, all:boolean, target?:ChatHit}
 type ReadingPoint = {id:string, prompt:boolean, fraction:number}
 const emptySearch:ChatSearch = {query:'', page:0, all:false}
+
+function readingPoint(el:HTMLElement):ReadingPoint|undefined {
+  const bounds=el.getBoundingClientRect()
+  const middle=(bounds.top+bounds.bottom)/2
+  const items=Array.from(el.querySelectorAll<HTMLElement>('.msg'))
+  const item=items.find(m=>m.getBoundingClientRect().bottom>=middle) ?? items[items.length-1]
+  if(!item)return
+  const rect=item.getBoundingClientRect()
+  if(rect.height)return {id:item.dataset.run,prompt:item.classList.contains('user'),
+    fraction:Math.min(1,Math.max(0,(middle-rect.top)/rect.height))}
+}
+
+function savedPoint(key:string):ReadingPoint|undefined {
+  try {
+    const p=JSON.parse(localStorage.getItem(key))
+    if(typeof p?.id==='string' && p.id.length>0 && p.id.length<=100 && typeof p.prompt==='boolean' &&
+      Number.isFinite(p.fraction) && p.fraction>=0 && p.fraction<=1)return p
+  } catch { /* 本机记录不可用时打开最近会话。 */ }
+}
 
 export function DesktopAI() {
   const { page, book, chapter, observer } = useApp()
@@ -89,6 +108,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const codex = usable.find(p=>p.id===model)?.channel==='codex'
   const canUse = usable.some(p => p.id === model)
   const scope = JSON.stringify([book, chapter.id, observer])
+  const positionKey='chat-position:'+scope
   const thread = chosen?.thread ?? (draft.threadScope === scope ? draft.thread : null) ?? recent?.items[0]?.thread ?? ''
   const active = latest.find(r => r.status === 'running')
   const recovery = recoverId && messages.find(r => r.id === recoverId && r.request.thread === thread)?.request
@@ -96,21 +116,24 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const update = patch => setDraft({ ...draft, ...patch })
   const fail = e => setError(String(e))
 
+  useLayoutEffect(()=>{
+    const el=scroll.current
+    const save=()=>{
+      const point=readingPoint(el)
+      if(!point)return
+      try {localStorage.setItem(positionKey,JSON.stringify(point))}
+      catch { /* 记录阅读位置失败不阻止正文保存和退出。 */ }
+    }
+    const off=(window as any).runtime.EventsOn('editor:flush',save)
+    return ()=>{off();save()}
+  },[positionKey])
+
   function switchView() {
     const el=scroll.current
     const bounds=el.getBoundingClientRect()
-    const middle=(bounds.top+bounds.bottom)/2
     const mark=el.querySelector('mark')?.getBoundingClientRect()
     const keepHit=mark && mark.bottom>bounds.top && mark.top<bounds.bottom
-    let point:ReadingPoint
-    // 两个视图的行宽不同，记录屏幕中间的消息及其相对位置。
-    if(!keepHit && (past || el.scrollHeight-el.clientHeight-el.scrollTop>2)){
-      const item=Array.from(el.querySelectorAll<HTMLElement>('.msg')).find(m=>m.getBoundingClientRect().bottom>=middle)
-      if(item){
-        const rect=item.getBoundingClientRect()
-        point={id:item.dataset.run,prompt:item.classList.contains('user'),fraction:Math.max(0,(middle-rect.top)/rect.height)}
-      }
-    }
+    const point=!keepHit && (past || el.scrollHeight-el.clientHeight-el.scrollTop>2) ? readingPoint(el) : undefined
     const chatView={search:keepHit ? search : {...search,target:undefined},point}
     setDraft(current=>({...current,thread:thread||current.thread,threadScope:scope,chatView}))
     go(compact?'A01':'C03')
@@ -176,8 +199,17 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   }, [book])
   useEffect(() => {
     let live = true
-    api.ListChatThreads(book,chapter.id,observer,0)
-      .then(data=>{if(live)setRecent(data)})
+    const point=!chosen && !draft.chatView && draft.threadScope!==scope && !sent ? savedPoint(positionKey) : undefined
+    const restore=point ? api.ChatThreadForRun(book,chapter.id,observer,point.id).catch(()=> '') : ''
+    Promise.all([api.ListChatThreads(book,chapter.id,observer,0),restore])
+      .then(([data,previous])=>{
+        if(!live)return
+        if(previous){
+          resume.current=point
+          setDraft(current=>current.threadScope===scope ? current : {...current,thread:previous,threadScope:scope})
+        }
+        setRecent(data)
+      })
       .catch(e=>{if(live){setRecent({items:[],more:false,error:String(e)});if(compact)fail(e)}})
     return () => { live = false }
   }, [book,chapter.id,observer,sent])
@@ -207,6 +239,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   }
   useEffect(()=>{
     setPast(undefined)
+    if(!thread)return
     const focus=resume.current?.id ?? target?.id
     readHistory(0,focus && !latest.some(r=>r.id===focus) ? focus : '')
     return ()=>{historyRequest.current++;resume.current=undefined}

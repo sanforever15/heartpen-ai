@@ -10,6 +10,7 @@ import { OutlineProposal } from './OutlineProposal'
 
 const Candidates = lazy(() => import('./Review'))
 const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
+type ChatHit = {id:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string}
 
 export function DesktopAI() {
   const { page, book, chapter, observer } = useApp()
@@ -30,6 +31,11 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
   const { go, book, chapter, draft, setDraft, sel, flush, saveState, composing, observer = '作者' } = useApp()
   const { defaults, usable } = useModels()
   const [threads, setThreads] = useState<any[]>([])
+  const [query, setQuery] = useState('')
+  const [page, setPage] = useState(0)
+  const [results, setResults] = useState<{items:ChatHit[], more:boolean, error?:string}>()
+  const [target, setTarget] = useState<ChatHit>()
+  const keyword = query.trim()
   const [messages, setMessages] = useState<any[]>([])
   const [pending, setPreview] = useState<any>()
   const [recoverId, setRecoverId] = useState('')
@@ -60,6 +66,23 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
   const different = recovery?.text && draft.text && recovery.text !== draft.text
   const update = patch => setDraft({ ...draft, ...patch })
   const fail = e => setError(String(e))
+
+  useEffect(()=>{
+    setResults(undefined)
+    if(!keyword)return
+    let live=true
+    const timer=window.setTimeout(()=>{
+      api.SearchChat(book,chapter.id,observer,keyword,page)
+        .then(data=>{if(live)setResults(data)})
+        .catch(e=>{if(live)setResults({items:[],more:false,error:String(e)})})
+    },200)
+    return ()=>{live=false;clearTimeout(timer)}
+  },[book,chapter.id,observer,keyword,page,active?.id])
+
+  function highlight(text:string) {
+    const at=text.indexOf(keyword)
+    return at<0 ? text : <>{text.slice(0,at)}<mark style={{background:'var(--amber-soft)',color:'var(--accent-d)'}}>{keyword}</mark>{text.slice(at+keyword.length)}</>
+  }
 
   function restoreInstruction(text:string) {
     update({task:recovery.task, text, history:false,
@@ -114,7 +137,12 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
     else api.ReadThread(book, thread).then(rows => { if (live) setMessages(rows.filter(visible)) }).catch(fail)
     return () => { live = false; off?.(); clearInterval(timer) }
   }, [book, thread, active?.id])
-  useEffect(() => { if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight }, [messages])
+  useEffect(() => {
+    if (!target && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+  }, [messages])
+  useEffect(() => {
+    if (target) scroll.current?.querySelector('mark')?.scrollIntoView({block:'center'})
+  }, [messages,target])
 
   async function prepare() {
     setBusy(true)
@@ -164,6 +192,7 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
           text: current.text === draft.text ? '' : current.text }))
         setRecall(current => current === recall ? '' : current)
       }
+      setTarget(undefined)
       setMessages(rows => [...rows.filter(x => x.id !== id), r])
       setPreview(null)
     } catch (e) { fail(e) }
@@ -175,10 +204,10 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
     <div className="thread" ref={scroll}>
       {!messages.length && <p className="sm muted">本章对话保存在作品中。每次仅发送预览列出的内容，历史消息不会自动外发。</p>}
       {messages.map(r => <div key={r.id} style={{ display: 'contents' }}>
-        <div className="msg user" style={pre}>{r.request.task} · {r.request.text || '按选定任务生成'}</div>
+        <div className="msg user" style={pre}>{r.request.task} · {target?.id===r.id && target.prompt ? highlight(r.request.text) : r.request.text || '按选定任务生成'}</div>
         <div className="msg ai" style={pre}>
           <div className="xs muted">{r.destination}</div>
-          {r.text}
+          {target?.id===r.id && !target.prompt ? highlight(r.text) : r.text}
           {r.status==='completed'&&!r.request.refs?.length&&!r.rejected?.length&&!r.undone&&!memoryPage[r.request.task]&&r.request.version===chapter.version&&canUse&&model!==r.request.providerId&&
             <div><button className="btn sm mt-sm" disabled={busy||!!active} onClick={()=>alternate(r)}>用当前模型重新预览同一指令</button></div>}
           {!!r.rejected?.length && <p className="sm muted">{r.status==='rejected'?'已拒绝整稿':'已拒绝 '+r.rejected.length+' 段'} · 此轮不再作为历史发送</p>}
@@ -294,10 +323,28 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
     <PageHead title="对话工作区" desc={chapter.title + ' · 与写作台共用当前会话'} actions={<button className="btn" onClick={() => go('C03')}>收回到写作台</button>} />
     <div className="chat-page">
       <aside className="sess">
-        <button className="btn sm" onClick={() => update({ thread: '', threadScope: scope })}><Plus size={14} />新建会话</button>
-        <div className="side-list mt">{threads.map(r => <button key={r.id} className={r.request.thread === thread ? 'on' : ''} onClick={() => update({ thread: r.request.thread, threadScope: scope })}>
+        <button className="btn sm" onClick={() => {setQuery('');setTarget(undefined);update({ thread: '', threadScope: scope })}}><Plus size={14} />新建会话</button>
+        <input className="input mt" type="search" aria-label="搜索本章对话" placeholder="搜索本章指令和回复" value={query}
+          onChange={e=>{setQuery(e.target.value);setTarget(undefined);setPage(0)}} />
+        {keyword ? <>
+          <div className="row sp mt-sm">
+            <span className="sm muted" role="status">{!results?'搜索中…':results.error || (results.items.length?'第 '+(page+1)+' 页':'未找到相关对话')}</span>
+            <button className="btn ghost sm" onClick={()=>{setQuery('');setTarget(undefined)}}>清空</button>
+          </div>
+          <div className="side-list mt-sm">{results?.items.map(hit=>
+            <button key={hit.id} className={target?.id===hit.id?'on':''} aria-current={target?.id===hit.id} disabled={busy} onClick={()=>{
+              setTarget({...hit})
+              update({thread:hit.thread,threadScope:scope})
+            }}>
+              <span className="grow" style={pre}><span className="xs muted">{hit.task} · {hit.prompt?'指令':'回复'} · {hit.stamp}</span><br/>{highlight(hit.excerpt)}</span>
+            </button>)}</div>
+          {(page>0||results?.more) && <div className="row sp mt-sm">
+            <button className="btn sm" disabled={!page} onClick={()=>setPage(page-1)}>上一页</button>
+            <button className="btn sm" disabled={!results?.more} onClick={()=>setPage(page+1)}>下一页</button>
+          </div>}
+        </> : <div className="side-list mt">{threads.map(r => <button key={r.id} className={r.request.thread === thread ? 'on' : ''} onClick={() => update({ thread: r.request.thread, threadScope: scope })}>
           <span>{r.request.task} · {r.request.text.slice(0, 24)}<br /><span className="xs muted">{r.stamp}</span></span>
-        </button>)}</div>
+        </button>)}</div>}
       </aside>
       {panel}
     </div>

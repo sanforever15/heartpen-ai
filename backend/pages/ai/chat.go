@@ -5,8 +5,11 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"math"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
 	"heartpen-ai/internal/store"
@@ -276,6 +279,65 @@ func (a *AI) ListThreads(project string) ([]AIRun, error) {
 
 func (a *AI) ReadThread(project, thread string) ([]AIRun, error) {
 	return a.runs(project, "WHERE thread=? ORDER BY rowid", thread)
+}
+
+type ChatHit struct {
+	ID      string `json:"id"`
+	Thread  string `json:"thread"`
+	Task    string `json:"task"`
+	Stamp   string `json:"stamp"`
+	Prompt  bool   `json:"prompt"`
+	Excerpt string `json:"excerpt"`
+}
+
+type ChatPage struct {
+	Items []ChatHit `json:"items"`
+	More  bool      `json:"more"`
+}
+
+func (a *AI) SearchChat(project, chapter, observer, query string, page int) (ChatPage, error) {
+	const size = 20
+	out := ChatPage{Items: []ChatHit{}}
+	query = strings.TrimSpace(query)
+	if project != a.Store.ActiveProject() || chapter == "" || observer == "" || page < 0 || page > math.MaxInt/size {
+		return out, errors.New("请选择当前作品的章节、视角和有效页码")
+	}
+	if query == "" || strings.ContainsRune(query, 0) || utf8.RuneCountInString(query) > 64 {
+		return out, errors.New("请输入 1 至 64 个字符的关键词")
+	}
+	db, err := a.Store.Project(project)
+	if err != nil {
+		return out, err
+	}
+	// 每轮只列一次，指令优先。仅检索对话中可见的两段文字。
+	rows, err := db.Query(`WITH turns AS (
+		SELECT rowid AS n,id,thread,data->>'$.request.task' AS task,coalesce(data->>'$.stamp','') AS stamp,
+		coalesce(data->>'$.request.text','') AS prompt,data->>'$.text' AS reply FROM ai_runs
+		WHERE chapter=?1 AND data->>'$.request.chapterId'=?1 AND data->>'$.request.observer'=?2
+		AND thread=data->>'$.request.thread' AND thread<>'' AND data->>'$.request.projectId'=?3
+	), hits AS (
+		SELECT *,instr(prompt,?4) AS p,instr(reply,?4) AS r FROM turns
+	)
+	SELECT id,thread,task,stamp,p>0,substr(CASE WHEN p>0 THEN prompt ELSE reply END,
+		max(1,(CASE WHEN p>0 THEN p ELSE r END)-16),length(?4)+40)
+	FROM hits WHERE p>0 OR r>0 ORDER BY n DESC LIMIT ?5 OFFSET ?6`,
+		chapter, observer, project, query, size+1, page*size)
+	if err != nil {
+		return out, err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		if len(out.Items) == size {
+			out.More = true
+			break
+		}
+		var hit ChatHit
+		if err = rows.Scan(&hit.ID, &hit.Thread, &hit.Task, &hit.Stamp, &hit.Prompt, &hit.Excerpt); err != nil {
+			return out, err
+		}
+		out.Items = append(out.Items, hit)
+	}
+	return out, rows.Err()
 }
 
 func (a *AI) ListCandidates(project, chapter string) ([]AIRun, error) {

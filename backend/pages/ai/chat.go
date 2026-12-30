@@ -289,6 +289,7 @@ type ChatHit struct {
 	Stamp   string `json:"stamp"`
 	Prompt  bool   `json:"prompt"`
 	Excerpt string `json:"excerpt"`
+	Turns   int    `json:"turns,omitempty"`
 }
 
 type ChatPage struct {
@@ -297,33 +298,53 @@ type ChatPage struct {
 }
 
 func (a *AI) SearchChat(project, chapter, observer, query string, page int) (ChatPage, error) {
+	query = strings.TrimSpace(query)
+	if query == "" || strings.ContainsRune(query, 0) || utf8.RuneCountInString(query) > 64 {
+		return ChatPage{}, errors.New("请输入 1 至 64 个字符的关键词")
+	}
+	return a.chatPage(project, chapter, observer, query, page)
+}
+
+func (a *AI) ListChatThreads(project, chapter, observer string, page int) (ChatPage, error) {
+	return a.chatPage(project, chapter, observer, "", page)
+}
+
+func (a *AI) chatPage(project, chapter, observer, query string, page int) (ChatPage, error) {
 	const size = 20
 	out := ChatPage{Items: []ChatHit{}}
-	query = strings.TrimSpace(query)
 	if project != a.Store.ActiveProject() || chapter == "" || observer == "" || page < 0 || page > math.MaxInt/size {
 		return out, errors.New("请选择当前作品的章节、视角和有效页码")
-	}
-	if query == "" || strings.ContainsRune(query, 0) || utf8.RuneCountInString(query) > 64 {
-		return out, errors.New("请输入 1 至 64 个字符的关键词")
 	}
 	db, err := a.Store.Project(project)
 	if err != nil {
 		return out, err
 	}
-	// 每轮只列一次，指令优先。仅检索对话中可见的两段文字。
-	rows, err := db.Query(`WITH turns AS (
-		SELECT rowid AS n,id,chapter,thread,data->>'$.request.task' AS task,coalesce(data->>'$.stamp','') AS stamp,
-		coalesce(data->>'$.request.text','') AS prompt,data->>'$.text' AS reply FROM ai_runs
-		WHERE (?1='*' OR chapter=?1) AND chapter IN (SELECT id FROM sections)
+	const scope = ` FROM ai_runs WHERE (?1='*' OR chapter=?1) AND chapter IN (SELECT id FROM sections)
 		AND data->>'$.request.chapterId'=chapter AND data->>'$.request.observer'=?2
-		AND thread=data->>'$.request.thread' AND thread<>'' AND data->>'$.request.projectId'=?3
-	), hits AS (
-		SELECT *,instr(prompt,?4) AS p,instr(reply,?4) AS r FROM turns
+		AND thread=data->>'$.request.thread' AND thread<>'' AND data->>'$.request.projectId'=?3`
+	args := []any{chapter, observer, project, size + 1, page * size}
+	// 先按会话分页，再读取每个会话最后一轮的指令摘要。
+	stmt := `WITH latest AS (
+		SELECT max(rowid) AS n,count(*) AS turns` + scope + `
+		GROUP BY chapter,thread ORDER BY n DESC LIMIT ?4 OFFSET ?5
 	)
-	SELECT id,chapter,thread,task,stamp,p>0,substr(CASE WHEN p>0 THEN prompt ELSE reply END,
-		max(1,(CASE WHEN p>0 THEN p ELSE r END)-16),length(?4)+40)
-	FROM hits WHERE p>0 OR r>0 ORDER BY n DESC LIMIT ?5 OFFSET ?6`,
-		chapter, observer, project, query, size+1, page*size)
+	SELECT id,chapter,thread,data->>'$.request.task',coalesce(data->>'$.stamp',''),1,
+		substr(coalesce(data->>'$.request.text',''),1,40),turns
+	FROM latest JOIN ai_runs ON ai_runs.rowid=n ORDER BY n DESC`
+	if query != "" {
+		// 每轮只列一次，指令优先。仅检索对话中可见的两段文字。
+		stmt = `WITH turns AS (
+			SELECT rowid AS n,id,chapter,thread,data->>'$.request.task' AS task,coalesce(data->>'$.stamp','') AS stamp,
+			coalesce(data->>'$.request.text','') AS prompt,data->>'$.text' AS reply` + scope + `
+		), hits AS (
+			SELECT *,instr(prompt,?6) AS p,instr(reply,?6) AS r FROM turns
+		)
+		SELECT id,chapter,thread,task,stamp,p>0,substr(CASE WHEN p>0 THEN prompt ELSE reply END,
+			max(1,(CASE WHEN p>0 THEN p ELSE r END)-16),length(?6)+40),0
+		FROM hits WHERE p>0 OR r>0 ORDER BY n DESC LIMIT ?4 OFFSET ?5`
+		args = append(args, query)
+	}
+	rows, err := db.Query(stmt, args...)
 	if err != nil {
 		return out, err
 	}
@@ -334,7 +355,7 @@ func (a *AI) SearchChat(project, chapter, observer, query string, page int) (Cha
 			break
 		}
 		var hit ChatHit
-		if err = rows.Scan(&hit.ID, &hit.Chapter, &hit.Thread, &hit.Task, &hit.Stamp, &hit.Prompt, &hit.Excerpt); err != nil {
+		if err = rows.Scan(&hit.ID, &hit.Chapter, &hit.Thread, &hit.Task, &hit.Stamp, &hit.Prompt, &hit.Excerpt, &hit.Turns); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, hit)

@@ -10,7 +10,8 @@ import { OutlineProposal } from './OutlineProposal'
 
 const Candidates = lazy(() => import('./Review'))
 const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
-type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string}
+type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string, turns?:number}
+type ChatPage = {items:ChatHit[], more:boolean, error?:string}
 type ChatSearch = {query:string, page:number, all:boolean, target?:ChatHit}
 const emptySearch:ChatSearch = {query:'', page:0, all:false}
 
@@ -40,12 +41,16 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
 }) {
   const { go, book, chapter, sections, switchChapter, busy:switching, draft, setDraft, sel, flush, saveState, composing, observer = '作者' } = useApp()
   const { defaults, usable } = useModels()
-  const [threads, setThreads] = useState<any[]>([])
+  const [recent,setRecent] = useState<ChatPage>()
+  const [otherPage,setOtherPage] = useState<ChatPage>()
+  const [sent,setSent] = useState('')
   const {query,page,all} = search
-  const target = search.target?.chapter===chapter.id ? search.target : undefined
+  const chosen = search.target?.chapter===chapter.id ? search.target : undefined
   const rangeName = all ? '全书' : '本章'
-  const [results, setResults] = useState<{items:ChatHit[], more:boolean, error?:string}>()
   const keyword = query.trim()
+  const target = keyword ? chosen : undefined
+  const firstPage = !keyword && !all && !page
+  const results = firstPage ? recent : otherPage
   const [messages, setMessages] = useState<any[]>([])
   const [pending, setPreview] = useState<any>()
   const [recoverId, setRecoverId] = useState('')
@@ -70,7 +75,7 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   const codex = usable.find(p=>p.id===model)?.channel==='codex'
   const canUse = usable.some(p => p.id === model)
   const scope = JSON.stringify([book, chapter.id, observer])
-  const thread = target?.thread ?? (draft.threadScope === scope ? draft.thread : null) ?? threads[0]?.request.thread ?? ''
+  const thread = chosen?.thread ?? (draft.threadScope === scope ? draft.thread : null) ?? recent?.items[0]?.thread ?? ''
   const active = messages.find(r => r.status === 'running')
   const recovery = recoverId && messages.find(r => r.id === recoverId && r.request.thread === thread)?.request
   const different = recovery?.text && draft.text && recovery.text !== draft.text
@@ -79,22 +84,24 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
 
   useEffect(()=>{
     if(switching || !search.target)return
-    if(!target)setSearch({query,page,all})
-    else if(draft.thread!==target.thread || draft.threadScope!==scope)
-      setDraft(current=>({...current,thread:target.thread,threadScope:scope}))
+    if(!chosen)setSearch({query,page,all})
+    else if(draft.thread!==chosen.thread || draft.threadScope!==scope)
+      setDraft(current=>({...current,thread:chosen.thread,threadScope:scope}))
   },[search.target,scope,switching])
 
   useEffect(()=>{
-    setResults(undefined)
-    if(!keyword)return
+    setOtherPage(undefined)
+    if(firstPage)return
     let live=true
     const timer=window.setTimeout(()=>{
-      api.SearchChat(book,all?'*':chapter.id,observer,keyword,page)
-        .then(data=>{if(live)setResults(data)})
-        .catch(e=>{if(live)setResults({items:[],more:false,error:String(e)})})
-    },200)
+      const chapterId=all?'*':chapter.id
+      const request=keyword ? api.SearchChat(book,chapterId,observer,keyword,page)
+        : api.ListChatThreads(book,chapterId,observer,page)
+      request.then(data=>{if(live)setOtherPage(data)})
+        .catch(e=>{if(live)setOtherPage({items:[],more:false,error:String(e)})})
+    },keyword?200:0)
     return ()=>{live=false;clearTimeout(timer)}
-  },[book,chapter.id,observer,keyword,page,all,active?.id])
+  },[book,chapter.id,observer,keyword,page,all,keyword && active?.id,sent])
 
   function chapterName(id:string) {
     const i=sections.findIndex(s=>s.id===id)
@@ -132,11 +139,11 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   }, [book])
   useEffect(() => {
     let live = true
-    api.ListThreads(book).then(rows => {
-      if (live) setThreads(rows.filter(r => r.request.observer === observer && r.request.chapterId === chapter.id))
-    }).catch(fail)
+    api.ListChatThreads(book,chapter.id,observer,0)
+      .then(data=>{if(live)setRecent(data)})
+      .catch(e=>{if(live){setRecent({items:[],more:false,error:String(e)});if(compact)fail(e)}})
     return () => { live = false }
-  }, [book, observer, active?.id, messages.length])
+  }, [book,chapter.id,observer,sent])
 
   useEffect(() => {
     let live = true
@@ -215,7 +222,8 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
           text: current.text === draft.text ? '' : current.text }))
         setRecall(current => current === recall ? '' : current)
       }
-      if(target)setSearch(current=>current.target===target ? {...current,target:undefined} : current)
+      setSent(id)
+      setSearch?.(current=>current.target===chosen ? {...current,target:undefined,page:current.query.trim()?current.page:0} : current)
       setMessages(rows => [...rows.filter(x => x.id !== id), r])
       setPreview(null)
     } catch (e) { fail(e) }
@@ -342,6 +350,9 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
     </Drawer>}
   </aside>
   if (compact) return panel
+  const listTitle = keyword ? '搜索结果' : rangeName+'会话'
+  const emptyText = keyword ? '未找到相关对话' : rangeName+'暂无会话'
+  const listStatus = !results ? '加载中…' : results.error || (results.items.length ? listTitle+' · 第 '+(page+1)+' 页' : emptyText)
   return <>
     <PageHead title="对话工作区" desc={chapterName(chapter.id) + ' · 与写作台共用当前会话'} actions={<button className="btn" onClick={() => go('C03')}>收回到写作台</button>} />
     <div className="chat-page">
@@ -350,26 +361,26 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
         <input className="input mt" type="search" aria-label={'搜索'+rangeName+'对话'} placeholder={'搜索'+rangeName+'指令和回复'} value={query}
           onChange={e=>setSearch({query:e.target.value,page:0,all})} />
         <label className="check sm mt-sm"><input type="checkbox" checked={all}
-          onChange={e=>setSearch({query,page:0,all:e.target.checked})}/>搜索全书</label>
-        {keyword ? <>
-          <div className="row sp mt-sm">
-            <span className="sm muted" role="status">{!results?'搜索中…':results.error || (results.items.length?'第 '+(page+1)+' 页':'未找到相关对话')}</span>
-            <button className="btn ghost sm" onClick={()=>setSearch({...emptySearch,all})}>清空</button>
-          </div>
-          <div className="side-list mt-sm">{results?.items.map(hit=>
-            <button key={hit.id} className={target?.id===hit.id?'on':''} aria-current={target?.id===hit.id} disabled={busy||switching} onClick={()=>{
-              setSearch({...search,target:{...hit}})
-              if(hit.chapter!==chapter.id)switchChapter(hit.chapter)
-            }}>
-              <span className="grow" style={pre}>{all&&<><b>{chapterName(hit.chapter)}</b><br/></>}<span className="xs muted">{hit.task} · {hit.prompt?'指令':'回复'} · {hit.stamp}</span><br/>{highlight(hit.excerpt)}</span>
-            </button>)}</div>
-          {(page>0||results?.more) && <div className="row sp mt-sm">
-            <button className="btn sm" disabled={!page} onClick={()=>setSearch({...search,page:page-1})}>上一页</button>
-            <button className="btn sm" disabled={!results?.more} onClick={()=>setSearch({...search,page:page+1})}>下一页</button>
-          </div>}
-        </> : <div className="side-list mt">{threads.map(r => <button key={r.id} className={r.request.thread === thread ? 'on' : ''} onClick={() => update({ thread: r.request.thread, threadScope: scope })}>
-          <span>{r.request.task} · {r.request.text.slice(0, 24)}<br /><span className="xs muted">{r.stamp}</span></span>
-        </button>)}</div>}
+          onChange={e=>setSearch({query,page:0,all:e.target.checked})}/>全书范围</label>
+        <div className="row sp mt-sm">
+          <span className="sm muted" role="status">{listStatus}</span>
+          {query && <button className="btn ghost sm" onClick={()=>setSearch({...emptySearch,all})}>清空</button>}
+        </div>
+        <div className="side-list mt-sm">{results?.items.map(hit=>{
+          const current=keyword ? target?.id===hit.id : hit.chapter===chapter.id && hit.thread===thread
+          return <button key={hit.id} className={current?'on':''} aria-current={current} disabled={busy||switching} onClick={()=>{
+            setSearch({...search,target:{...hit}})
+            if(hit.chapter!==chapter.id)switchChapter(hit.chapter)
+          }}>
+            <span className="grow" style={pre}>{all&&<><b>{chapterName(hit.chapter)}</b><br/></>}
+              <span className="xs muted">{hit.task} · {hit.turns ? hit.turns+' 轮' : hit.prompt?'指令':'回复'} · {hit.stamp}</span><br/>
+              {keyword ? highlight(hit.excerpt) : hit.excerpt || '按选定任务生成'}</span>
+          </button>
+        })}</div>
+        {(page>0||results?.more) && <div className="row sp mt-sm">
+          <button className="btn sm" disabled={!page} onClick={()=>setSearch({...search,page:page-1})}>上一页</button>
+          <button className="btn sm" disabled={!results?.more} onClick={()=>setSearch({...search,page:page+1})}>下一页</button>
+        </div>}
       </aside>
       {panel}
     </div>

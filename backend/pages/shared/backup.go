@@ -275,6 +275,9 @@ const recordLimit = 96 << 20
 type backupRow struct {
 	Table  string
 	Fields []any
+	// 保留原有会话字段顺序，旧程序可忽略附加的收藏信息。
+	FavoriteAt int64 `json:",omitempty"`
+	PlanCount  int64 `json:",omitempty"`
 }
 
 var extendedTables = []string{"catalog_entries", "sources", "grants", "notes", "note_sources", "ai_runs"}
@@ -307,7 +310,9 @@ func ExtendedArchive(a *Shared, id string) ([]byte, string, error) {
 		"grants":       `SELECT source_id,json_object('holder',json_extract(rights,'$.holder'),'basis',json_extract(rights,'$.basis'),'expires',json_extract(rights,'$.expires')) FROM grants WHERE source_id IN transferable`,
 		"notes":        "SELECT * FROM notes WHERE id IN transferable_notes",
 		"note_sources": "SELECT * FROM note_sources WHERE note_id IN transferable_notes",
-		"ai_runs": `SELECT thread,chapter,json_extract(data,'$.request.task'),json_extract(data,'$.request.text'),json_extract(data,'$.request.observer'),stamp,text,coalesce(json_extract(data,'$.rejected'),'[]') FROM
+		"ai_runs": `SELECT thread,chapter,json_extract(data,'$.request.task'),json_extract(data,'$.request.text'),json_extract(data,'$.request.observer'),stamp,text,coalesce(json_extract(data,'$.rejected'),'[]'),
+		CASE WHEN data->>'$.status' IN ('completed','archived') THEN coalesce(data->>'$.favoriteAt',0) ELSE 0 END,
+		coalesce(data->>'$.request.planCount',0) FROM
 		(SELECT rowid,thread,chapter,data,json_extract(data,'$.stamp') stamp,json_extract(data,'$.text') text FROM ai_runs)
 		WHERE json_extract(data,'$.status') IN ('completed','archived','rejected') AND coalesce(json_array_length(data,'$.request.refs'),0)=0 ORDER BY rowid`,
 	}
@@ -335,6 +340,7 @@ func ExtendedArchive(a *Shared, id string) ([]byte, string, error) {
 		return nil, "", e
 	}
 	var excluded []string
+	saved := 0
 	for _, name := range slices.Concat(tables, extendedTables) {
 		query := queries[name]
 		if query == "" {
@@ -343,7 +349,24 @@ func ExtendedArchive(a *Shared, id string) ([]byte, string, error) {
 		included := 0
 		e = walkArchiveRows(tx, query, func(fields []any) error {
 			included++
-			return put(backupRow{name, fields})
+			row := backupRow{Table: name, Fields: fields}
+			if name == "ai_runs" {
+				row.Fields = fields[:8]
+				at, ok := fields[8].(int64)
+				if !ok || at < 0 {
+					return errors.New("指令收藏时间无效")
+				}
+				if at > 0 {
+					row.FavoriteAt = at
+					if fields[2] == "大纲规划" {
+						if row.PlanCount, ok = fields[9].(int64); !ok {
+							return errors.New("收藏指令规划章数无效")
+						}
+					}
+					saved++
+				}
+			}
+			return put(row)
 		})
 		if e != nil {
 			return nil, "", e
@@ -364,7 +387,15 @@ func ExtendedArchive(a *Shared, id string) ([]byte, string, error) {
 	}
 	data := buf.Bytes()
 	copy(data, fmt.Sprintf("%x\n", sha256.Sum256(data[65:])))
-	return data, "已排除 " + strings.Join(excluded, "、"), nil
+	report := "已排除 " + strings.Join(excluded, "、")
+	var total int
+	if e = tx.QueryRow("SELECT count(*) FROM ai_runs WHERE data->>'$.favoriteAt'>0").Scan(&total); e != nil {
+		return nil, "", e
+	}
+	if total > 0 {
+		report += fmt.Sprintf("。常用指令保留 %d 条，排除 %d 条", saved, total-saved)
+	}
+	return data, report, nil
 }
 
 func restoreExtended(tx *sql.Tx, scan *bufio.Scanner, tables []string) error {
@@ -377,6 +408,9 @@ func restoreExtended(tx *sql.Tx, scan *bufio.Scanner, tables []string) error {
 		var r backupRow
 		if json.Unmarshal(scan.Bytes(), &r) != nil || (!slices.Contains(tables, r.Table) && !slices.Contains(extendedTables, r.Table)) {
 			return errors.New("压缩备份记录无效")
+		}
+		if r.Table != "ai_runs" && (r.FavoriteAt != 0 || r.PlanCount != 0) {
+			return errors.New("收藏信息须属于对话记录")
 		}
 		switch r.Table {
 		case "grants":
@@ -411,6 +445,19 @@ func restoreExtended(tx *sql.Tx, scan *bufio.Scanner, tables []string) error {
 			}
 			request := models.AIRequest{ProjectID: book, Thread: threads[f[0]], ChapterID: f[1], Task: f[2], Text: f[3], Observer: f[4]}
 			run := ai.AIRun{ID: store.NewID(), Request: request, Stamp: f[5], Text: f[6], Status: "archived"}
+			if r.FavoriteAt < 0 || r.PlanCount < 0 || r.PlanCount > 30 ||
+				r.PlanCount != 0 && (request.Task != "大纲规划" || r.FavoriteAt == 0) {
+				return errors.New("收藏时间或规划章数无效")
+			}
+			if r.FavoriteAt > 0 {
+				if !models.HasVisibleText(request.Text) || len(request.Text) > 64000 ||
+					request.Observer != "作者" && request.Task != "构思" && request.Task != "剧情推演" {
+					return errors.New("收藏指令内容或视角无效")
+				}
+				run.FavoriteAt = r.FavoriteAt
+				run.ImportedFavorite = true
+				run.Request.PlanCount = int(r.PlanCount)
+			}
 			if len(r.Fields) == 8 {
 				if json.Unmarshal([]byte(f[7]), &run.Rejected) != nil {
 					return errors.New("会话拒绝记录无效")

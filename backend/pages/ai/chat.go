@@ -24,23 +24,24 @@ type AI struct {
 }
 
 type AIRun struct {
-	FavoriteAt  int64            `json:"favoriteAt,omitempty"`
-	Accepted    []int            `json:"accepted,omitempty"`
-	Rejected    []int            `json:"rejected,omitempty"`
-	Repeated    []int            `json:"repeated,omitempty"`
-	InOutline   bool             `json:"inOutline"`
-	ID          string           `json:"id"`
-	Request     models.AIRequest `json:"request"`
-	Destination string           `json:"destination"`
-	Stamp       string           `json:"stamp"`
-	Text        string           `json:"text"`
-	Status      string           `json:"status"`
-	Error       string           `json:"error"`
-	Seq         int              `json:"seq"`
-	Applied     int              `json:"applied"`
-	Undone      bool             `json:"undone"`
-	Scope       string           `json:"scope"`
-	HistoryIDs  []string         `json:"historyIds"`
+	ImportedFavorite bool             `json:"importedFavorite,omitempty"`
+	FavoriteAt       int64            `json:"favoriteAt,omitempty"`
+	Accepted         []int            `json:"accepted,omitempty"`
+	Rejected         []int            `json:"rejected,omitempty"`
+	Repeated         []int            `json:"repeated,omitempty"`
+	InOutline        bool             `json:"inOutline"`
+	ID               string           `json:"id"`
+	Request          models.AIRequest `json:"request"`
+	Destination      string           `json:"destination"`
+	Stamp            string           `json:"stamp"`
+	Text             string           `json:"text"`
+	Status           string           `json:"status"`
+	Error            string           `json:"error"`
+	Seq              int              `json:"seq"`
+	Applied          int              `json:"applied"`
+	Undone           bool             `json:"undone"`
+	Scope            string           `json:"scope"`
+	HistoryIDs       []string         `json:"historyIds"`
 }
 
 func (a *AI) StartRun(id, token, op string) (string, error) {
@@ -358,7 +359,11 @@ type ChatInstruction struct {
 	Text      string `json:"text"`
 	PlanCount int    `json:"planCount,omitempty"`
 	Favorite  bool   `json:"favorite,omitempty"`
+	Archived  bool   `json:"archived,omitempty"`
 }
+
+// 归档回复保留只读状态，仅允许取回备份时收藏过的指令。
+const reusableRun = `(data->>'$.status'='completed' OR (data->>'$.status'='archived' AND data->>'$.importedFavorite'=1))`
 
 func (a *AI) ReadChatInstruction(project, chapter, observer, id string) (ChatInstruction, error) {
 	var q ChatInstruction
@@ -370,9 +375,10 @@ func (a *AI) ReadChatInstruction(project, chapter, observer, id string) (ChatIns
 		return q, err
 	}
 	err = db.QueryRow(`SELECT data->>'$.request.task',coalesce(data->>'$.request.text',''),
-		coalesce(data->>'$.request.planCount',0),coalesce(data->>'$.favoriteAt',0)>0 FROM ai_runs`+chatWhere+`
-		AND id=?4 AND data->>'$.id'=id AND data->>'$.status'='completed'`,
-		chapter, observer, project, id).Scan(&q.Task, &q.Text, &q.PlanCount, &q.Favorite)
+		coalesce(data->>'$.request.planCount',0),coalesce(data->>'$.favoriteAt',0)>0,
+		data->>'$.status'='archived' FROM ai_runs`+chatWhere+`
+		AND id=?4 AND data->>'$.id'=id AND `+reusableRun,
+		chapter, observer, project, id).Scan(&q.Task, &q.Text, &q.PlanCount, &q.Favorite, &q.Archived)
 	if err != nil && err != sql.ErrNoRows {
 		return ChatInstruction{}, err
 	}
@@ -398,7 +404,7 @@ func (a *AI) SetInstructionFavorite(project, chapter, observer, id string, favor
 	}
 	result, err := db.Exec(`UPDATE ai_runs SET data=CASE WHEN ?5=0 THEN json_remove(data,'$.favoriteAt')
 		ELSE json_set(data,'$.favoriteAt',?5) END`+chatWhere+`
-		AND id=?4 AND data->>'$.id'=id AND data->>'$.status'='completed'
+		AND id=?4 AND data->>'$.id'=id AND `+reusableRun+`
 		AND (SELECT status FROM project_meta)='在写'`, chapter, observer, project, id, stamp)
 	if err != nil {
 		return err
@@ -465,19 +471,19 @@ func (a *AI) chatPage(project, chapter, observer, query string, page int, favori
 	if favorites {
 		stmt = `SELECT id,chapter,thread,data->>'$.request.task',coalesce(data->>'$.stamp',''),1,
 			substr(data->>'$.request.text',1,80),0,1` + scope + `
-			AND data->>'$.favoriteAt'>0 AND data->>'$.status'='completed' AND data->>'$.id'=id
+			AND data->>'$.favoriteAt'>0 AND ` + reusableRun + ` AND data->>'$.id'=id
 			ORDER BY data->>'$.favoriteAt' DESC,rowid DESC LIMIT ?4 OFFSET ?5`
 	} else if query != "" {
 		// 每轮只列一次，指令优先。仅检索对话中可见的两段文字。
 		stmt = `WITH turns AS (
 			SELECT rowid AS n,id,chapter,thread,data->>'$.request.task' AS task,coalesce(data->>'$.stamp','') AS stamp,
 			coalesce(data->>'$.request.text','') AS prompt,data->>'$.text' AS reply,
-			data->>'$.status' AS status` + scope + `
+			` + reusableRun + ` AS can_reuse` + scope + `
 		), hits AS (
 			SELECT *,instr(prompt,?6) AS p,instr(reply,?6) AS r FROM turns
 		)
 		SELECT id,chapter,thread,task,stamp,p>0,substr(CASE WHEN p>0 THEN prompt ELSE reply END,
-			max(1,(CASE WHEN p>0 THEN p ELSE r END)-16),length(?6)+40),0,status IS 'completed' AND trim(prompt)<>''
+			max(1,(CASE WHEN p>0 THEN p ELSE r END)-16),length(?6)+40),0,coalesce(can_reuse,0) AND trim(prompt)<>''
 		FROM hits WHERE p>0 OR r>0 ORDER BY n DESC LIMIT ?4 OFFSET ?5`
 		args = append(args, query)
 	}

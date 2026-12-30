@@ -11,7 +11,7 @@ import { OutlineProposal } from './OutlineProposal'
 const Candidates = lazy(() => import('./Review'))
 const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
 type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string, turns?:number, reusable?:boolean}
-type Instruction = {task:string, text:string, planCount?:number, source?:string, id?:string, favorite?:boolean, selection?:{text:string}}
+type Instruction = {task:string, text:string, planCount?:number, source?:string, id?:string, favorite?:boolean, archived?:boolean, selection?:{text:string}}
 type ChatPage = {items:ChatHit[], more:boolean, error?:string}
 type ThreadPage = {items:any[], page:number, more:boolean}
 type ChatSearch = {query:string, page:number, all:boolean, target?:ChatHit}
@@ -405,11 +405,11 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       {!messages.length && <p className="sm muted">本章对话保存在作品中。每次仅发送预览列出的内容，历史消息不会自动外发。</p>}
       {messages.map(r => <div key={r.id} style={{ display: 'contents' }}>
         <div className="msg user" data-run={r.id} style={pre}>{r.request.task} · {target?.id===r.id && target.prompt ? highlight(r.request.text) : r.request.text || '按选定任务生成'}
-          {r.status==='completed'&&hasVisibleText(r.request.text||'')&&
+          {(r.status==='completed'||r.importedFavorite)&&hasVisibleText(r.request.text||'')&&
             <button className="btn ghost sm" disabled={busy||switching||!!active} onClick={()=>reuseInstruction(r.id,chapter.id)}>复用指令</button>}
         </div>
         <div className="msg ai" data-run={r.id} style={pre}>
-          <div className="xs muted">{r.destination}</div>
+          <div className="xs muted">{r.status==='archived'?'来自备份 · 回复仅供查阅':r.destination}</div>
           {target?.id===r.id && !target.prompt ? highlight(r.text) : r.text}
           {r.status==='completed'&&!r.request.refs?.length&&!r.rejected?.length&&!r.undone&&!memoryPage[r.request.task]&&r.request.version===chapter.version&&canUse&&model!==r.request.providerId&&
             <div><button className="btn sm mt-sm" disabled={busy||!!active} onClick={()=>alternate(r)}>用当前模型重新预览同一指令</button></div>}
@@ -500,6 +500,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
           <Star size={14} fill={recovery.favorite?'currentColor':'none'}/>{recovery.favorite?'取消收藏':'收藏指令'}
         </button>
       </div>}
+      {recovery.archived&&<p className="callout warn mt-sm">这条指令来自扩展备份。请核对内容后再填入，原回复仅供查阅。</p>}
       {draft.text && <><h4>当前未发送的指令</h4><p className="card mt-sm" style={pre}>{draft.text}</p></>}
       <h4 className="mt">原指令</h4><p className="card mt-sm" style={pre}>{recovery.text || '原任务没有附加指令，将保留当前输入。'}</p>
       {observer==='作者' && recovery.selection && <details className="mt-sm">

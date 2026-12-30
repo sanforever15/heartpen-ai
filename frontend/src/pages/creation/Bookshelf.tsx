@@ -64,7 +64,7 @@ export function DesktopBookshelf(){
     {importing&&<Import onClose={()=>choose(false)}/>}
     {backup&&<Modal title="备份与恢复" onClose={()=>back(false)} footer={<button className="btn primary" onClick={()=>run(async()=>{const p=await api.RestoreBackup();if(p.id){back(false);await openBook(p.id)}})}>从备份恢复为新作品</button>}>
       <p className="callout info">普通备份包含章节、修订、人物、设定、关系和记忆，最多 128 MiB。两种备份均不含模型密钥，文件未加密，请妥善保管。</p>
-      <p className="sm mt">扩展备份另含书目、允许本地处理和导出的有效素材、未引用素材的已完成对话。恢复后素材须重新授权，对话仅供查阅。压缩前最多 512 MiB，单条记录最多 96 MiB。</p>
+      <p className="sm mt">扩展备份另含书目、允许本地处理和导出的有效素材、未引用素材的已完成对话及其收藏指令。恢复后素材须重新授权，收藏指令可核对后复用，原回复仅供查阅。压缩前最多 512 MiB，单条记录最多 96 MiB。</p>
       <p role="status" className="sm mt">{report}</p>
       <button className="btn" onClick={()=>run(async()=>{const p=await api.VerifyBackup();if(p.id)showToast('备份试恢复成功，书架未变更')})}>仅校验备份</button>
       {books.filter(b=>b.status!=='异常').map(p=><div className="row gap mt wrap" key={p.id}>

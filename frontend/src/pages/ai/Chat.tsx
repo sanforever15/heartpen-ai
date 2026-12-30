@@ -97,6 +97,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const [refs, setRefs] = useState(() => observer === '作者' ? noteRefs(book) : [])
   const [notes, setNotes] = useState<any[]>([])
   const scroll = useRef<HTMLDivElement>(null)
+  const [away,setAway] = useState(false)
   const resume = useRef<ReadingPoint>(draft.chatView?.point)
   const task = observer !== '作者' && draft.task !== '剧情推演' ? '构思' : draft.task || '构思'
   const model = draft.model || defaults[task] || ''
@@ -267,7 +268,23 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     sync(active.id)
     return () => { live = false; off?.(); clearInterval(timer) }
   }, [book, thread, active?.id])
-  useEffect(() => {
+  function trackScroll(el:HTMLDivElement) {
+    setAway(el.scrollHeight-el.clientHeight-el.scrollTop>2)
+  }
+  function jumpToLatest() {
+    setAway(false)
+    if(target)setSearch({query,page,all})
+    if(past)readHistory(0)
+    else scroll.current.scrollTop=scroll.current.scrollHeight
+  }
+
+  // 同一轮的增量和轮询只在读到底部时跟随，不反复定位搜索结果。
+  useLayoutEffect(()=>{
+    if(!past&&!away)scroll.current.scrollTop=scroll.current.scrollHeight
+  },[messages])
+
+  const lastId=messages[messages.length-1]?.id
+  useLayoutEffect(() => {
     const el=scroll.current
     if(!el)return
     const point=resume.current
@@ -277,13 +294,15 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         const rect=item.getBoundingClientRect()
         el.scrollTop+=rect.top+rect.height*point.fraction-el.getBoundingClientRect().top-el.clientHeight/2
         resume.current=undefined
+        trackScroll(el)
         return
       }
     }
     const mark=target && el.querySelector('mark')
     if(mark)mark.scrollIntoView({block:'center'})
     else el.scrollTop=past ? 0 : el.scrollHeight
-  }, [messages,target])
+    trackScroll(el)
+  }, [lastId,target])
 
   async function prepare() {
     setBusy(true)
@@ -348,9 +367,9 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       <button className="btn sm" disabled={reading||busy||!(past?.more??hasEarlier)} onClick={()=>readHistory((past?.page??0)+1)}>更早</button>
       <span className="muted" role="status">{reading?'读取中…':past?'倒数第 '+(past.page+1)+' 页':'最新消息'}</span>
       {past&&<button className="btn sm" disabled={reading||busy} onClick={()=>readHistory(past.page-1)}>较新</button>}
-      {past&&<button className="btn sm" disabled={busy} onClick={()=>readHistory(0)}>回到最新</button>}
+      {past&&<button className="btn sm" disabled={busy} onClick={jumpToLatest}>回到最新</button>}
     </div>}
-    <div className="thread" ref={scroll}>
+    <div className="thread" ref={scroll} onScroll={e=>trackScroll(e.currentTarget)}>
       {!messages.length && <p className="sm muted">本章对话保存在作品中。每次仅发送预览列出的内容，历史消息不会自动外发。</p>}
       {messages.map(r => <div key={r.id} style={{ display: 'contents' }}>
         <div className="msg user" data-run={r.id} style={pre}>{r.request.task} · {target?.id===r.id && target.prompt ? highlight(r.request.text) : r.request.text || '按选定任务生成'}</div>
@@ -413,6 +432,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       </div>
       <div className="row sp">
         {memory ? <button className="btn ghost sm" onClick={()=>go(memory)}>返回智能记忆</button> : observer === '作者' ? <button className="btn ghost sm" onClick={() => go('L05')}>＋ 引用素材</button> : <span className="sm muted">仅使用可见设定</span>}
+        {!past&&away&&<button className="btn sm" onClick={jumpToLatest}>回到最新</button>}
         {active ? <button className="btn" onClick={() => api.CancelRun(book, active.id).catch(fail)}><Square size={13} />停止</button>
           : <button className="btn primary" disabled={busy || !canUse || needsSelection} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>

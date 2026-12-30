@@ -235,6 +235,10 @@ func (a *AI) runs(project, where string, args ...any) ([]AIRun, error) {
 	if e != nil {
 		return nil, e
 	}
+	return a.readRunsLocked(db, where, args...)
+}
+
+func (a *AI) readRunsLocked(db *sql.DB, where string, args ...any) ([]AIRun, error) {
 	rows, e := db.Query("SELECT data FROM ai_runs "+where, args...)
 	if e != nil {
 		return nil, e
@@ -281,6 +285,56 @@ func (a *AI) ReadThread(project, thread string) ([]AIRun, error) {
 	return a.runs(project, "WHERE thread=? ORDER BY rowid", thread)
 }
 
+const chatWhere = ` WHERE (?1='*' OR chapter=?1) AND chapter IN (SELECT id FROM sections)
+	AND data->>'$.request.chapterId'=chapter AND data->>'$.request.observer'=?2
+	AND thread=data->>'$.request.thread' AND thread<>'' AND data->>'$.request.projectId'=?3`
+
+type ThreadPage struct {
+	Items []AIRun `json:"items"`
+	Page  int     `json:"page"`
+	More  bool    `json:"more"`
+}
+
+func (a *AI) ReadThreadPage(project, chapter, observer, thread, focus string, page int) (ThreadPage, error) {
+	const size = 30
+	const where = chatWhere + " AND thread=?4"
+	var out ThreadPage
+	if project != a.Store.ActiveProject() || chapter == "" || chapter == "*" || observer == "" || thread == "" ||
+		page < 0 || page > math.MaxInt/size || focus != "" && page != 0 {
+		return out, errors.New("请选择当前作品的章节、视角、会话和有效页码")
+	}
+	// 定位和取页期间不插入新轮次，避免命中落到相邻页。
+	a.Models.Jobs.Lock()
+	defer a.Models.Jobs.Unlock()
+	db, err := a.Store.Project(project)
+	if err != nil {
+		return out, err
+	}
+	if focus != "" {
+		var newer int
+		err = db.QueryRow("SELECT count(*) FROM ai_runs"+where+" AND rowid>(SELECT rowid FROM ai_runs WHERE id=?5)",
+			chapter, observer, project, thread, focus).Scan(&newer)
+		if err != nil {
+			return out, err
+		}
+		page = newer / size
+	}
+	items, err := a.readRunsLocked(db, where+" ORDER BY rowid DESC LIMIT ?5 OFFSET ?6", chapter, observer, project, thread, size+1, page*size)
+	if err != nil {
+		return out, err
+	}
+	if len(items) > size {
+		out.More = true
+		items = items[:size]
+	}
+	if focus != "" && !slices.ContainsFunc(items, func(r AIRun) bool { return r.ID == focus }) {
+		return ThreadPage{}, errors.New("本会话中未找到该轮对话")
+	}
+	slices.Reverse(items)
+	out.Items, out.Page = items, page
+	return out, nil
+}
+
 type ChatHit struct {
 	ID      string `json:"id"`
 	Chapter string `json:"chapter"`
@@ -319,9 +373,7 @@ func (a *AI) chatPage(project, chapter, observer, query string, page int) (ChatP
 	if err != nil {
 		return out, err
 	}
-	const scope = ` FROM ai_runs WHERE (?1='*' OR chapter=?1) AND chapter IN (SELECT id FROM sections)
-		AND data->>'$.request.chapterId'=chapter AND data->>'$.request.observer'=?2
-		AND thread=data->>'$.request.thread' AND thread<>'' AND data->>'$.request.projectId'=?3`
+	const scope = " FROM ai_runs" + chatWhere
 	args := []any{chapter, observer, project, size + 1, page * size}
 	// 先按会话分页，再读取每个会话最后一轮的指令摘要。
 	stmt := `WITH latest AS (

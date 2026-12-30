@@ -12,6 +12,7 @@ const Candidates = lazy(() => import('./Review'))
 const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
 type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string, turns?:number}
 type ChatPage = {items:ChatHit[], more:boolean, error?:string}
+type ThreadPage = {items:any[], page:number, more:boolean}
 type ChatSearch = {query:string, page:number, all:boolean, target?:ChatHit}
 const emptySearch:ChatSearch = {query:'', page:0, all:false}
 
@@ -51,14 +52,20 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   const target = keyword ? chosen : undefined
   const firstPage = !keyword && !all && !page
   const results = firstPage ? recent : otherPage
-  const [messages, setMessages] = useState<any[]>([])
+  const [latest, setLatest] = useState<any[]>([])
+  const [hasEarlier,setHasEarlier] = useState(false)
+  const [past,setPast] = useState<ThreadPage>()
+  const [reading,setReading] = useState(false)
+  const historyRequest = useRef(0)
+  const messages = past?.items ?? latest
   const [pending, setPreview] = useState<any>()
   const [recoverId, setRecoverId] = useState('')
   const pageInput = useRef<HTMLTextAreaElement>(null)
   const input = instructionRef ?? pageInput
   const [checking, setChecking] = useState(null)
   const [proposal, setProposal] = useState<any>()
-  const [pair,compare] = useState<string[]>([])
+  const [pair,compare] = useState<{original:any,id:string}>()
+  const comparison = pair && latest.find(r=>r.id===pair.id)
   const [recall, setRecall] = useState('')
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
@@ -76,7 +83,7 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   const canUse = usable.some(p => p.id === model)
   const scope = JSON.stringify([book, chapter.id, observer])
   const thread = chosen?.thread ?? (draft.threadScope === scope ? draft.thread : null) ?? recent?.items[0]?.thread ?? ''
-  const active = messages.find(r => r.status === 'running')
+  const active = latest.find(r => r.status === 'running')
   const recovery = recoverId && messages.find(r => r.id === recoverId && r.request.thread === thread)?.request
   const different = recovery?.text && draft.text && recovery.text !== draft.text
   const update = patch => setDraft({ ...draft, ...patch })
@@ -145,33 +152,63 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
     return () => { live = false }
   }, [book,chapter.id,observer,sent])
 
+  // 保留最新页的流式订阅，翻阅历史时仍可停止生成。
+  useEffect(()=>{
+    let live=true
+    setLatest([])
+    setHasEarlier(false)
+    if(thread)api.ReadThreadPage(book,chapter.id,observer,thread,'',0).then((data:ThreadPage)=>{
+      if(!live)return
+      setLatest(data.items)
+      setHasEarlier(data.more)
+    }).catch(e=>{if(live)fail(e)})
+    return ()=>{live=false}
+  },[thread])
+
+  async function readHistory(page:number,focus='') {
+    const request=++historyRequest.current
+    if(!page&&!focus){setPast(undefined);setReading(false);return}
+    setReading(true)
+    try {
+      const data:ThreadPage=await api.ReadThreadPage(book,chapter.id,observer,thread,focus,page)
+      if(request===historyRequest.current)setPast(data.page ? data : undefined)
+    } catch(e){if(request===historyRequest.current)fail(e)}
+    finally{if(request===historyRequest.current)setReading(false)}
+  }
+  useEffect(()=>{
+    setPast(undefined)
+    readHistory(0,target && !latest.some(r=>r.id===target.id) ? target.id : '')
+    return ()=>{historyRequest.current++}
+  },[thread,chosen,sent])
+
   useEffect(() => {
+    if(!active)return
     let live = true
-    const visible = r => r.request.chapterId === chapter.id && r.request.observer === observer
+    const visible = r => r.request.chapterId === chapter.id && r.request.observer === observer && r.request.thread === thread
     function sync(id: string) {
       api.GetRun(book, id).then(r => {
-        if (live && visible(r)) setMessages(rows => rows.map(old => old.id === id && old.seq <= r.seq ? r : old))
+        if (live && visible(r)) setLatest(rows => rows.map(old => old.id === id && old.seq <= r.seq ? r : old))
       }).catch(fail)
     }
     const off = (window as any).runtime?.EventsOn('run:event', event => {
       if (event.projectId !== book || event.runId !== active?.id) return
       if (event.type !== 'delta') return sync(event.runId)
-      setMessages(rows => rows.map(r => {
+      setLatest(rows => rows.map(r => {
         if (r.id !== event.runId || r.status !== 'running' || r.seq >= event.seq) return r
         if (r.seq + 1 !== event.seq) return r
         return { ...r, seq: event.seq, text: r.text + event.payload.text }
       }))
     })
-    const timer = active && window.setInterval(() => sync(active.id), 1200)
-    if (!thread) setMessages([])
-    else api.ReadThread(book, thread).then(rows => { if (live) setMessages(rows.filter(visible)) }).catch(fail)
+    const timer = window.setInterval(() => sync(active.id), 1200)
+    sync(active.id)
     return () => { live = false; off?.(); clearInterval(timer) }
   }, [book, thread, active?.id])
   useEffect(() => {
-    if (!target && scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
-  }, [messages])
-  useEffect(() => {
-    if (target) scroll.current?.querySelector('mark')?.scrollIntoView({block:'center'})
+    const el=scroll.current
+    if(!el)return
+    const mark=target && el.querySelector('mark')
+    if(mark)mark.scrollIntoView({block:'center'})
+    else el.scrollTop=past ? 0 : el.scrollHeight
   }, [messages,target])
 
   async function prepare() {
@@ -205,7 +242,7 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
     try {
       await flush()
       const result=await api.PreviewContext({...r.request, providerId:model, history:false, skipPlan:!!draft.skipPlan, recall:recall.trim()})
-      setPreview({...result,form,op:crypto.randomUUID(),original:r.id})
+      setPreview({...result,form,op:crypto.randomUUID(),original:r})
     } catch(e){fail(e)}
     finally{setBusy(false)}
   }
@@ -216,7 +253,7 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
     try {
       const id = await api.StartRun(preview.id, preview.token, preview.op)
       const r = await api.GetRun(book, id)
-      if(preview.original)compare([preview.original,id])
+      if(preview.original)compare({original:preview.original,id})
       else {
         setDraft(current => ({ ...current, thread: r.request.thread, threadScope: scope,
           text: current.text === draft.text ? '' : current.text }))
@@ -224,7 +261,8 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
       }
       setSent(id)
       setSearch?.(current=>current.target===chosen ? {...current,target:undefined,page:current.query.trim()?current.page:0} : current)
-      setMessages(rows => [...rows.filter(x => x.id !== id), r])
+      if(latest.length>=30)setHasEarlier(true)
+      setLatest(rows => [...rows.filter(x => x.id !== id), r].slice(-30))
       setPreview(null)
     } catch (e) { fail(e) }
     finally { setBusy(false) }
@@ -232,6 +270,12 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
   const warning = error && <div role="alert" className="callout bad">{error}</div>
   const panel = <aside className="chat-side" aria-label="随文对话" style={{ minWidth: 0 }}>
     {compact && <header><b>随文对话</b><button className="btn sm ghost" onClick={() => go('A01')}>展开 ↗</button></header>}
+    {(hasEarlier||past) && <div className="row sp wrap gap-sm sm" style={{padding:'6px 12px'}} role="group" aria-label="对话翻页">
+      <button className="btn sm" disabled={reading||busy||!(past?.more??hasEarlier)} onClick={()=>readHistory((past?.page??0)+1)}>更早</button>
+      <span className="muted" role="status">{reading?'读取中…':past?'倒数第 '+(past.page+1)+' 页':'最新消息'}</span>
+      {past&&<button className="btn sm" disabled={reading||busy} onClick={()=>readHistory(past.page-1)}>较新</button>}
+      {past&&<button className="btn sm" disabled={busy} onClick={()=>readHistory(0)}>回到最新</button>}
+    </div>}
     <div className="thread" ref={scroll}>
       {!messages.length && <p className="sm muted">本章对话保存在作品中。每次仅发送预览列出的内容，历史消息不会自动外发。</p>}
       {messages.map(r => <div key={r.id} style={{ display: 'contents' }}>
@@ -325,8 +369,8 @@ function Chat({ compact = false, instructionRef, search=emptySearch, setSearch }
       <article style={pre}>{sel.text}</article>
     </Drawer>}
     {proposal&&<OutlineProposal run={proposal} close={()=>setProposal(undefined)} />}
-    {pair.length===2&&pair.every(id=>messages.some(r=>r.id===id))&&<Drawer title="同一指令 · 模型对照" width={880} onClose={()=>compare([])}>
-      <div className="grid g2">{pair.map(id=>{const r=messages.find(x=>x.id===id);return <section className="card" key={id}><h4 style={pre}>{r.destination}</h4><p style={pre}>{r.text || (!r.error && '生成中…')}</p>{r.error && <p role="status" className="callout warn">{r.error}</p>}</section>})}</div>
+    {comparison&&<Drawer title="同一指令 · 模型对照" width={880} onClose={()=>compare(undefined)}>
+      <div className="grid g2">{[pair.original,comparison].map(r=><section className="card" key={r.id}><h4 style={pre}>{r.destination}</h4><p style={pre}>{r.text || (!r.error && '生成中…')}</p>{r.error && <p role="status" className="callout warn">{r.error}</p>}</section>)}</div>
     </Drawer>}
     {preview && <Drawer title="发送前预览" width={540} onClose={() => !busy && setPreview(null)} sub={chapter.title + ' · v' + preview.request.version + ' · 5 分钟内有效'}
       footer={<><button className="btn" disabled={busy} onClick={() => setPreview(null)}>返回修改</button><button className="btn primary" disabled={busy} onClick={send}>确认发送</button></>}>

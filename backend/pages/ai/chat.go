@@ -352,15 +352,45 @@ func (a *AI) ReadThreadPage(project, chapter, observer, thread, focus string, pa
 	return out, nil
 }
 
+type ChatInstruction struct {
+	Task      string `json:"task"`
+	Text      string `json:"text"`
+	PlanCount int    `json:"planCount,omitempty"`
+}
+
+func (a *AI) ReadChatInstruction(project, chapter, observer, id string) (ChatInstruction, error) {
+	var q ChatInstruction
+	if project != a.Store.ActiveProject() || chapter == "" || chapter == "*" || observer == "" || id == "" {
+		return q, errors.New("请选择当前作品的章节、视角和对话轮次")
+	}
+	db, err := a.Store.Project(project)
+	if err != nil {
+		return q, err
+	}
+	err = db.QueryRow(`SELECT data->>'$.request.task',coalesce(data->>'$.request.text',''),
+		coalesce(data->>'$.request.planCount',0) FROM ai_runs`+chatWhere+`
+		AND id=?4 AND data->>'$.id'=id AND data->>'$.status'='completed'`,
+		chapter, observer, project, id).Scan(&q.Task, &q.Text, &q.PlanCount)
+	if err != nil && err != sql.ErrNoRows {
+		return ChatInstruction{}, err
+	}
+	if models.AITasks[q.Task] == "" || !models.HasVisibleText(q.Text) || len(q.Text) > 64000 ||
+		observer != "作者" && q.Task != "构思" && q.Task != "剧情推演" {
+		return ChatInstruction{}, errors.New("当前视角下没有可复用的已完成指令")
+	}
+	return q, nil
+}
+
 type ChatHit struct {
-	ID      string `json:"id"`
-	Chapter string `json:"chapter"`
-	Thread  string `json:"thread"`
-	Task    string `json:"task"`
-	Stamp   string `json:"stamp"`
-	Prompt  bool   `json:"prompt"`
-	Excerpt string `json:"excerpt"`
-	Turns   int    `json:"turns,omitempty"`
+	ID       string `json:"id"`
+	Chapter  string `json:"chapter"`
+	Thread   string `json:"thread"`
+	Task     string `json:"task"`
+	Stamp    string `json:"stamp"`
+	Prompt   bool   `json:"prompt"`
+	Excerpt  string `json:"excerpt"`
+	Turns    int    `json:"turns,omitempty"`
+	Reusable bool   `json:"reusable,omitempty"`
 }
 
 type ChatPage struct {
@@ -398,18 +428,19 @@ func (a *AI) chatPage(project, chapter, observer, query string, page int) (ChatP
 		GROUP BY chapter,thread ORDER BY n DESC LIMIT ?4 OFFSET ?5
 	)
 	SELECT id,chapter,thread,data->>'$.request.task',coalesce(data->>'$.stamp',''),1,
-		substr(coalesce(data->>'$.request.text',''),1,40),turns
+		substr(coalesce(data->>'$.request.text',''),1,40),turns,0
 	FROM latest JOIN ai_runs ON ai_runs.rowid=n ORDER BY n DESC`
 	if query != "" {
 		// 每轮只列一次，指令优先。仅检索对话中可见的两段文字。
 		stmt = `WITH turns AS (
 			SELECT rowid AS n,id,chapter,thread,data->>'$.request.task' AS task,coalesce(data->>'$.stamp','') AS stamp,
-			coalesce(data->>'$.request.text','') AS prompt,data->>'$.text' AS reply` + scope + `
+			coalesce(data->>'$.request.text','') AS prompt,data->>'$.text' AS reply,
+			data->>'$.status' AS status` + scope + `
 		), hits AS (
 			SELECT *,instr(prompt,?6) AS p,instr(reply,?6) AS r FROM turns
 		)
 		SELECT id,chapter,thread,task,stamp,p>0,substr(CASE WHEN p>0 THEN prompt ELSE reply END,
-			max(1,(CASE WHEN p>0 THEN p ELSE r END)-16),length(?6)+40),0
+			max(1,(CASE WHEN p>0 THEN p ELSE r END)-16),length(?6)+40),0,status IS 'completed' AND trim(prompt)<>''
 		FROM hits WHERE p>0 OR r>0 ORDER BY n DESC LIMIT ?4 OFFSET ?5`
 		args = append(args, query)
 	}
@@ -424,7 +455,7 @@ func (a *AI) chatPage(project, chapter, observer, query string, page int) (ChatP
 			break
 		}
 		var hit ChatHit
-		if err = rows.Scan(&hit.ID, &hit.Chapter, &hit.Thread, &hit.Task, &hit.Stamp, &hit.Prompt, &hit.Excerpt, &hit.Turns); err != nil {
+		if err = rows.Scan(&hit.ID, &hit.Chapter, &hit.Thread, &hit.Task, &hit.Stamp, &hit.Prompt, &hit.Excerpt, &hit.Turns, &hit.Reusable); err != nil {
 			return out, err
 		}
 		out.Items = append(out.Items, hit)

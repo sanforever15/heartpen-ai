@@ -10,7 +10,8 @@ import { OutlineProposal } from './OutlineProposal'
 
 const Candidates = lazy(() => import('./Review'))
 const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
-type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string, turns?:number}
+type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string, turns?:number, reusable?:boolean}
+type Instruction = {task:string, text:string, planCount?:number, source?:string, selection?:{text:string}}
 type ChatPage = {items:ChatHit[], more:boolean, error?:string}
 type ThreadPage = {items:any[], page:number, more:boolean}
 type ChatSearch = {query:string, page:number, all:boolean, target?:ChatHit}
@@ -84,7 +85,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const historyRequest = useRef(0)
   const messages = past?.items ?? latest
   const [pending, setPreview] = useState<any>()
-  const [recoverId, setRecoverId] = useState('')
+  const [recovery,setRecovery] = useState<Instruction>()
   const pageInput = useRef<HTMLTextAreaElement>(null)
   const input = instructionRef ?? pageInput
   const [checking, setChecking] = useState(null)
@@ -112,7 +113,6 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const positionKey='chat-position:'+scope
   const thread = chosen?.thread ?? (draft.threadScope === scope ? draft.thread : null) ?? recent?.items[0]?.thread ?? ''
   const active = latest.find(r => r.status === 'running')
-  const recovery = recoverId && messages.find(r => r.id === recoverId && r.request.thread === thread)?.request
   const different = recovery?.text && draft.text && recovery.text !== draft.text
   const update = patch => setDraft({ ...draft, ...patch })
   const fail = e => setError(String(e))
@@ -175,10 +175,20 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     return at<0 ? text : <>{text.slice(0,at)}<mark style={{background:'var(--amber-soft)',color:'var(--accent-d)'}}>{keyword}</mark>{text.slice(at+keyword.length)}</>
   }
 
+  async function reuseInstruction(id:string,source:string) {
+    setBusy(true)
+    setError('')
+    try {
+      const original=await api.ReadChatInstruction(book,source,observer,id)
+      setRecovery({...original,source})
+    } catch(e){fail(e)}
+    finally{setBusy(false)}
+  }
+
   function restoreInstruction(text:string) {
     update({task:recovery.task, text, history:false,
       ...(recovery.task==='大纲规划' ? {planCount:recovery.planCount || 3} : {})})
-    setRecoverId('')
+    setRecovery(undefined)
     setError('')
     requestAnimationFrame(()=>input.current?.focus())
   }
@@ -372,7 +382,10 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     <div className="thread" ref={scroll} onScroll={e=>trackScroll(e.currentTarget)}>
       {!messages.length && <p className="sm muted">本章对话保存在作品中。每次仅发送预览列出的内容，历史消息不会自动外发。</p>}
       {messages.map(r => <div key={r.id} style={{ display: 'contents' }}>
-        <div className="msg user" data-run={r.id} style={pre}>{r.request.task} · {target?.id===r.id && target.prompt ? highlight(r.request.text) : r.request.text || '按选定任务生成'}</div>
+        <div className="msg user" data-run={r.id} style={pre}>{r.request.task} · {target?.id===r.id && target.prompt ? highlight(r.request.text) : r.request.text || '按选定任务生成'}
+          {r.status==='completed'&&hasVisibleText(r.request.text||'')&&
+            <button className="btn ghost sm" disabled={busy||switching||!!active} onClick={()=>reuseInstruction(r.id,chapter.id)}>复用指令</button>}
+        </div>
         <div className="msg ai" data-run={r.id} style={pre}>
           <div className="xs muted">{r.destination}</div>
           {target?.id===r.id && !target.prompt ? highlight(r.text) : r.text}
@@ -382,7 +395,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
           {r.status === 'running' && <span role="status"> 正在生成…</span>}
           {r.error && <p className="sm muted">{r.error}</p>}
           {['failed','cancelled','truncated'].includes(r.status) &&
-            <button className="btn sm mt-sm" disabled={busy || !!active} onClick={()=>setRecoverId(r.id)}>
+            <button className="btn sm mt-sm" disabled={busy || !!active} onClick={()=>setRecovery(r.request)}>
               {r.request.text?'恢复指令':'恢复任务'}
             </button>}
           {r.status === 'completed' && r.request.task === '大纲规划' &&
@@ -437,12 +450,13 @@ function Chat({ compact, instructionRef, search, setSearch }:{
           : <button className="btn primary" disabled={busy || !canUse || needsSelection} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
     </div>
-    {recovery && <Modal title={'恢复'+recovery.task+'任务'} onClose={()=>setRecoverId('')}
-      footer={<><button className="btn" onClick={()=>setRecoverId('')}>取消</button>
+    {recovery && <Modal title={recovery.source?'复用'+recovery.task+'指令':'恢复'+recovery.task+'任务'} onClose={()=>setRecovery(undefined)}
+      footer={<><button className="btn" onClick={()=>setRecovery(undefined)}>取消</button>
         {different && <button className="btn" onClick={()=>restoreInstruction(recovery.text)}>替换当前指令</button>}
         <button className="btn primary" onClick={()=>restoreInstruction(different ? draft.text+'\n'+recovery.text : recovery.text || draft.text || '')}>
-          {different?'追加原指令':'恢复到输入框'}
+          {different?'追加原指令':recovery.source?'填入指令':'恢复到输入框'}
         </button></>}>
+      {recovery.source && <p className="callout info" style={pre}>来源 · {chapterName(recovery.source)}<br/>用于 · {chapterName(chapter.id)}（当前会话）</p>}
       {draft.text && <><h4>当前未发送的指令</h4><p className="card mt-sm" style={pre}>{draft.text}</p></>}
       <h4 className="mt">原指令</h4><p className="card mt-sm" style={pre}>{recovery.text || '原任务没有附加指令，将保留当前输入。'}</p>
       {observer==='作者' && recovery.selection && <details className="mt-sm">
@@ -454,7 +468,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         observer==='作者' && (sel ? <><h4 className="mt">本轮使用当前选区</h4>
           <p style={{...pre,maxHeight:140,overflow:'auto'}}>{sel.text}</p></> :
           <p className="callout info mt">{recovery.task==='续写'?'当前未选正文，将从章末续写。':recovery.task==='改写'||recovery.task==='润色'?'请在写作台重新选中正文。':'本轮未选正文。'}</p>)}
-      <p className="sm muted mt">恢复后可继续编辑，不会自动发送。重新预览时不带历史对话或未完成的回复，请核对模型、输出上限和引用内容。再次发送可能产生费用。</p>
+      <p className="sm muted mt">填入后可继续编辑，不会自动发送。将关闭历史引用，原回复、原选区和原素材不会带入。请重新预览并核对本轮模型和引用内容，发送可能产生费用。</p>
     </Modal>}
     {selected && checking === selected && <Drawer title="选区原文" width={540} onClose={()=>setChecking(null)}
       sub={chapter.title+' · '+summary}
@@ -506,14 +520,20 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         </div>
         <div className="side-list mt-sm">{results?.items.map(hit=>{
           const current=keyword ? target?.id===hit.id : hit.chapter===chapter.id && hit.thread===thread
-          return <button key={hit.id} className={current?'on':''} aria-current={current} disabled={busy||switching} onClick={()=>{
-            setSearch({...search,target:{...hit}})
-            if(hit.chapter!==chapter.id)switchChapter(hit.chapter)
-          }}>
-            <span className="grow" style={pre}>{all&&<><b>{chapterName(hit.chapter)}</b><br/></>}
-              <span className="xs muted">{hit.task} · {hit.turns ? hit.turns+' 轮' : hit.prompt?'指令':'回复'} · {hit.stamp}</span><br/>
-              {keyword ? highlight(hit.excerpt) : hit.excerpt || '按选定任务生成'}</span>
-          </button>
+          return <div key={hit.id} style={{display:'grid',minWidth:0}}>
+            <button className={current?'on':''} aria-current={current} disabled={busy||switching} onClick={()=>{
+              setSearch({...search,target:{...hit}})
+              if(hit.chapter!==chapter.id)switchChapter(hit.chapter)
+            }}>
+              <span className="grow" style={pre}>{all&&<><b>{chapterName(hit.chapter)}</b><br/></>}
+                <span className="xs muted">{hit.task} · {hit.turns ? hit.turns+' 轮' : hit.prompt?'指令':'回复'} · {hit.stamp}</span><br/>
+                {keyword ? highlight(hit.excerpt) : hit.excerpt || '按选定任务生成'}</span>
+            </button>
+            {hit.reusable&&<button className="btn ghost sm" style={{justifySelf:'end',color:'var(--accent-d)'}}
+              disabled={busy||switching||!!active} onClick={()=>reuseInstruction(hit.id,hit.chapter)}
+              aria-label={'用于本章，复用'+chapterName(hit.chapter)+'的'+hit.task+'指令'}
+              title="复用本轮指令，保留当前章节和会话">用于本章</button>}
+          </div>
         })}</div>
         {(page>0||results?.more) && <div className="row sp mt-sm">
           <button className="btn sm" disabled={!page} onClick={()=>setSearch({...search,page:page-1})}>上一页</button>

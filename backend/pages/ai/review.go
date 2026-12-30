@@ -72,6 +72,52 @@ nextLine:
 	return repeated
 }
 
+type CandidatePreview struct {
+	Start int      `json:"start"`
+	End   int      `json:"end"`
+	Lines []string `json:"lines"`
+}
+
+// 仅返回当前稿 [start,end) 的替换内容，保留两处改动之间未勾选的原段。
+func (a *AI) PreviewCandidate(project, id string, base int, selected []int) (CandidatePreview, error) {
+	var out CandidatePreview
+	r, err := a.GetRun(project, id)
+	if err != nil {
+		return out, err
+	}
+	if project != a.Store.ActiveProject() || r.Request.ProjectID != project || r.ID != id {
+		return out, errors.New("候选记录与作品不符")
+	}
+	c, err := creation.LoadChapter(a.Creation, project, r.Request.ChapterID)
+	if err != nil {
+		return out, err
+	}
+	if c.Version != base {
+		return out, errors.New("REV_CONFLICT 章节已更新，请重新对比")
+	}
+	next, err := CandidateBlocks(r, c, selected)
+	if err != nil {
+		return out, err
+	}
+	if _, _, err = store.EncodeBlocks(next); err != nil {
+		return out, err
+	}
+	old := c.Blocks
+	start, end, last := 0, len(old), len(next)
+	for start < min(end, last) && old[start] == next[start] {
+		start++
+	}
+	for min(end, last) > start && old[end-1] == next[last-1] {
+		end--
+		last--
+	}
+	lines := make([]string, last-start)
+	for i, b := range next[start:last] {
+		lines[i] = b.Text
+	}
+	return CandidatePreview{Start: start, End: end, Lines: lines}, nil
+}
+
 func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block, error) {
 	q := r.Request
 	bad := errors.New("候选稿或所选段落无效")
@@ -81,6 +127,9 @@ func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block
 	lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(r.Text, "\r\n", "\n")), "\n")
 	keep := map[int]bool{}
 	for _, n := range selected {
+		if _, rejected := slices.BinarySearch(r.Rejected, n); rejected {
+			return nil, errors.New("所选段落已拒绝，请重新选择")
+		}
 		if n < 0 || n >= len(lines) || keep[n] {
 			return nil, bad
 		}
@@ -615,11 +664,6 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 		undone = op
 		r.Undone = true
 	} else {
-		for _, index := range selected {
-			if _, rejected := slices.BinarySearch(r.Rejected, index); rejected {
-				return c, errors.New("所选段落已拒绝，请重新选择")
-			}
-		}
 		if base != c.Version {
 			return c, errors.New("REV_CONFLICT 章节已更新，请重新对比")
 		}
@@ -655,6 +699,9 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 			lines := strings.Split(strings.TrimSpace(strings.ReplaceAll(r.Text, "\r\n", "\n")), "\n")
 			if applied != "" || len(selected) != 1 || selected[0] < 0 || selected[0] >= len(lines) || !models.HasVisibleText(lines[selected[0]]) {
 				return c, errors.New("请选取一个尚未采纳的分支")
+			}
+			if slices.Contains(r.Rejected, selected[0]) {
+				return c, errors.New("所选分支已拒绝，请重新选择")
 			}
 			if c.Outline != "" {
 				c.Outline += "\n"

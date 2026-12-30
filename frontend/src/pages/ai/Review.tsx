@@ -5,14 +5,16 @@ import { Badge, Empty, Modal, PageHead } from '../../ui'
 import { pre } from './messageStyle'
 
 type Match = { source:string, text:string, line:number }
+type MergePreview = { id:string, version:number, selected:number[], start:number, end:number, lines:string[] }
 type Report = { id:string, outline:Match[], tasks:Match[], repeats:Match[], reminders:Match[], noReference:boolean, semantic:boolean, chapters:number, clipped:boolean }
 
-export function Candidates({ plot }: { plot: boolean }) {
+export default function Candidates({ plot }: { plot: boolean }) {
   const { book, chapter, draft, setDraft, go, reload, flush, observer, showToast } = useApp()
   const [list, setList] = useState<any[]>([])
   const [selected, choose] = useState<number[]>([])
   const [confirmedVersion, confirm] = useState<number>()
   const [impact, setImpact] = useState<any>()
+  const [merge, setMerge] = useState<MergePreview>()
   const [scope, setScope] = useState('')
   const [busy, setBusy] = useState(false)
   const [result, setResult] = useState<Report>()
@@ -73,6 +75,15 @@ export function Candidates({ plot }: { plot: boolean }) {
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
+  async function previewCandidate() {
+    setBusy(true)
+    try {
+      await flush()
+      const data = await api.PreviewCandidate(book, r.id, chapter.version, selected)
+      setMerge({ ...data, id:r.id, version:chapter.version, selected })
+    } catch (e) { fail(e) }
+    finally { setBusy(false) }
+  }
   async function previewUndo() {
     setBusy(true)
     try {
@@ -122,6 +133,10 @@ export function Candidates({ plot }: { plot: boolean }) {
   const offset = relocating && anchored && s.text ? current.indexOf(s.text) : -1
   const conflict = relocating && (offset < 0 || offset !== current.lastIndexOf(s.text) || last-first+1 !== original.length)
   const relocated = relocating && !conflict
+  const invalid = busy || blocked || conflict || !selected.length || grouped && selected.length!==lines.length
+  const needsConfirmation = stale && confirmedVersion!==chapter.version
+  const preview = merge?.id===r.id && merge.version===chapter.version && merge.selected===selected && !r.applied ? merge : undefined
+  const unchanged = preview && preview.start===preview.end && !preview.lines.length
   return <>
     <PageHead title={title} desc={plot ? '选择一个分支，仅追加到待审章纲。' : '逐段核对后生成新修订。候选稿不会自动写入事实。'} actions={start} />
     <select className="select" disabled={busy} aria-label="候选记录" value={r.id} onChange={e => { setResult(undefined); setDraft({ ...draft, review: e.target.value }); choose([]); confirm(undefined) }}>
@@ -208,7 +223,8 @@ export function Candidates({ plot }: { plot: boolean }) {
       {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>
         {!r.undone && <button className="btn" disabled={busy} onClick={previewUndo}>预览撤销</button>}
       </div> : <div className="row gap wrap">
-        <button className="btn primary" disabled={busy || blocked || conflict || !selected.length || grouped && selected.length!==lines.length || stale && confirmedVersion!==chapter.version} onClick={() => commit()}>{plot ? '加入待审章纲' : selectedRepeats ? '采纳所选段落（含 '+selectedRepeats+' 段疑似重复）' : '采纳所选段落'}</button>
+        {!plot && <button className="btn" disabled={invalid} onClick={previewCandidate}>预览采纳结果</button>}
+        <button className="btn primary" disabled={invalid || needsConfirmation} onClick={() => commit()}>{plot ? '加入待审章纲' : selectedRepeats ? '采纳所选段落（含 '+selectedRepeats+' 段疑似重复）' : '采纳所选段落'}</button>
         {blocked && <span role="status">{emptyContinuation ? '请至少选择一段含可见文字的续写稿。' : '请取消勾选空白候选，保留对应原文。'}</span>}
         {plot&&observer==='作者'&&!q.refs?.length&&<>
           <button className="btn" disabled={busy||!selected.length||stale} onClick={()=>develop('剧情推演')}>沿此分支推演</button>
@@ -220,6 +236,29 @@ export function Candidates({ plot }: { plot: boolean }) {
         <span className="sm muted">拒绝后，本轮及直接或间接引用它的回复都不再自动发送。</span>
       </div>}
     </section>
+    {preview && <Modal title="预览采纳结果" width={880} onClose={()=>setMerge(undefined)}
+      footer={<><button className="btn" onClick={()=>setMerge(undefined)}>返回选段</button>
+        <button className="btn primary" disabled={invalid || needsConfirmation || unchanged} onClick={()=>{setMerge(undefined);commit()}}>确认采纳</button></>}>
+      <p className="sm">{chapter.title} · v{preview.version} · 已选 {selected.length} 段 · 尚未写入正文</p>
+      {needsConfirmation && <p className="callout warn mt-sm">请先返回选段，核对并确认当前稿。</p>}
+      {selectedRepeats>0 && <p className="callout warn mt-sm">选中了 {selectedRepeats} 段疑似重复内容，请核对。</p>}
+      {unchanged ? <p className="callout info mt">所选内容与当前稿相同，无需采纳。</p> : <>
+        <p className="mt">{preview.start===preview.end ? '在第 '+preview.start+' 段后插入' : '从第 '+(preview.start+1)+' 段起'} · 显示改动范围及相邻段落</p>
+        <div className="grid mt-sm" style={{gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 280px), 1fr))'}}>
+          <section className="card"><h4>当前稿</h4>
+            <p className="mt-sm" style={pre}>{chapter.blocks.slice(Math.max(0,preview.start-1),preview.end+1).map(b=>b.text).join('\n')}</p>
+          </section>
+          <section className="card"><h4 style={{color:'var(--jade)'}}>采纳后</h4>
+            <div role="group" aria-label="采纳后正文" className="mt-sm" style={pre}>
+              {preview.start>0 && chapter.blocks[preview.start-1].text}
+              {preview.start>0 && preview.lines.length>0 && '\n'}
+              <mark style={{background:'var(--jade-soft)',color:'var(--jade)'}}>{preview.lines.join('\n')}</mark>
+              {preview.end<chapter.blocks.length && (preview.start+preview.lines.length>0 ? '\n' : '')+chapter.blocks[preview.end].text}
+            </div>
+          </section>
+        </div>
+      </>}
+    </Modal>}
     {scope && <Modal title="请重新核对候选稿" onClose={() => setScope('')}
       footer={<><button className="btn" onClick={() => setScope('')}>返回核对</button>
         <button className="btn primary" disabled={busy} onClick={() => commit(false, scope)}>仍然采纳所选内容</button></>}>

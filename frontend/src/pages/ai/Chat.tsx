@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
+import { lazy, type RefObject, Suspense, useEffect, useMemo, useRef, useState } from 'react'
 import { FileDiff, Plus, Send, Square } from 'lucide-react'
 import { api, hasVisibleText } from '../../desktop'
 import { useApp } from '../../store'
@@ -6,16 +6,18 @@ import { Drawer, Empty, PageHead } from '../../ui'
 import { noteRefs, setNoteRefs } from '../library/selection'
 import { money, tasks, useModels } from '../models/useModels'
 import { pre } from './messageStyle'
-import { Candidates } from './Review'
 import { OutlineProposal } from './OutlineProposal'
 
+const Candidates = lazy(() => import('./Review'))
 const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
 
 export function DesktopAI() {
   const { page, book, chapter, observer } = useApp()
   if (!chapter) return <Empty title="请先打开章节" />
   const key = [book, chapter.id, observer, page].join('/')
-  if (page === 'A04' || page === 'A05') return <Candidates key={key} plot={page === 'A05'} />
+  if (page === 'A04' || page === 'A05') return <Suspense fallback={<p role="status">正在打开审阅页…</p>}>
+    <Candidates key={key} plot={page === 'A05'} />
+  </Suspense>
   return <Chat key={key} />
 }
 

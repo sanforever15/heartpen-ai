@@ -73,9 +73,11 @@ nextLine:
 }
 
 type CandidatePreview struct {
-	Start int      `json:"start"`
-	End   int      `json:"end"`
-	Lines []string `json:"lines"`
+	Start     int      `json:"start"`
+	End       int      `json:"end"`
+	Lines     []string `json:"lines"`
+	Entries   int      `json:"entries"`
+	Summaries int      `json:"summaries"`
 }
 
 // 仅返回当前稿 [start,end) 的替换内容，保留两处改动之间未勾选的原段。
@@ -88,7 +90,16 @@ func (a *AI) PreviewCandidate(project, id string, base int, selected []int) (Can
 	if project != a.Store.ActiveProject() || r.Request.ProjectID != project || r.ID != id {
 		return out, errors.New("候选记录与作品不符")
 	}
-	c, err := creation.LoadChapter(a.Creation, project, r.Request.ChapterID)
+	db, err := a.Store.Project(project)
+	if err != nil {
+		return out, err
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		return out, err
+	}
+	defer tx.Rollback()
+	c, err := creation.ChapterRow(tx, r.Request.ChapterID)
 	if err != nil {
 		return out, err
 	}
@@ -115,7 +126,15 @@ func (a *AI) PreviewCandidate(project, id string, base int, selected []int) (Can
 	for i, b := range next[start:last] {
 		lines[i] = b.Text
 	}
-	return CandidatePreview{Start: start, End: end, Lines: lines}, nil
+	out.Start, out.End, out.Lines = start, end, lines
+	if r.Request.Observer == "作者" && (start != end || len(lines) > 0) {
+		impact, err := changeDependencies(tx, c, r)
+		if err != nil {
+			return CandidatePreview{}, err
+		}
+		out.Entries, out.Summaries = impact.Entries, impact.Summaries
+	}
+	return out, nil
 }
 
 func CandidateBlocks(r AIRun, c creation.Chapter, selected []int) ([]store.Block, error) {
@@ -288,13 +307,17 @@ type UndoPart struct {
 }
 
 type UndoImpact struct {
-	Version   int           `json:"version"`
-	Snapshot  string        `json:"snapshot"`
-	Changes   []UndoPart    `json:"changes"`
-	Conflict  string        `json:"conflict"`
-	Entries   int           `json:"entries"`
-	Summaries int           `json:"summaries"`
-	Blocks    []store.Block `json:"-"`
+	revisionImpact
+	Version  int           `json:"version"`
+	Changes  []UndoPart    `json:"changes"`
+	Conflict string        `json:"conflict"`
+	Blocks   []store.Block `json:"-"`
+}
+
+type revisionImpact struct {
+	Snapshot  string `json:"snapshot"`
+	Entries   int    `json:"entries"`
+	Summaries int    `json:"summaries"`
 	dependent bool
 }
 
@@ -385,6 +408,12 @@ func undoPlan(tx *sql.Tx, c creation.Chapter, r AIRun, before string) (UndoImpac
 	if len(out.Changes) == 0 || out.Conflict != "" {
 		return out, nil
 	}
+	out.revisionImpact, err = changeDependencies(tx, c, r)
+	return out, err
+}
+
+func changeDependencies(tx *sql.Tx, c creation.Chapter, r AIRun) (revisionImpact, error) {
+	var out revisionImpact
 	// 草稿证据和定稿依赖可能同时命中一份摘要，按行计数并核对内容与锁定状态。
 	rows, err := tx.Query(`SELECT 0,chapter,id,json_array(chapter,id,revision,body) FROM story_entries
 	WHERE stale=0 AND revision IN(SELECT id FROM revisions WHERE chapter_id=?)
@@ -394,7 +423,7 @@ func undoPlan(tx *sql.Tx, c creation.Chapter, r AIRun, before string) (UndoImpac
 	SELECT d.chapter,d.observer FROM story_dependencies d JOIN story_finals f ON f.revision=d.revision WHERE f.chapter=?))
 	ORDER BY 1,2,3`, c.ID, c.ID, c.ID, c.ID)
 	if err != nil {
-		return UndoImpact{}, err
+		return out, err
 	}
 	defer rows.Close()
 	hash := sha256.New()
@@ -403,7 +432,7 @@ func undoPlan(tx *sql.Tx, c creation.Chapter, r AIRun, before string) (UndoImpac
 		var kind int
 		var chapter, key, record string
 		if err = rows.Scan(&kind, &chapter, &key, &record); err != nil {
-			return UndoImpact{}, err
+			return revisionImpact{}, err
 		}
 		fmt.Fprintf(hash, "%d%s\n", kind, record)
 		if kind == 0 {
@@ -725,6 +754,9 @@ func (a *AI) reviewChange(project, id string, base int, selected []int, op strin
 		blocks, e = CandidateBlocks(r, c, selected)
 		if e != nil {
 			return
+		}
+		if slices.Equal(c.Blocks, blocks) {
+			return c, errors.New("所选内容与当前稿相同，无需采纳")
 		}
 		applied = op
 		r.Applied = base + 1

@@ -5,11 +5,11 @@ import { Badge, Empty, Modal, PageHead } from '../../ui'
 import { pre } from './messageStyle'
 
 type Match = { source:string, text:string, line:number }
-type MergePreview = { id:string, version:number, selected:number[], start:number, end:number, lines:string[] }
+type MergePreview = { id:string, version:number, selected:number[], start:number, end:number, lines:string[], entries:number, summaries:number }
 type Report = { id:string, outline:Match[], tasks:Match[], repeats:Match[], reminders:Match[], noReference:boolean, semantic:boolean, chapters:number, clipped:boolean }
 
 export default function Candidates({ plot }: { plot: boolean }) {
-  const { book, chapter, draft, setDraft, go, reload, flush, observer, showToast } = useApp()
+  const { book, chapter, sections, draft, setDraft, go, reload, flush, observer, showToast } = useApp()
   const [list, setList] = useState<any[]>([])
   const [selected, choose] = useState<number[]>([])
   const [confirmedVersion, confirm] = useState<number>()
@@ -134,6 +134,8 @@ export default function Candidates({ plot }: { plot: boolean }) {
   const conflict = relocating && (offset < 0 || offset !== current.lastIndexOf(s.text) || last-first+1 !== original.length)
   const relocated = relocating && !conflict
   const invalid = busy || blocked || conflict || !selected.length || grouped && selected.length!==lines.length
+  const sameText = aligned && selected.length>0 && selected.every(i=>lines[i]===original[i])
+  const finalized = !plot && sections.some(s=>s.id===chapter.id && s.progress==='已定稿')
   const needsConfirmation = stale && confirmedVersion!==chapter.version
   const preview = merge?.id===r.id && merge.version===chapter.version && merge.selected===selected && !r.applied ? merge : undefined
   const unchanged = preview && preview.start===preview.end && !preview.lines.length
@@ -223,8 +225,10 @@ export default function Candidates({ plot }: { plot: boolean }) {
       {r.inOutline ? <Badge>已加入待审章纲</Badge> : r.applied ? <div className="row gap"><Badge>{r.undone ? '已撤销' : '已采纳'}</Badge>
         {!r.undone && <button className="btn" disabled={busy} onClick={previewUndo}>预览撤销</button>}
       </div> : <div className="row gap wrap">
-        {!plot && <button className="btn" disabled={invalid} onClick={previewCandidate}>预览采纳结果</button>}
-        <button className="btn primary" disabled={invalid || needsConfirmation} onClick={() => commit()}>{plot ? '加入待审章纲' : selectedRepeats ? '采纳所选段落（含 '+selectedRepeats+' 段疑似重复）' : '采纳所选段落'}</button>
+        {!plot && <button className={finalized?'btn primary':'btn'} disabled={invalid} onClick={previewCandidate}>预览采纳结果</button>}
+        {!finalized && <button className="btn primary" disabled={invalid || needsConfirmation || sameText} onClick={() => commit()}>{plot ? '加入待审章纲' : selectedRepeats ? '采纳所选段落（含 '+selectedRepeats+' 段疑似重复）' : '采纳所选段落'}</button>}
+        {sameText && !conflict ? <span role="status">所选段落与原文相同，无需采纳。</span>
+          : finalized && <span className="sm">本章已定稿，请预览后再确认采纳。</span>}
         {blocked && <span role="status">{emptyContinuation ? '请至少选择一段含可见文字的续写稿。' : '请取消勾选空白候选，保留对应原文。'}</span>}
         {plot&&observer==='作者'&&!q.refs?.length&&<>
           <button className="btn" disabled={busy||!selected.length||stale} onClick={()=>develop('剧情推演')}>沿此分支推演</button>
@@ -243,6 +247,10 @@ export default function Candidates({ plot }: { plot: boolean }) {
       {needsConfirmation && <p className="callout warn mt-sm">请先返回选段，核对并确认当前稿。</p>}
       {selectedRepeats>0 && <p className="callout warn mt-sm">选中了 {selectedRepeats} 段疑似重复内容，请核对。</p>}
       {unchanged ? <p className="callout info mt">所选内容与当前稿相同，无需采纳。</p> : <>
+        {(finalized || preview.entries>0 || preview.summaries>0) && <p className="callout warn mt-sm">
+          {finalized && '本章已定稿，采纳后需要重新定稿。'}
+          {q.observer==='作者' && preview.entries+preview.summaries>0 && '采纳后将有 '+preview.entries+' 条关联记录和 '+preview.summaries+' 份摘要标为过期，请重新核对。'}
+        </p>}
         <p className="mt">{preview.start===preview.end ? '在第 '+preview.start+' 段后插入' : '从第 '+(preview.start+1)+' 段起'} · 显示改动范围及相邻段落</p>
         <div className="grid mt-sm" style={{gridTemplateColumns:'repeat(auto-fit, minmax(min(100%, 280px), 1fr))'}}>
           <section className="card"><h4>当前稿</h4>

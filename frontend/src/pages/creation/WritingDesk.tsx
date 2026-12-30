@@ -230,6 +230,18 @@ export function DesktopWritingDesk(){
   useEffect(()=>{
     if(!focus)return
     if(searching){search(false);return}
+    if(focus.selection){
+      const el=input.current
+      if(!sel||composing.current||el.value.slice(sel.offset,sel.offset+sel.text.length)!==sel.text)
+        showToast('正文或选区已变化，请重新选中原文')
+      else{
+        el.setSelectionRange(sel.offset,sel.offset+sel.text.length)
+        el.focus()
+        revealSelection(el)
+      }
+      setFocus('')
+      return
+    }
     const hit=typeof focus==='string'?null:focus
     const i=chapter.blocks.findIndex(b=>b.id===(hit?.block??focus))
     if(hit&&(i<0||hit.version!==chapter.version||!paras[i].startsWith(hit.query,hit.offset)))showToast('正文已变化，请重新查找')
@@ -249,7 +261,9 @@ export function DesktopWritingDesk(){
     const a=el.selectionStart,b=el.selectionEnd
     if(a===b){setSel(null);return}
     const start=el.value.slice(0,a).split('\n'),end=el.value.slice(0,b).split('\n')
-    setSel({text:el.value.slice(a,b),start:start.length-1,end:end.length-1,from:start[start.length-1].length,to:end[end.length-1].length})
+    const text=el.value.slice(a,b)
+    setSel({text,offset:a,count:Array.from(text.replace(/\s/g,'')).length,
+      start:start.length-1,end:end.length-1,from:start[start.length-1].length,to:end[end.length-1].length})
   }
   return <>
     {preview&&<Modal title={preview.undo?'撤销最近一次批量替换':'批量替换预览'} onClose={()=>{if(!applying.current)setPreview(null)}}
@@ -390,7 +404,7 @@ export function DesktopWritingDesk(){
       </div>
       <footer className="ed-status wrap">
         {canRevise?<div className="row gap-sm wrap grow" role="group" aria-label="选区创作">
-          <span>已选 {Array.from(sel.text.replace(/\s/g,'')).length} 字</span>
+          <span>已选 {sel.count} 字</span>
           <button className="btn sm" disabled={busy} onClick={()=>revise('改写')}>改写选区</button>
           <button className="btn sm" disabled={busy} onClick={()=>revise('润色')}>润色选区</button>
           <button className="btn sm ghost" disabled={busy} onClick={()=>{

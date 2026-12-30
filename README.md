@@ -128,6 +128,7 @@ $env:Path = (Resolve-Path build/vector-venv/Scripts).Path + ';' + $env:Path
 推送到 `dev` 后，在 [GitHub Actions](https://github.com/sanforever15/heartpen-ai/actions) 找到与提交号一致的“Windows 桌面验收”。仅当该任务成功时，才算通过独立 Windows Server 2025 验收。流程使用未签名包和回滚占位文件，不上传安装包，不调用付费模型。验收会启动安装后的主程序，确认其在临时目录创建数据库、初始化 WebView2 并正常退出。真实旧版升级、消费版 Windows 与中文输入法仍需另测。
 
 - 使用独立终端设置 `$env:HEARTPEN_TEST_NOVEL='full'`，运行 `.\build\desktop-smoke.test.exe -test.run=^TestDesktop$ -test.v`，实测百万字合成稿的 100 次切章、保存与素材关键词检索。设为 `cold` 可单测 WebView2 新配置下打开至正文可编辑的耗时。
+- 将同一变量设为 `selection`，运行上述命令验证长选区核对、返回正文定位、延迟预览失效和重新预览。该测试使用临时作品，不调用模型生成。
 - 新终端中设置 `$env:HEARTPEN_TEST_GRAPH='1'` 后执行 `go -C backend test -tags desktop,production,smoke -count=1 -v -run '^TestDesktop$' .`，测量 20 次翻页，每页 100 条关系、200 个节点。窗口测试使用最新的前端构建产物。
 - 执行 `.\scripts\build.ps1 -Acceptance` 同时生成测试版压缩包和 `build/heartpen-ai-acceptance.zip`。后者仅供内部测试。将它解压到装有 WebView2 的 Windows x64 测试机，退出心笔AI，运行 `.\test-desktop.ps1 -PreviousPackage 'D:\旧版\heartpen-ai-windows.zip'`。省略旧包时仅用占位文件验证回滚。测试在临时目录检查安装和程序替换，再通过同次编译的测试程序验证读写与只读窗口。
 - 签名构建使用 `.\scripts\build.ps1 -Thumbprint $thumbprint -TimestampServer $timestampServer -Acceptance`。需在当前用户或本机个人证书库提供带私钥的有效代码签名证书。主程序及三个脚本通过 SHA-256 签名、证书身份与时间戳验证后生成 `build/heartpen-ai-windows-signed.zip`。验收时传入独立核实的 `-Thumbprint $thumbprint`。默认生成的未签名包限内部测试。

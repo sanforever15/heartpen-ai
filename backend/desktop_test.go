@@ -151,6 +151,54 @@ func TestDesktop(t *testing.T) {
  window.runtime.EventsEmit('smoke:editable')
  if(sample.title==='长篇验收cold'){window.runtime.EventsEmit('smoke:result','通过');return}
  const api=window.go.main.App,save=api.SaveDraft,saves=[],changes=[],search=[]
+ if(sample.title==='长篇验收selection'){
+ const instruction=()=>document.querySelector('[aria-label="对话指令"]')
+ const local=await api.SaveProvider({channel:'local',model:'test',enabled:true,currency:'CNY',url:'http://127.0.0.1:18521/v1'},'')
+ const excerpt='雾'.repeat(70)+'🚤\n\n夜船抵岸。'
+ input(area(),'引子🌧\n'+excerpt+'\n尾声')
+ await pause(60)
+ const choose=(start,end)=>{
+ area().focus()
+ area().dispatchEvent(new FocusEvent('focusin',{bubbles:true}))
+ area().setSelectionRange(start,end)
+ area().dispatchEvent(new MouseEvent('mouseup',{bubbles:true}))
+ }
+ choose(5,5+excerpt.length)
+ await click('润色选区')
+ input(instruction(),'保留船名')
+ await click('展开 ↗')
+ const model=document.querySelector('[aria-label="本轮模型"]')
+ await wait(()=>Array.from(model.options).some(o=>o.value===local.id),'模型未加载')
+ model.value=local.id
+ model.dispatchEvent(new Event('change',{bubbles:true}))
+ const preview=api.PreviewContext
+ let release
+ api.PreviewContext=async q=>{
+ const result=await preview(q)
+ await new Promise(resolve=>{release=resolve})
+ return result
+ }
+ await click('预览并发送')
+ await wait(()=>release,'预览未返回')
+ input(instruction(),'改用倒叙')
+ release()
+ await wait(()=>!button('预览并发送').disabled,'等待预览超时')
+ if(button('确认发送')||instruction().value!=='改用倒叙')throw Error('旧预览仍可发送或覆盖了新指令')
+ api.PreviewContext=preview
+ await click('核对选区')
+ const review=document.querySelector('[aria-label="选区原文"]')
+ if(!review?.innerText.includes('第 2 至 4 段')||!review.innerText.includes('76 字')||!review.textContent.includes(excerpt))throw Error('长选区核对缺少段落、字数或原文')
+ await click('定位到正文')
+ await wait(()=>area()&&document.activeElement===area()&&area().value.slice(area().selectionStart,area().selectionEnd)===excerpt,'未定位到原选区')
+ await click('预览并发送')
+ await wait(()=>button('确认发送'),'无法重新预览')
+ const sent=document.querySelector('[aria-label="发送前预览"]').innerText
+ if(!sent.includes('改用倒叙')||!sent.includes('夜船抵岸')||sent.includes('尾声'))throw Error('重新预览内容错误')
+ await click('取消选区')
+ if(button('确认发送')||!button('预览并发送').disabled)throw Error('取消选区后仍可发送')
+ window.runtime.EventsEmit('smoke:result','通过')
+ return
+ }
  api.SaveDraft=async(...args)=>{const start=performance.now();const r=await save(...args);saves.push(performance.now()-start);return r}
  for(let n=1;n<=100;n++){
  input(area(),area().value+'。')

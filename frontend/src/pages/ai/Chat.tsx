@@ -1,4 +1,4 @@
-import { type RefObject, useEffect, useRef, useState } from 'react'
+import { type RefObject, useEffect, useMemo, useRef, useState } from 'react'
 import { FileDiff, Plus, Send, Square } from 'lucide-react'
 import { api, hasVisibleText } from '../../desktop'
 import { useApp } from '../../store'
@@ -25,11 +25,12 @@ export function DesktopChatPanel({instructionRef}:{instructionRef:RefObject<HTML
 }
 
 function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionRef?:RefObject<HTMLTextAreaElement>}) {
-  const { go, book, chapter, draft, setDraft, sel, flush, observer = '作者' } = useApp()
+  const { go, book, chapter, draft, setDraft, sel, flush, saveState, composing, observer = '作者' } = useApp()
   const { defaults, usable } = useModels()
   const [threads, setThreads] = useState<any[]>([])
   const [messages, setMessages] = useState<any[]>([])
-  const [preview, setPreview] = useState<any>()
+  const [pending, setPreview] = useState<any>()
+  const [checking, setChecking] = useState(null)
   const [proposal, setProposal] = useState<any>()
   const [pair,compare] = useState<string[]>([])
   const [recall, setRecall] = useState('')
@@ -42,6 +43,9 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
   const model = draft.model || defaults[task] || ''
   const memory = memoryPage[task]
   const needsSelection = (task==='改写'||task==='润色')&&!hasVisibleText(sel?.text??'')
+  const selected = !memory && observer === '作者' ? sel : null
+  const range = selected && (sel.start === sel.end ? '第 '+(sel.start+1)+' 段' : '第 '+(sel.start+1)+' 至 '+(sel.end+1)+' 段')
+  const summary = selected && range+' · '+sel.count+' 字'
   const codex = usable.find(p=>p.id===model)?.channel==='codex'
   const canUse = usable.some(p => p.id === model)
   const scope = JSON.stringify([book, chapter.id, observer])
@@ -49,6 +53,18 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
   const active = messages.find(r => r.status === 'running')
   const update = patch => setDraft({ ...draft, ...patch })
   const fail = e => setError(String(e))
+
+  // 保存草稿可能更新版本号，按预览实际读取的版本核对正文。
+  const form = useMemo(() => ({}), [task, model, thread, refs, recall, draft.text, draft.limit,
+    draft.history, draft.skipPlan, draft.planCount, sel?.start, sel?.end, sel?.from, sel?.to, sel?.text])
+  const preview = pending && pending.form === form && pending.request.version === chapter.version &&
+    saveState === 'saved' && canUse ? pending : null
+  useEffect(() => {
+    if (pending && !preview) {
+      setPreview(null)
+      setError('正文、选区或发送设置已变化，请重新预览。')
+    }
+  }, [pending, preview])
 
   useEffect(() => {
     if (refs.length) api.SearchNotes(book, '').then(setNotes).catch(fail)
@@ -93,7 +109,7 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
       const planCount=task==='大纲规划'?Number(draft.planCount??3):undefined
       if(task==='大纲规划'&&(!Number.isInteger(planCount)||planCount<1||planCount>30))throw Error('请规划 1 至 30 章')
       const current = await api.ReadChapter(book, chapter.id)
-      const s = observer === '作者' && !memory ? sel : null
+      const s = selected
       const selection = s && {
         first: current.blocks[s.start]?.id, last: current.blocks[s.end]?.id,
         from: s.from ?? 0, to: s.to ?? current.blocks[s.end]?.text.length,
@@ -106,7 +122,7 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
         recall: observer==='作者' && !memory ? recall.trim() : '',
         skipPlan: !!draft.skipPlan,
       })
-      setPreview({ ...result, op: crypto.randomUUID() })
+      setPreview({ ...result, form, op: crypto.randomUUID() })
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
@@ -116,11 +132,12 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
     try {
       await flush()
       const result=await api.PreviewContext({...r.request, providerId:model, history:false, skipPlan:!!draft.skipPlan, recall:recall.trim()})
-      setPreview({...result,op:crypto.randomUUID(),original:r.id})
+      setPreview({...result,form,op:crypto.randomUUID(),original:r.id})
     } catch(e){fail(e)}
     finally{setBusy(false)}
   }
   async function send() {
+    if (composing.current) return fail('请先完成中文选词')
     setBusy(true)
     setError('')
     try {
@@ -128,8 +145,9 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
       const r = await api.GetRun(book, id)
       if(preview.original)compare([preview.original,id])
       else {
-        update({ thread: r.request.thread, threadScope: scope, text: '' })
-        setRecall('')
+        setDraft(current => ({ ...current, thread: r.request.thread, threadScope: scope,
+          text: current.text === draft.text ? '' : current.text }))
+        setRecall(current => current === recall ? '' : current)
       }
       setMessages(rows => [...rows.filter(x => x.id !== id), r])
       setPreview(null)
@@ -169,7 +187,12 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
       {memory && <p className="callout warn sm">预览将包含本章全文、可见设定与前章摘要。不会附加选区或素材卡。</p>}
       {task==='大纲规划'&&<label className="row gap wrap sm">规划章数<input className="input" style={{width:80}} type="number" min={1} max={30} value={draft.planCount??3} onChange={e=>update({planCount:e.target.value})}/><span className="muted grow">每次 1 至 30 章，生成后可修改和勾选。</span></label>}
       {!memory && !refs.length && <label className="check sm"><input type="checkbox" checked={!!draft.history} onChange={e=>update({history:e.target.checked})}/>携带本会话最近 6 轮（同版本、视角和模型，排除素材）</label>}
-      {!memory && sel && observer === '作者' && <div className="excerpt">选区 · {sel.text.slice(0, 70)}</div>}
+      {selected && <div className="excerpt">
+        <div className="row sp"><b>{summary}</b>
+          <button className="btn sm ghost" disabled={busy} onClick={()=>setChecking(selected)}>核对选区</button>
+        </div>
+        <div style={{whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{sel.text.match(/^.{0,100}/su)[0]}</div>
+      </div>}
       {!memory && !!refs.length && <div className="tag-cloud">{refs.map(id => <button key={id} className="chip" onClick={() => {
         const next = refs.filter(x => x !== id)
         setNoteRefs(book, next)
@@ -197,6 +220,12 @@ function Chat({ compact = false, instructionRef }:{compact?:boolean,instructionR
           : <button className="btn primary" disabled={busy || !canUse || needsSelection} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
     </div>
+    {selected && checking === selected && <Drawer title="选区原文" width={540} onClose={()=>setChecking(null)}
+      sub={chapter.title+' · '+summary}
+      footer={<><button className="btn" onClick={()=>setChecking(null)}>返回对话</button>
+        <button className="btn primary" onClick={()=>{setChecking(null);go('C03',{selection:true})}}>定位到正文</button></>}>
+      <article style={pre}>{sel.text}</article>
+    </Drawer>}
     {proposal&&<OutlineProposal run={proposal} close={()=>setProposal(undefined)} />}
     {pair.length===2&&pair.every(id=>messages.some(r=>r.id===id))&&<Drawer title="同一指令 · 模型对照" width={880} onClose={()=>compare([])}>
       <div className="grid g2">{pair.map(id=>{const r=messages.find(x=>x.id===id);return <section className="card" key={id}><h4 style={pre}>{r.destination}</h4><p style={pre}>{r.text || (!r.error && '生成中…')}</p>{r.error && <p role="status" className="callout warn">{r.error}</p>}</section>})}</div>

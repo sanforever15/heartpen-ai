@@ -5,7 +5,7 @@ import { Ctx, moduleOf } from './store'
 
 const newDraft=()=>({task:'改写',text:'',refs:[],words:600,perspective:'作者'})
 type DraftTarget={chapter:string,block:string,paragraph:number,version:number,offset:number,query:string,number:number,total:number}
-type EditorFocus=string|DraftTarget
+type EditorFocus=string|DraftTarget|{selection:true}
 
 export function DesktopProvider({children}:{children:ReactNode}) {
   const [page,setPage]=useState('C01')
@@ -18,7 +18,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   const [drafts,updateDrafts]=useState({})
   const scope=JSON.stringify([book,chapter?.id,observer])
   const draft=drafts[scope]??newDraft()
-  const setDraft=(value:any)=>updateDrafts(prev=>({...prev,[scope]:value}))
+  const setDraft=(value:any)=>updateDrafts(prev=>({...prev,[scope]:typeof value==='function'?value(prev[scope]??newDraft()):value}))
   const [sel,setSel]=useState(null)
   const [prefs,setPrefs]=useState({fontSize:17,lineHeight:2,offline:false})
   const [providers,setProviders]=useState([])
@@ -140,7 +140,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
       else showToast('已替换当前选区，原文可在历史版本中查看')
     })
   }
-  function go(code:string){
+  function go(code:string,target?:EditorFocus){
     return run(async()=>{
       await flush()
       if(code==='C01') {
@@ -149,6 +149,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
         selection.review=undefined
         session.current=undefined;setProject(undefined);setChapter(undefined);setSections([]);setSel(null);updateDrafts({})
       } else if(book) setSections(await api.ListSections(book))
+      if(target)setFocus(target)
       setPage(code)
     })
   }

@@ -103,7 +103,22 @@ func (a *AI) fitContext(q models.AIRequest, p models.Provider, info *models.AIPr
 		if e != nil {
 			return "", e
 		}
-		rows, e := db.Query("SELECT data FROM ai_runs WHERE thread=? AND chapter=? AND json_extract(data,'$.status')='completed' ORDER BY rowid DESC LIMIT 6", q.Thread, q.ChapterID)
+		query := "SELECT data FROM ai_runs WHERE thread=? AND chapter=? AND json_extract(data,'$.status')='completed' ORDER BY rowid DESC LIMIT 6"
+		args := []any{q.Thread, q.ChapterID}
+		if q.OnlyTurns != nil {
+			info.HistorySkips = make(map[string]string)
+			for _, id := range q.OnlyTurns {
+				info.HistorySkips[id] = "未在最近六轮已完成的对话中找到"
+			}
+			// 已拒绝的回复不占六轮名额，只读取同一视角下已选轮次的编号和状态。
+			ids, _ := json.Marshal(q.OnlyTurns)
+			query = "SELECT data FROM (" + query + `) UNION ALL
+				SELECT json_object('id',id,'status','rejected') FROM ai_runs
+				WHERE id IN (SELECT value FROM json_each(?)) AND thread=? AND chapter=?
+				AND data->>'$.request.observer'=? AND data->>'$.status'='rejected'`
+			args = append(args, string(ids), q.Thread, q.ChapterID, q.Observer)
+		}
+		rows, e := db.Query(query, args...)
 		if e != nil {
 			return "", e
 		}
@@ -129,7 +144,28 @@ func (a *AI) fitContext(q models.AIRequest, p models.Provider, info *models.AIPr
 				continue
 			}
 			old := r.Request
-			if len(r.Rejected) > 0 || r.Scope != info.Scope || r.Destination != p.URL+" · "+p.Model || r.Undone || old.Observer != q.Observer || old.ProjectID != q.ProjectID || old.ProviderID != q.ProviderID || old.Version != q.Version || len(old.Refs) > 0 || old.Task == "前情摘要" || old.Task == "一致性检查" {
+			if r.Status == "rejected" {
+				info.HistorySkips[r.ID] = "回复已拒绝"
+				continue
+			}
+			if old.Observer != q.Observer || old.ProjectID != q.ProjectID || old.ProviderID != q.ProviderID || r.Destination != p.URL+" · "+p.Model || len(old.Refs) > 0 || old.Task == "前情摘要" || old.Task == "一致性检查" {
+				continue
+			}
+			reason := ""
+			switch {
+			case len(r.Rejected) > 0:
+				reason = "回复中有已拒绝的段落"
+			case r.Undone:
+				reason = "已撤销采纳"
+			case old.Version != q.Version:
+				reason = "章节版本已变化"
+			case r.Scope != info.Scope:
+				reason = "设定或规划已变化"
+			}
+			if reason != "" {
+				if info.HistorySkips != nil {
+					info.HistorySkips[r.ID] = reason
+				}
 				continue
 			}
 			changes, err := historyChanges(db, r)
@@ -137,15 +173,20 @@ func (a *AI) fitContext(q models.AIRequest, p models.Provider, info *models.AIPr
 				return "", err
 			}
 			if changes != "" {
+				if info.HistorySkips != nil {
+					info.HistorySkips[r.ID] = "依赖的历史对话已变化或无法核对"
+				}
 				continue
 			}
 			if !add(fmt.Sprintf("对话倒序%d", info.Turns+1), old.Task+" · 用户："+old.Text+"\n助手："+r.Text) {
 				info.Clipped = true
 				if q.OnlyTurns != nil {
+					info.HistorySkips[r.ID] = "剩余上下文空间不足"
 					continue
 				}
 				break
 			}
+			delete(info.HistorySkips, r.ID)
 			info.HistoryIDs = append(info.HistoryIDs, r.ID)
 			info.HistoryTurns = append(info.HistoryTurns, models.HistoryTurn{ID: r.ID, Task: old.Task, Instruction: old.Text, Reply: r.Text})
 			info.Turns = len(info.HistoryTurns)

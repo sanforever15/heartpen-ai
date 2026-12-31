@@ -140,6 +140,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const contextChanged = pick && (pick.task!==task || (model && pick.model!==model) || (thread && pick.thread!==thread))
   const includeHistory = !!draft.history && !memory && !refs.length && !contextChanged
   const onlyTurns = includeHistory ? pick?.keep : undefined
+  const skipped = onlyTurns ? Object.keys(pick.skips??{}).length : 0
   const carryHistory = includeHistory && onlyTurns?.length!==0
   const active = latest.find(r => r.status === 'running')
   const different = recovery?.text && draft.text && recovery.text !== draft.text
@@ -434,9 +435,9 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         recall: observer==='作者' && !memory ? recall.trim() : '',
         skipPlan: !!draft.skipPlan,
       })
-      const skipped = recheck ? onlyTurns.length-result.turns : 0
-      setPreview({ ...result, form, op: crypto.randomUUID(), skipped,
-        historyEdit:skipped ? {...pick,keep:result.request.onlyTurns??[]} : undefined })
+      setPreview({ ...result, form, op: crypto.randomUUID(),
+        historyEdit:result.historySkips ? {...pick,keep:result.request.onlyTurns??[],
+          skips:{...pick.skips,...result.historySkips}} : undefined })
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
@@ -449,7 +450,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     try {
       const result=await api.PreviewContext({...preview.request,history:!!keep.length,onlyTurns:keep.length?keep:undefined})
       setPreview(current=>current?.id===preview.id ? {...result,form,op:crypto.randomUUID(),
-        historyEdit:exclude ? {initial,keep,model,thread,task} : true} : current)
+        historyEdit:exclude ? {initial,keep,model,thread,task,skips:pick?.skips} : true} : current)
     } catch(e) {
       setPreview(null)
       fail(e)
@@ -696,7 +697,12 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       <h4>接收方</h4><p style={pre}>{preview.destination}</p>
       {preview.original&&<p className="callout info">复用原指令与选区，按当前设定重建上下文。不会附带原模型回复或历史对话。</p>}
       {!preview.original&&onlyTurns&&<div className="callout info mt sm wrap" role="status">
-        {preview.skipped ? '已跳过 '+preview.skipped+' 轮不可用的历史对话。' : '本次已排除 '+(pick.initial.length-preview.turns)+' 轮。'}返回修改后保留选择。
+        <div className="grow">
+          主动排除 {pick.initial.length-preview.turns-skipped} 轮。{skipped>0&&'已跳过 '+skipped+' 轮。'}返回修改后保留选择。
+          {skipped>0&&<ul className="mt-sm" aria-label="历史对话跳过原因">
+            {pick.initial.map((id,i)=>pick.skips[id]&&<li key={id}>初次预览倒序第 {i+1} 轮 · {pick.skips[id]}</li>)}
+          </ul>}
+        </div>
         <button className="btn sm" disabled={busy} onClick={()=>reviseHistory()}>还原历史选择</button>
       </div>}
       {preview.turns ? <details className="mt sm">

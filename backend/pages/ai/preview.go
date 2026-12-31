@@ -192,7 +192,11 @@ func (a *AI) PreviewAvailableHistory(q models.AIRequest) (models.AIPreview, erro
 	if q.History {
 		q.OnlyTurns = v.HistoryIDs
 	}
-	return a.PreviewContext(q)
+	recovered, err := a.PreviewContext(q)
+	if err == nil {
+		recovered.HistorySkips = v.HistorySkips
+	}
+	return recovered, err
 }
 
 func (a *AI) PreviewContext(q models.AIRequest) (models.AIPreview, error) {

@@ -34,21 +34,28 @@ type AIRequest struct {
 	SkipPlan   bool         `json:"skipPlan,omitempty"`
 }
 
+type HistoryTurn struct {
+	Task        string `json:"task"`
+	Instruction string `json:"instruction"`
+	Reply       string `json:"reply"`
+}
+
 type AIPreview struct {
-	ID          string    `json:"id"`
-	Token       string    `json:"token"`
-	Request     AIRequest `json:"request"`
-	Prompt      string    `json:"prompt"`
-	Destination string    `json:"destination"`
-	Input       int       `json:"input"`
-	Cost        *float64  `json:"cost"`
-	Currency    string    `json:"currency"`
-	Expires     time.Time `json:"-"`
-	Turns       int       `json:"turns"`
-	HistoryIDs  []string  `json:"-"`
-	PriorText   string    `json:"-"`
-	Clipped     bool      `json:"clipped"`
-	Scope       string    `json:"-"`
+	ID           string        `json:"id"`
+	Token        string        `json:"token"`
+	Request      AIRequest     `json:"request"`
+	Prompt       string        `json:"prompt"`
+	Destination  string        `json:"destination"`
+	Input        int           `json:"input"`
+	Cost         *float64      `json:"cost"`
+	Currency     string        `json:"currency"`
+	Expires      time.Time     `json:"-"`
+	Turns        int           `json:"turns"`
+	HistoryTurns []HistoryTurn `json:"historyTurns,omitempty"`
+	HistoryIDs   []string      `json:"-"`
+	PriorText    string        `json:"-"`
+	Clipped      bool          `json:"clipped"`
+	Scope        string        `json:"-"`
 }
 
 func (s *AISelection) Locate(blocks []store.Block) (int, int, int, int, error) {

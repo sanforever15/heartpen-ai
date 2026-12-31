@@ -659,7 +659,16 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       {warning}
       <h4>接收方</h4><p style={pre}>{preview.destination}</p>
       {preview.original&&<p className="callout info">复用原指令与选区，按当前设定重建上下文。不会附带原模型回复或历史对话。</p>}
-      <p className="sm mt">本轮携带 {preview.turns} 轮历史对话。历史内容仅作参考。</p>
+      {preview.turns ? <details className="mt sm">
+        <summary style={{cursor:'pointer'}}>核对本轮携带的 {preview.turns} 轮历史对话（从近到远）</summary>
+        {preview.historyTurns.map((turn,i)=><article key={i} className="card mt-sm">
+          <h4>倒序第 {i+1} 轮 · {turn.task}</h4>
+          <p className="muted mt-sm">原指令</p>
+          <p style={pre}>{turn.instruction||'（未填写指令）'}</p>
+          <p className="muted mt-sm">模型回复</p>
+          <p style={pre}>{turn.reply}</p>
+        </article>)}
+      </details> : <p className="sm mt">{preview.request.history?'已开启历史引用，本轮没有可带入的历史对话。':'本轮未携带历史对话。'}</p>}
       {preview.clipped && <p className="callout warn">已按上下文窗口精简章末、设定或对话，请核对下方实际内容。</p>}
       <p className="sm mt">保守预留输入 {preview.input} 词元，输出上限 {preview.request.limit} 词元</p>
       {preview.destination==='http://127.0.0.1:18521/v1 · heartpen-qwen'&&<div className="row gap">

@@ -135,7 +135,8 @@ func (a *AI) fitContext(q models.AIRequest, p models.Provider, info *models.AIPr
 				break
 			}
 			info.HistoryIDs = append(info.HistoryIDs, r.ID)
-			info.Turns++
+			info.HistoryTurns = append(info.HistoryTurns, models.HistoryTurn{Task: old.Task, Instruction: old.Text, Reply: r.Text})
+			info.Turns = len(info.HistoryTurns)
 		}
 	}
 	if q.Task == "续写" {

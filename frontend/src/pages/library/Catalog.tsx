@@ -149,7 +149,7 @@ export function Catalog() {
   }
   const close = () => setDetail(undefined)
   return <>
-    <PageHead title="小说搜索" desc="本地书单优先。仅在联网查询、重试或站外搜索时发送检索词。"
+    <PageHead title="小说搜索" desc="本地书单支持简繁体混合检索。仅在联网查询、重试或站外搜索时发送检索词。"
       actions={<><button className="btn" onClick={() => go('L05')}>我的素材卡</button><button className="btn primary" onClick={() => setDraft({...blank, title:q})}>新建书目</button></>} />
     <div className="card col gap">
       <div className="row gap wrap">

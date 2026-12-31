@@ -14,8 +14,11 @@ import (
 	"strings"
 	"sync"
 	"time"
+	"unicode/utf16"
+	"unsafe"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
+	"golang.org/x/sys/windows"
 	"golang.org/x/sys/windows/registry"
 	"heartpen-ai/internal/store"
 	"heartpen-ai/pages/models"
@@ -99,6 +102,25 @@ func LibraryDB(a *Library, book string) (*sql.DB, error) {
 	return a.Store.Project(book)
 }
 
+var mapCatalogText = windows.NewLazySystemDLL("kernel32.dll").NewProc("LCMapStringW")
+
+// 只转换检索副本，保留书目原文和联网检索词。
+func catalogKey(text string) string {
+	text = strings.ToLower(text)
+	if len(text) == 0 {
+		return text
+	}
+	const zhCN, simplifiedChinese = 0x0804, 0x02000000
+	src := utf16.Encode([]rune(text))
+	dst := make([]uint16, len(src))
+	n, _, _ := mapCatalogText.Call(zhCN, simplifiedChinese,
+		uintptr(unsafe.Pointer(&src[0])), uintptr(len(src)), uintptr(unsafe.Pointer(&dst[0])), uintptr(len(dst)))
+	if n == 0 {
+		return text
+	}
+	return string(utf16.Decode(dst[:n]))
+}
+
 func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, error) {
 	result := CatalogResult{Entries: []CatalogEntry{}}
 	q = strings.TrimSpace(q)
@@ -109,10 +131,7 @@ func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, err
 	if err != nil {
 		return result, err
 	}
-	terms, err := json.Marshal(strings.Fields(q))
-	if err != nil {
-		return result, err
-	}
+	terms := strings.Fields(catalogKey(q))
 	kind, err := reviewKindColumn(db)
 	if err != nil {
 		return result, err
@@ -125,9 +144,7 @@ func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, err
 	rows, err := db.Query(`SELECT e.id,title,author,edition,origin,star,count(g.source_id),count(*) FILTER (WHERE `+LocalRights+`),
 	coalesce(sum(`+count+`) FILTER (WHERE `+LocalRights+`),0)
 	FROM catalog_entries e LEFT JOIN sources s ON s.entry_id=e.id LEFT JOIN grants g ON g.source_id=s.id AND g.revoked=''
-	WHERE NOT EXISTS (
-		SELECT 1 FROM json_each(?) term WHERE instr(lower(title||' '||author||' '||edition||' '||origin),lower(term.value))=0
-	) GROUP BY e.id ORDER BY star DESC,e.rowid DESC`, today, today, string(terms))
+	GROUP BY e.id ORDER BY star DESC,e.rowid DESC`, today, today)
 	if err != nil {
 		return result, err
 	}
@@ -136,6 +153,12 @@ func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, err
 		var e CatalogEntry
 		if err = rows.Scan(&e.ID, &e.Title, &e.Author, &e.Edition, &e.Origin, &e.Star, &e.SourceCount, &e.AvailableCount, &e.ReviewCount); err != nil {
 			return result, err
+		}
+		if len(terms) > 0 {
+			key := catalogKey(e.Title + " " + e.Author + " " + e.Edition + " " + e.Origin)
+			if slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(key, term) }) {
+				continue
+			}
 		}
 		result.Entries = append(result.Entries, e)
 	}

@@ -441,16 +441,16 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
-  async function reviseHistory(exclude?:string) {
-    const ids=preview.historyTurns?.map(turn=>turn.id) ?? []
-    const initial=pick?.initial??ids
-    const keep:string[]=exclude ? ids.filter(id=>id!==exclude) : initial
+  async function reviseHistory(toggle?:string) {
+    const ids:string[]=preview.historyTurns?.map(turn=>turn.id) ?? []
+    const initial:string[]=pick?.initial??ids
+    const keep=toggle ? initial.filter(id=>id===toggle ? !ids.includes(id) : ids.includes(id)) : initial
     setBusy(true)
     setError('')
     try {
       const result=await api.PreviewContext({...preview.request,history:!!keep.length,onlyTurns:keep.length?keep:undefined})
       setPreview(current=>current?.id===preview.id ? {...result,form,op:crypto.randomUUID(),
-        historyEdit:exclude ? {initial,keep,model,thread,task,skips:pick?.skips} : true} : current)
+        historyEdit:keep.length===initial.length ? true : {initial,keep,model,thread,task,skips:pick?.skips}} : current)
     } catch(e) {
       setPreview(null)
       fail(e)
@@ -697,26 +697,34 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       <h4>接收方</h4><p style={pre}>{preview.destination}</p>
       {preview.original&&<p className="callout info">复用原指令与选区，按当前设定重建上下文。不会附带原模型回复或历史对话。</p>}
       {!preview.original&&onlyTurns&&<div className="callout info mt sm wrap" role="status">
-        <div className="grow">
+        <div style={{width:'100%'}}>
           主动排除 {pick.initial.length-preview.turns-skipped} 轮。{skipped>0&&'已跳过 '+skipped+' 轮。'}返回修改后保留选择。
+          <div className="row wrap gap-sm mt-sm">
+            {pick.initial.map((id,i)=>!onlyTurns.includes(id)&&!pick.skips?.[id]&&
+              <button key={id} className="chip" disabled={busy} aria-label={'恢复初次预览倒序第 '+(i+1)+' 轮'}
+                onClick={()=>reviseHistory(id)}>恢复第 {i+1} 轮</button>)}
+            <button className="btn sm" disabled={busy} onClick={()=>reviseHistory()}>{skipped?'尝试还原全部':'还原历史选择'}</button>
+          </div>
           {skipped>0&&<ul className="mt-sm" aria-label="历史对话跳过原因">
             {pick.initial.map((id,i)=>pick.skips[id]&&<li key={id}>初次预览倒序第 {i+1} 轮 · {pick.skips[id]}</li>)}
           </ul>}
         </div>
-        <button className="btn sm" disabled={busy} onClick={()=>reviseHistory()}>还原历史选择</button>
       </div>}
       {preview.turns ? <details className="mt sm">
         <summary style={{cursor:'pointer'}}>核对本轮携带的 {preview.turns} 轮历史对话（从近到远）</summary>
-        {preview.historyTurns.map((turn,i)=><article key={turn.id} className="card mt-sm">
-          <div className="row sp">
-            <h4>倒序第 {i+1} 轮 · {turn.task}</h4>
-            <button className="btn sm" disabled={busy} aria-label={'本次排除倒序第 '+(i+1)+' 轮'} onClick={()=>reviseHistory(turn.id)}>本次排除</button>
-          </div>
-          <p className="muted mt-sm">原指令</p>
-          <p style={pre}>{turn.instruction||'（未填写指令）'}</p>
-          <p className="muted mt-sm">模型回复</p>
-          <p style={pre}>{turn.reply}</p>
-        </article>)}
+        {preview.historyTurns.map((turn,i)=>{
+          const number=onlyTurns ? pick.initial.indexOf(turn.id)+1 : i+1
+          return <article key={turn.id} className="card mt-sm">
+            <div className="row sp">
+              <h4>倒序第 {number} 轮 · {turn.task}</h4>
+              <button className="btn sm" disabled={busy} aria-label={'本次排除倒序第 '+number+' 轮'} onClick={()=>reviseHistory(turn.id)}>本次排除</button>
+            </div>
+            <p className="muted mt-sm">原指令</p>
+            <p style={pre}>{turn.instruction||'（未填写指令）'}</p>
+            <p className="muted mt-sm">模型回复</p>
+            <p style={pre}>{turn.reply}</p>
+          </article>
+        })}
       </details> : <p className="sm mt">{preview.request.history?'已开启历史引用，本轮没有可带入的历史对话。':'本轮未携带历史对话。'}</p>}
       {preview.clipped && <p className="callout warn">已按上下文窗口精简章末、设定或对话，请核对下方实际内容。</p>}
       <p className="sm mt">保守预留输入 {preview.input} 词元，输出上限 {preview.request.limit} 词元</p>

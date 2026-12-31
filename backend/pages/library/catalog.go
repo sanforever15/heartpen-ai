@@ -14,7 +14,7 @@ import (
 	"strings"
 	"sync"
 	"time"
-	"unicode/utf16"
+	"unicode"
 	"unsafe"
 
 	"github.com/wailsapp/wails/v2/pkg/runtime"
@@ -102,23 +102,44 @@ func LibraryDB(a *Library, book string) (*sql.DB, error) {
 	return a.Store.Project(book)
 }
 
-var mapCatalogText = windows.NewLazySystemDLL("kernel32.dll").NewProc("LCMapStringW")
+// 一次读取 Windows 常用汉字和扩展 A 区的简体映射，避免逐卡转换 UTF-16。
+const firstHan = 0x3400
 
-// 只转换检索副本，保留书目原文和联网检索词。
-func catalogKey(text string) string {
-	text = strings.ToLower(text)
-	if len(text) == 0 {
-		return text
+var simplified = func() []uint16 {
+	src := make([]uint16, 0xa000-firstHan)
+	for i := range src {
+		src[i] = uint16(firstHan + i)
 	}
 	const zhCN, simplifiedChinese = 0x0804, 0x02000000
-	src := utf16.Encode([]rune(text))
 	dst := make([]uint16, len(src))
-	n, _, _ := mapCatalogText.Call(zhCN, simplifiedChinese,
+	n, _, _ := windows.NewLazySystemDLL("kernel32.dll").NewProc("LCMapStringW").Call(zhCN, simplifiedChinese,
 		uintptr(unsafe.Pointer(&src[0])), uintptr(len(src)), uintptr(unsafe.Pointer(&dst[0])), uintptr(len(dst)))
-	if n == 0 {
-		return text
+	if n != uintptr(len(src)) {
+		return src
 	}
-	return string(utf16.Decode(dst[:n]))
+	return dst
+}()
+
+func searchKey(text string) string {
+	return strings.Map(func(r rune) rune {
+		if i := int(r) - firstHan; i >= 0 && i < len(simplified) {
+			return rune(simplified[i])
+		}
+		return unicode.ToLower(r)
+	}, text)
+}
+
+func matchesTerms(terms []string, fields ...string) bool {
+	if len(terms) == 0 {
+		return true
+	}
+	key := searchKey(strings.Join(fields, " "))
+	for _, term := range terms {
+		if !strings.Contains(key, term) {
+			return false
+		}
+	}
+	return true
 }
 
 func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, error) {
@@ -131,7 +152,7 @@ func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, err
 	if err != nil {
 		return result, err
 	}
-	terms := strings.Fields(catalogKey(q))
+	terms := strings.Fields(searchKey(q))
 	kind, err := reviewKindColumn(db)
 	if err != nil {
 		return result, err
@@ -154,13 +175,9 @@ func (a *Library) SearchCatalog(book, q string, online bool) (CatalogResult, err
 		if err = rows.Scan(&e.ID, &e.Title, &e.Author, &e.Edition, &e.Origin, &e.Star, &e.SourceCount, &e.AvailableCount, &e.ReviewCount); err != nil {
 			return result, err
 		}
-		if len(terms) > 0 {
-			key := catalogKey(e.Title + " " + e.Author + " " + e.Edition + " " + e.Origin)
-			if slices.ContainsFunc(terms, func(term string) bool { return !strings.Contains(key, term) }) {
-				continue
-			}
+		if matchesTerms(terms, e.Title, e.Author, e.Edition, e.Origin) {
+			result.Entries = append(result.Entries, e)
 		}
-		result.Entries = append(result.Entries, e)
 	}
 	if err = rows.Err(); err != nil {
 		return result, err

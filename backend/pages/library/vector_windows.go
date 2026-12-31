@@ -43,10 +43,11 @@ func VectorRank(ctx context.Context, dir string, notes []LibraryNote, q string) 
 		notes = pool
 	}
 	texts := make([]string, len(notes))
+	key := searchKey(q)
 	var exact []int
 	for i, n := range notes {
 		text := n.Title + " " + n.Evidence + " " + n.Body
-		if strings.Contains(strings.ToLower(text), strings.ToLower(q)) && len(exact) < 20 {
+		if len(exact) < 20 && strings.Contains(searchKey(text), key) {
 			exact = append(exact, i)
 		}
 		r := []rune(text)

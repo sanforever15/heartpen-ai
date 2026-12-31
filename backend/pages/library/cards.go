@@ -96,20 +96,23 @@ func (a *Library) SearchNotes(book, q string) ([]LibraryNote, error) {
 
 func queryNotes(db *sql.DB, id, dest, q string) ([]LibraryNote, error) {
 	rows, err := db.Query(`SELECT n.id,n.title,n.body,n.evidence,group_concat(g.revision,',' ORDER BY s.source_id) FROM notes n JOIN note_sources s ON n.id=s.note_id LEFT JOIN grants g ON s.source_id=g.source_id
- WHERE (?='' OR n.id=?) AND instr(lower(n.title||n.body||n.evidence),lower(?))>0
+ WHERE (?='' OR n.id=?)
  GROUP BY n.id HAVING count(*)=sum(CASE WHEN `+LocalRights+` AND (?='' OR json_extract(g.rights,'$.destination')=?) THEN 1 ELSE 0 END)
- ORDER BY n.rowid DESC`, id, id, q, LibraryToday(), dest, dest)
+ ORDER BY n.rowid DESC`, id, id, LibraryToday(), dest, dest)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
+	terms := strings.Fields(searchKey(q))
 	notes := []LibraryNote{}
 	for rows.Next() {
 		var n LibraryNote
 		if err = rows.Scan(&n.ID, &n.Title, &n.Body, &n.Evidence, &n.Revision); err != nil {
 			return nil, err
 		}
-		notes = append(notes, n)
+		if matchesTerms(terms, n.Title, n.Body, n.Evidence) {
+			notes = append(notes, n)
+		}
 	}
 	return notes, rows.Err()
 }

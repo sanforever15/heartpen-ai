@@ -45,7 +45,8 @@ export function Cards() {
       <select aria-label="检索方式" className="select" style={{width:180}} value={mode} onChange={e=>setMode(e.target.value)}>
         <option value="keyword">关键词</option><option value="terms">字词与近义词重排</option><option value="vector">中文向量模型 · BGE</option>
       </select>
-      <span className="sm muted">{mode==='vector'?'仅本机计算，最多对 256 张候选卡排序，显示最相关的 20 张。':'只检索当前作品授权有效的素材卡。'}</span>
+      <span className="sm muted">{mode==='vector'?'仅本机计算，最多对 256 张候选卡排序，显示最相关的 20 张。':
+        mode==='keyword'?'支持简繁混搜。用空格分隔多个词，同一张卡需包含全部关键词。':'支持简繁混搜，优先显示直接命中的素材卡。'}</span>
     </div>
     {notice&&<p role="status" className="callout warn mt">{notice}</p>}
     {working?<p role="status" className="muted mt">正在本机检索…</p>:!cards.length ? <Empty title="暂无匹配的素材卡" desc="在拆书分析中核实并保存素材卡后可在这里检索。" /> :

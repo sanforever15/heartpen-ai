@@ -166,7 +166,7 @@ func WordScores(refs, lines []string) [][]float64 {
 }
 
 func RankNotes(notes []LibraryNote, q string) []LibraryNote {
-	q = strings.ToLower(q)
+	q = searchKey(q)
 	query := noteVector(q)
 	type candidate struct {
 		note   LibraryNote
@@ -176,7 +176,7 @@ func RankNotes(notes []LibraryNote, q string) []LibraryNote {
 	var matches []candidate
 	df := make(map[string]int)
 	for _, n := range notes {
-		text := n.Title + " " + n.Body + " " + n.Evidence
+		text := searchKey(n.Title + " " + n.Body + " " + n.Evidence)
 		vector := noteVector(text)
 		hit := false
 		for k := range vector {
@@ -185,7 +185,7 @@ func RankNotes(notes []LibraryNote, q string) []LibraryNote {
 				hit = true
 			}
 		}
-		exact := strings.Contains(strings.ToLower(text), q)
+		exact := strings.Contains(text, q)
 		if !hit && !exact {
 			continue
 		}

@@ -1,6 +1,6 @@
 import { lazy, type Dispatch, type RefObject, type SetStateAction, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { FileDiff, Plus, Send, Square, Star } from 'lucide-react'
-import { api, hasVisibleText } from '../../desktop'
+import { api, hasVisibleText, instructionError } from '../../desktop'
 import { useApp } from '../../store'
 import { Drawer, Empty, Modal, PageHead } from '../../ui'
 import { noteRefs, setNoteRefs } from '../library/selection'
@@ -119,6 +119,10 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const thread = chosen?.thread ?? (draft.threadScope === scope ? draft.thread : null) ?? recent?.items[0]?.thread ?? ''
   const active = latest.find(r => r.status === 'running')
   const different = recovery?.text && draft.text && recovery.text !== draft.text
+  const draftError = useMemo(()=>instructionError(draft.text || ''),[draft.text])
+  const canPreview = canUse && !needsSelection && !busy && !draftError
+  const combined = different ? draft.text+'\n'+recovery.text : ''
+  const appendError = instructionError(combined)
   const update = patch => setDraft({ ...draft, ...patch })
   const fail = e => setError(String(e))
 
@@ -468,10 +472,11 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         }}>撤销填入</button>}
       </div>
       {needsSelection&&<p className="sm muted" role="status">请在写作台选中需要{task}的正文，不能只选空白。</p>}
-      <textarea ref={input} className="textarea" style={{ minHeight: 65 }} aria-label="对话指令" value={draft.text || ''} placeholder={needsSelection?'可先填写修改要求':'输入指令，Ctrl + Enter 预览'} onChange={e => update({ text: e.target.value })} onKeyDown={e => {
+      {draftError&&<p id="instruction-error" className="callout warn sm" role="status">{draftError}</p>}
+      <textarea ref={input} className="textarea" style={{ minHeight: 65 }} aria-label="对话指令" aria-invalid={!!draftError} aria-describedby={draftError?'instruction-error':undefined} value={draft.text || ''} placeholder={needsSelection?'可先填写修改要求':'输入指令，Ctrl + Enter 预览'} onChange={e => update({ text: e.target.value })} onKeyDown={e => {
         if (!e.nativeEvent.isComposing && e.ctrlKey && e.key === 'Enter') {
           e.preventDefault()
-          if (canUse && !needsSelection && !busy && !active) prepare()
+          if (canPreview && !active) prepare()
         }
       }} />
       <div className="row gap-sm">
@@ -485,7 +490,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         {memory ? <button className="btn ghost sm" onClick={()=>go(memory)}>返回智能记忆</button> : observer === '作者' ? <button className="btn ghost sm" onClick={() => go('L05')}>＋ 引用素材</button> : <span className="sm muted">仅使用可见设定</span>}
         {!past&&away&&<button className="btn sm" onClick={jumpToLatest}>回到最新</button>}
         {active ? <button className="btn" onClick={() => api.CancelRun(book, active.id).catch(fail)}><Square size={13} />停止</button>
-          : <button className="btn primary" disabled={busy || !canUse || needsSelection} onClick={prepare}><Send size={13} />预览并发送</button>}
+          : <button className="btn primary" disabled={!canPreview} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
     </div>
     {favorites && !recovery && <Drawer title="常用指令" sub="本书当前视角 · 按收藏时间从新到旧" onClose={()=>setFavorites(undefined)}
@@ -515,10 +520,11 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     {recovery && <Modal title={recovery.source?'复用'+recovery.task+'指令':'恢复'+recovery.task+'任务'} onClose={()=>setRecovery(undefined)}
       footer={<><button className="btn" onClick={()=>setRecovery(undefined)}>取消</button>
         {different && <button className="btn" onClick={()=>restoreInstruction(recovery.text)}>替换当前指令</button>}
-        <button className="btn primary" onClick={()=>restoreInstruction(different ? draft.text+'\n'+recovery.text : recovery.text || draft.text || '')}>
+        <button className="btn primary" disabled={!!appendError} onClick={()=>restoreInstruction(combined || recovery.text || draft.text || '')}>
           {different?'追加原指令':recovery.source?'填入指令':'恢复到输入框'}
         </button></>}>
       {warning}
+      {appendError&&<p role="status" className="callout warn sm">无法追加。{appendError}</p>}
       {recovery.source && <div className="callout info row sp wrap gap-sm">
         <span className="grow" style={pre}>来源 · {chapterName(recovery.source)}<br/>用于 · {chapterName(chapter.id)}（当前会话）</span>
         <button className="btn sm" aria-pressed={!!recovery.favorite} disabled={busy} onClick={toggleFavorite}>

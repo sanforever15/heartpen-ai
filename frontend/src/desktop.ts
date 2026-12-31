@@ -1,6 +1,12 @@
 export const api = (globalThis as any).go?.main?.App
 export type Block = {id:string, text:string}
 export const hasVisibleText=(text:string)=>/[\p{L}\p{N}\p{P}\p{S}]/u.test(text)
+export function instructionError(text:string) {
+  const limit=64000
+  if(text.length*3<=limit)return ''
+  const excess=new TextEncoder().encode(text).length-limit
+  return excess>0 ? `指令上限为 ${limit} 字节，超出 ${excess} 字节，请精简后重试。` : ''
+}
 export function editBlocks(old:Block[], value:string) {
   const lines=value.split('\n')
   let left=0, end=lines.length, last=old.length

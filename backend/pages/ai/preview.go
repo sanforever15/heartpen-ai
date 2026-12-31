@@ -41,7 +41,11 @@ func (a *AI) compose(q models.AIRequest, p models.Provider, info *models.AIPrevi
 	if p.Channel == "codex" && q.Limit < 16 {
 		return "", errors.New("Codex 输出上限至少为 16 tokens")
 	}
-	if models.AITasks[q.Task] == "" || q.Limit < 1 || q.Limit > 16384 || len(q.Text) > 64000 || len(q.Thread) > 100 || len(q.Refs) > 24 || q.Task == "构思" && strings.TrimSpace(q.Text) == "" {
+	const instructionLimit = 64000
+	if len(q.Text) > instructionLimit {
+		return "", fmt.Errorf("INVALID_INPUT 指令上限为 %d 字节，超出 %d 字节，请精简后重试。", instructionLimit, len(q.Text)-instructionLimit)
+	}
+	if models.AITasks[q.Task] == "" || q.Limit < 1 || q.Limit > 16384 || len(q.Thread) > 100 || len(q.Refs) > 24 || q.Task == "构思" && strings.TrimSpace(q.Text) == "" {
 		return "", errors.New("INVALID_INPUT 请检查任务、指令和输出上限")
 	}
 	if q.Observer != "作者" && (q.Selection != nil || len(q.Refs) > 0 || q.Task != "构思" && q.Task != "剧情推演") {

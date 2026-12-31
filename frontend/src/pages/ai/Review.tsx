@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react'
-import { api } from '../../desktop'
+import { api, instructionError } from '../../desktop'
 import { useApp } from '../../store'
 import { Badge, Empty, Modal, PageHead } from '../../ui'
 import { pre } from './messageStyle'
@@ -146,6 +146,8 @@ export default function Candidates({ plot }: { plot: boolean }) {
   const preview = merge?.id===r.id && merge.version===chapter.version && merge.selected===selected && !r.applied ? merge : undefined
   const unchanged = preview && preview.start===preview.end && !preview.lines.length
   const canReuse = editing && s && !r.applied && observer==='作者'
+  const combined = reuse===r.id ? draft.text+'\n'+q.text : ''
+  const appendError = instructionError(combined)
   function retry(instruction:string) {
     const paragraphStart = first < 0 ? 0 : chapter.blocks.slice(0,first).reduce((n,b)=>n+b.text.length+1,0)
     const found = anchored && !conflict
@@ -164,7 +166,8 @@ export default function Candidates({ plot }: { plot: boolean }) {
     {canReuse && reuse===r.id && <Modal title={'沿用'+q.task+'指令'} onClose={()=>setReuse('')}
       footer={<><button className="btn" onClick={()=>setReuse('')}>取消</button>
         <button className="btn" onClick={()=>retry(q.text)}>替换当前指令</button>
-        <button className="btn primary" onClick={()=>retry(draft.text+'\n'+q.text)}>追加原指令</button></>}>
+        <button className="btn primary" disabled={!!appendError} onClick={()=>retry(combined)}>追加原指令</button></>}>
+      {appendError&&<p role="status" className="callout warn sm">无法追加。{appendError}</p>}
       <h4>当前未发送的指令</h4><p className="card mt-sm" style={pre}>{draft.text}</p>
       <h4 className="mt">候选稿原指令</h4><p className="card mt-sm" style={pre}>{q.text}</p>
       <p className="sm muted mt">返回写作台后可继续编辑，不会自动发送。</p>

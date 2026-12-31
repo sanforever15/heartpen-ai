@@ -6,6 +6,8 @@ import (
 	"errors"
 	"strconv"
 	"strings"
+
+	"heartpen-ai/pages/models"
 )
 
 func (a *Library) SaveNote(book, id, title string) (string, error) {
@@ -105,21 +107,70 @@ func (a *Library) ReadNoteRefs(book string, ids []string) ([]LibraryNote, error)
 	return queryNotes(db, ids, "", "")
 }
 
+func noteIDs(ids []string) ([]byte, error) {
+	if len(ids) > 20 {
+		return nil, errors.New("每次对话最多引用 20 张素材卡")
+	}
+	seen := make(map[string]bool)
+	for _, id := range ids {
+		if strings.TrimSpace(id) == "" || len(id) > 512 || seen[id] {
+			return nil, errors.New("素材卡编号无效或重复")
+		}
+		seen[id] = true
+	}
+	return json.Marshal(ids)
+}
+
+type NoteRef struct {
+	ID      string `json:"id"`
+	Title   string `json:"title"`
+	Blocked bool   `json:"blocked"`
+}
+
+// 仅向输入区返回本地可读的标题。预览和发送仍由 LibraryContext 核验完整授权。
+func (a *Library) CheckNoteRefs(book, providerID string, ids []string) ([]NoteRef, error) {
+	db, err := LibraryDB(a, book)
+	if err != nil {
+		return nil, err
+	}
+	data, err := noteIDs(ids)
+	if err != nil {
+		return nil, err
+	}
+	dest := ""
+	if providerID != "" {
+		p, err := models.LookupProvider(a.Models, providerID)
+		if err != nil || !p.Enabled {
+			return nil, errors.New("请选择可用的模型")
+		}
+		dest = p.URL + " · " + p.Model
+	}
+	rows, err := db.Query(`SELECT n.id,n.title,
+		?<>'' AND count(*)<>count(*) FILTER (WHERE json_extract(g.rights,'$.destination')=?)
+		FROM json_each(?) picked JOIN notes n ON n.id=picked.value
+		JOIN note_sources s ON n.id=s.note_id LEFT JOIN grants g ON s.source_id=g.source_id
+		GROUP BY n.id HAVING count(*)=count(*) FILTER (WHERE `+LocalRights+`)
+		ORDER BY picked.key`, dest, dest, string(data), LibraryToday())
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	refs := []NoteRef{}
+	for rows.Next() {
+		var ref NoteRef
+		if err := rows.Scan(&ref.ID, &ref.Title, &ref.Blocked); err != nil {
+			return nil, err
+		}
+		refs = append(refs, ref)
+	}
+	return refs, rows.Err()
+}
+
 func queryNotes(db *sql.DB, ids []string, dest, q string) ([]LibraryNote, error) {
 	join, order := "", "n.rowid DESC"
 	args := []any{}
 	if ids != nil {
-		if len(ids) > 20 {
-			return nil, errors.New("每次对话最多引用 20 张素材卡")
-		}
-		seen := make(map[string]bool)
-		for _, id := range ids {
-			if strings.TrimSpace(id) == "" || len(id) > 512 || seen[id] {
-				return nil, errors.New("素材卡编号无效或重复")
-			}
-			seen[id] = true
-		}
-		data, err := json.Marshal(ids)
+		data, err := noteIDs(ids)
 		if err != nil {
 			return nil, err
 		}

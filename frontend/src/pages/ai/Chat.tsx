@@ -13,6 +13,7 @@ const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
 type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string, turns?:number, reusable?:boolean}
 type Instruction = {task:string, text:string, planCount?:number, source?:string, id?:string, favorite?:boolean, archived?:boolean, selection?:{text:string}}
 type ChatPage = {items:ChatHit[], more:boolean, error?:string}
+type NoteRef = {id:string, title:string, blocked:boolean}
 type ThreadPage = {items:any[], page:number, more:boolean}
 type ChatSearch = {query:string, page:number, all:boolean, target?:ChatHit}
 type ReadingPoint = {id:string, prompt:boolean, fraction:number}
@@ -101,7 +102,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [refs, setRefs] = useState(() => observer === '作者' ? noteRefs(book) : [])
-  const [notes, setNotes] = useState<any[]>([])
+  const [checked,setChecked] = useState<{refs:string[], provider:string, notes:NoteRef[], error?:string}>()
   const scroll = useRef<HTMLDivElement>(null)
   const [away,setAway] = useState(false)
   const resume = useRef<ReadingPoint>(draft.chatView?.point)
@@ -114,13 +115,18 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const summary = selected && range+' · '+sel.count+' 字'
   const codex = usable.find(p=>p.id===model)?.channel==='codex'
   const canUse = usable.some(p => p.id === model)
+  const provider = canUse ? model : ''
+  const check = checked?.refs===refs && checked.provider===provider ? checked : undefined
+  const refWarning = memory || !refs.length ? '' : !check ? '正在核对素材授权…' : check.error ||
+    (check.notes.length!==refs.length ? '请移除已失效的素材卡。' :
+      check.notes.some(n=>n.blocked) ? '部分素材未授权给当前模型，请切换模型或移除标记的卡片。' : '')
   const scope = JSON.stringify([book, chapter.id, observer])
   const positionKey='chat-position:'+scope
   const thread = chosen?.thread ?? (draft.threadScope === scope ? draft.thread : null) ?? recent?.items[0]?.thread ?? ''
   const active = latest.find(r => r.status === 'running')
   const different = recovery?.text && draft.text && recovery.text !== draft.text
   const draftError = useMemo(()=>instructionError(draft.text || ''),[draft.text])
-  const canPreview = canUse && !needsSelection && !busy && !draftError
+  const canPreview = canUse && !needsSelection && !busy && !draftError && !refWarning
   const combined = different ? draft.text+'\n'+recovery.text : ''
   const appendError = instructionError(combined)
   const update = patch => setDraft({ ...draft, ...patch })
@@ -241,8 +247,14 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   }, [pending, preview])
 
   useEffect(() => {
-    if (refs.length) api.ReadNoteRefs(book, refs).then(setNotes).catch(fail)
-  }, [book])
+    setChecked(undefined)
+    if (memory || !refs.length) return
+    let live=true
+    api.CheckNoteRefs(book,provider,refs)
+      .then((notes:NoteRef[])=>{if(live)setChecked({refs,provider,notes})})
+      .catch(e=>{if(live)setChecked({refs,provider,notes:[],error:String(e)})})
+    return ()=>{live=false}
+  }, [book,provider,refs,memory])
   useEffect(() => {
     let live = true
     const point=!chosen && !draft.chatView && draft.threadScope!==scope && !sent ? savedPoint(positionKey) : undefined
@@ -457,11 +469,18 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         </div>
         <div style={{whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{sel.text.match(/^.{0,100}/su)[0]}</div>
       </div>}
-      {!memory && !!refs.length && <div className="tag-cloud">{refs.map(id => <button key={id} className="chip" onClick={() => {
-        const next = refs.filter(x => x !== id)
-        setNoteRefs(book, next)
-        setRefs(next)
-      }}>{notes.find(x => x.id === id)?.title || '移除引用'} ×</button>)}</div>}
+      {refWarning&&<div role="status" className="callout warn sm">{refWarning}
+        {check&&<button className="btn sm" onClick={()=>setRefs([...refs])}>重新核对</button>}
+      </div>}
+      {!memory && !!refs.length && <div className="tag-cloud">{refs.map((id,i)=>{
+        const note=check?.notes.find(n=>n.id===id)
+        const label=note ? note.title+(note.blocked?' · 未授权':'') : '素材 '+(i+1)+(check&&!check.error?' · 已失效':'')
+        return <button key={id} className="chip" aria-label={'移除引用 '+label} onClick={()=>{
+          const next=refs.filter(x=>x!==id)
+          setNoteRefs(book,next)
+          setRefs(next)
+        }}>{label} ×</button>
+      })}</div>}
       <div className="row gap-sm wrap">{availableTasks.map(t =>
         <button className={'chip ' + (t === task ? 'on' : '')} key={t} onClick={() => update({ task: t, model: '' })}>{t}</button>)}
         <button className="chip" disabled={busy||switching||!!active} onClick={()=>{setError('');setFavorites(allFavorites)}}><Star size={13}/>常用指令</button>

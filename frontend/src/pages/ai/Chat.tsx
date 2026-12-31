@@ -67,7 +67,7 @@ export function DesktopChatPanel({instructionRef}:{instructionRef:RefObject<HTML
 function Chat({ compact, instructionRef, search, setSearch }:{
   compact:boolean, instructionRef?:RefObject<HTMLTextAreaElement>, search:ChatSearch, setSearch:Dispatch<SetStateAction<ChatSearch>>
 }) {
-  const { go, book, chapter, sections, switchChapter, busy:switching, draft, setDraft, sel, flush, saveState, composing, observer = '作者' } = useApp()
+  const { go, book, chapter, sections, switchChapter, busy:switching, draft, setDraft, fillInstruction, sel, flush, saveState, composing, observer = '作者' } = useApp()
   const { defaults, usable } = useModels()
   const [recent,setRecent] = useState<ChatPage>()
   const [otherPage,setOtherPage] = useState<ChatPage>()
@@ -217,8 +217,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   }
 
   function restoreInstruction(text:string) {
-    update({task:recovery.task, text, history:false,
-      ...(recovery.task==='大纲规划' ? {planCount:recovery.planCount || 3} : {})})
+    fillInstruction(recovery.task,text,recovery.task==='大纲规划' ? recovery.planCount || 3 : undefined)
     setFavorites(undefined)
     setRecovery(undefined)
     setError('')
@@ -391,7 +390,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       if(preview.original)compare({original:preview.original,id})
       else {
         setDraft(current => ({ ...current, thread: r.request.thread, threadScope: scope,
-          text: current.text === draft.text ? '' : current.text }))
+          ...(current.text === draft.text ? {text:'',beforeFill:undefined} : {}) }))
         setRecall(current => current === recall ? '' : current)
       }
       setSent(id)
@@ -462,6 +461,11 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       <div className="row gap-sm wrap">{availableTasks.map(t =>
         <button className={'chip ' + (t === task ? 'on' : '')} key={t} onClick={() => update({ task: t, model: '' })}>{t}</button>)}
         <button className="chip" disabled={busy||switching||!!active} onClick={()=>{setError('');setFavorites(allFavorites)}}><Star size={13}/>常用指令</button>
+        {draft.beforeFill&&<button className="chip" disabled={busy||switching||!!active} title="恢复上次填入前的指令、任务和规划章数" onClick={()=>{
+          update({...draft.beforeFill,beforeFill:undefined})
+          setError('')
+          requestAnimationFrame(()=>input.current?.focus())
+        }}>撤销填入</button>}
       </div>
       {needsSelection&&<p className="sm muted" role="status">请在写作台选中需要{task}的正文，不能只选空白。</p>}
       <textarea ref={input} className="textarea" style={{ minHeight: 65 }} aria-label="对话指令" value={draft.text || ''} placeholder={needsSelection?'可先填写修改要求':'输入指令，Ctrl + Enter 预览'} onChange={e => update({ text: e.target.value })} onKeyDown={e => {

@@ -123,7 +123,7 @@ function revealSelection(el:HTMLTextAreaElement){
 
 export function DesktopWritingDesk(){
   const {book,sections,chapter,paras,edit,manual,go,run,flush,busy,composing,showToast,sel,setSel,focus,setFocus,switchChapter,
-    stepDraft,replaceDraft,applyReplacement,saveState,viewChapter,editor:input,draft,setDraft,observer}=useApp()
+    stepDraft,replaceDraft,applyReplacement,saveState,viewChapter,editor:input,draft,setDraft,fillInstruction,observer}=useApp()
   const [chat,toggle]=useState(true)
   const instruction=useRef<HTMLTextAreaElement>(null)
   const canRevise=observer==='作者'&&hasVisibleText(sel?.text??'')
@@ -238,7 +238,7 @@ export function DesktopWritingDesk(){
       select(el)
       el.focus()
       revealSelection(el)
-      setDraft({...draft,task,text:instruction,history:false})
+      fillInstruction(task,instruction)
       showToast(found?'已选中原文，请核对指令后预览':'原选区已变化，请重新选中要'+task+'的正文')
       setFocus('')
       return

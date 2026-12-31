@@ -18,7 +18,17 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   const [drafts,updateDrafts]=useState({})
   const scope=JSON.stringify([book,chapter?.id,observer])
   const draft=drafts[scope]??newDraft()
-  const setDraft=(value:any)=>updateDrafts(prev=>({...prev,[scope]:typeof value==='function'?value(prev[scope]??newDraft()):value}))
+  const setDraft=(value:any,action?:'fill')=>updateDrafts(prev=>{
+    const current=prev[scope]??newDraft()
+    const next=typeof value==='function'?value(current):value
+    const {text,task,planCount}=current
+    if(next.text===text&&next.task===task&&next.planCount===planCount)return {...prev,[scope]:next}
+    const beforeFill=action==='fill' ? {text,task,planCount} : undefined
+    return {...prev,[scope]:{...next,beforeFill}}
+  })
+  function fillInstruction(task:string,text:string,planCount?:number) {
+    setDraft(current=>({...current,task,text,planCount:planCount??current.planCount,history:false}),'fill')
+  }
   const [sel,setSel]=useState(null)
   const [prefs,setPrefs]=useState({fontSize:17,lineHeight:2,offline:false})
   const [providers,setProviders]=useState([])
@@ -171,7 +181,7 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   const value={
     desktop:true,editor,page,module:moduleOf(page),go,book,project,chapter,books,sections,paras,openBook,switchChapter,stepDraft,replaceDraft,applyReplacement,
     viewChapter:sections.findIndex(s=>s.id===chapter?.id)+1,setViewChapter:(n:number)=>switchChapter(sections[n-1].id),
-    jump:switchChapter,focus,setFocus,observer,setObserver,sel,setSel,draft,setDraft,prefs,setPrefs,providers,
+    jump:switchChapter,focus,setFocus,observer,setObserver,sel,setSel,draft,setDraft,fillInstruction,prefs,setPrefs,providers,
     ui,open:(k:string,v=true)=>setUi(u=>({...u,[k]:v})),close:(k:string)=>setUi(u=>({...u,[k]:false})),
     toast,setToast,showToast,busy,run,flush,reload,refresh,saveState,savedAt:chapter?.updated,
     edit:(text:string)=>session.current.edit(text),composing,

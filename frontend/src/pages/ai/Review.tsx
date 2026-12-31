@@ -9,7 +9,7 @@ type MergePreview = { id:string, version:number, selected:number[], start:number
 type Report = { id:string, outline:Match[], tasks:Match[], repeats:Match[], reminders:Match[], noReference:boolean, semantic:boolean, chapters:number, clipped:boolean }
 
 export default function Candidates({ plot }: { plot: boolean }) {
-  const { book, chapter, sections, draft, setDraft, go, reload, flush, observer, showToast } = useApp()
+  const { book, chapter, sections, draft, setDraft, fillInstruction, go, reload, flush, observer, showToast } = useApp()
   const [list, setList] = useState<any[]>([])
   const [selected, choose] = useState<number[]>([])
   const [confirmedVersion, confirm] = useState<number>()
@@ -20,6 +20,7 @@ export default function Candidates({ plot }: { plot: boolean }) {
   const [result, setResult] = useState<Report>()
   const [checking, setChecking] = useState(false)
   const [reuse, setReuse] = useState('')
+  const [branch,setBranch] = useState<{task:string,text:string}>()
   const r = list.find(row => row.id === draft.review) || list[0]
   const title = plot ? '剧情推演' : '改稿审阅'
   const q = r?.request
@@ -50,10 +51,16 @@ export default function Candidates({ plot }: { plot: boolean }) {
   useEffect(() => {setResult(undefined); load()}, [book, chapter.id, chapter.version, observer])
   const start = <button className="btn primary" onClick={() => { setDraft({ ...draft, task: plot ? '剧情推演' : editing ? q.task : '润色', model: '' }); go(plot ? 'A01' : 'C03') }}>{plot ? '推演新分支' : '去写作台选段'}</button>
   if (!r) return <Empty title={'本章暂无' + title + '结果'} action={start} />
-  function develop(task:string) {
-    const direction=task==='剧情推演'?'沿此分支推演三种后续，分别写出动机、代价和后果。':'把此分支展开为连续章节，逐章推进冲突。'
-    setDraft({...draft,task,model:'',history:false,text:[direction,'分支素材（仅供参考）'+JSON.stringify(lines[selected[0]]),draft.text].filter(Boolean).join('\n')})
+  function fillBranch(task:string,text:string) {
+    fillInstruction(task,text)
     go('A01')
+  }
+  function develop(task:string,direction:string) {
+    const text=direction+'\n分支素材（仅供参考）'+JSON.stringify(lines[selected[0]])
+    const error=instructionError(text)
+    if(error)return showToast(error)
+    if(draft.text)setBranch({task,text})
+    else fillBranch(task,text)
   }
   async function checkContinuation() {
     setBusy(true)
@@ -146,7 +153,7 @@ export default function Candidates({ plot }: { plot: boolean }) {
   const preview = merge?.id===r.id && merge.version===chapter.version && merge.selected===selected && !r.applied ? merge : undefined
   const unchanged = preview && preview.start===preview.end && !preview.lines.length
   const canReuse = editing && s && !r.applied && observer==='作者'
-  const combined = reuse===r.id ? draft.text+'\n'+q.text : ''
+  const combined = branch ? branch.text+'\n'+draft.text : reuse===r.id ? draft.text+'\n'+q.text : ''
   const appendError = instructionError(combined)
   function retry(instruction:string) {
     const paragraphStart = first < 0 ? 0 : chapter.blocks.slice(0,first).reduce((n,b)=>n+b.text.length+1,0)
@@ -156,13 +163,22 @@ export default function Candidates({ plot }: { plot: boolean }) {
       offset:paragraphStart+(found ? from : 0), text:found ? s.text : ''}})
   }
   return <>
-    <PageHead title={title} desc={plot ? '选择一个分支，仅追加到待审章纲。' : '逐段核对后生成新修订。候选稿不会自动写入事实。'} actions={<>
+    <PageHead title={title} desc={plot ? '选择一个分支，加入待审章纲或带回对话继续创作。' : '逐段核对后生成新修订。候选稿不会自动写入事实。'} actions={<>
       {canReuse && <button className="btn" disabled={busy} onClick={()=>{
         if(q.text && draft.text && draft.text!==q.text)setReuse(r.id)
         else retry(q.text || draft.text || '')
       }}>{q.text?'沿用改稿指令':'沿用改稿任务'}</button>}
       {start}
     </>} />
+    {branch && <Modal title={'用所选分支进行'+branch.task} onClose={()=>setBranch(undefined)}
+      footer={<><button className="btn" onClick={()=>setBranch(undefined)}>取消</button>
+        <button className="btn" onClick={()=>fillBranch(branch.task,branch.text)}>仅用分支</button>
+        <button className="btn primary" disabled={!!appendError} onClick={()=>fillBranch(branch.task,combined)}>合并当前指令</button></>}>
+      {appendError&&<p role="status" className="callout warn sm">无法合并。{appendError}</p>}
+      <p className="sm muted">合并会把当前指令放在分支之后。仅用分支会替换当前指令。填入后可撤销，不会自动发送。</p>
+      <h4 className="mt">分支指令</h4><p className="card mt-sm" style={pre}>{branch.text}</p>
+      <h4 className="mt">当前未发送的指令</h4><p className="card mt-sm" style={pre}>{draft.text}</p>
+    </Modal>}
     {canReuse && reuse===r.id && <Modal title={'沿用'+q.task+'指令'} onClose={()=>setReuse('')}
       footer={<><button className="btn" onClick={()=>setReuse('')}>取消</button>
         <button className="btn" onClick={()=>retry(q.text)}>替换当前指令</button>
@@ -243,7 +259,7 @@ export default function Candidates({ plot }: { plot: boolean }) {
       </div>}
       {lines.map((text, i) => <label key={i} className="fact mt-sm" style={{...pre, background:marked.has(i) && !plot && !r.undone ? 'var(--jade-soft)' : undefined}}>
         {repeated.has(i) && !r.rejected?.includes(i) && <Badge tone="amber">疑似重复</Badge>}
-        {(!r.applied || r.accepted) && <input id={'candidate-'+i} type={plot ? 'radio' : 'checkbox'} disabled={busy || !!r.applied || r.inOutline || r.rejected?.includes(i)} checked={marked.has(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />}
+        {(!r.applied || r.accepted) && <input id={'candidate-'+i} type={plot ? 'radio' : 'checkbox'} disabled={busy || !!r.applied || r.inOutline || r.rejected?.includes(i) || plot&&!visible.test(text)} checked={marked.has(i)} onChange={e => choose(plot ? [i] : e.target.checked ? [...selected, i] : selected.filter(n => n !== i))} />}
         <span className={aligned ? 'grow grid g2' : 'grow'}>
           {aligned && <span><b className="sm">第 {i+1} 段 · 选区原文</b><br/>{original[i] || '（空行）'}</span>}
           <span>
@@ -262,8 +278,9 @@ export default function Candidates({ plot }: { plot: boolean }) {
           : finalized && <span className="sm">本章已定稿，请预览后再确认采纳。</span>}
         {blocked && <span role="status">{emptyContinuation ? '请至少选择一段含可见文字的续写稿。' : '请取消勾选空白候选，保留对应原文。'}</span>}
         {plot&&observer==='作者'&&!q.refs?.length&&<>
-          <button className="btn" disabled={busy||!selected.length||stale} onClick={()=>develop('剧情推演')}>沿此分支推演</button>
-          <button className="btn" disabled={busy||!selected.length||stale} onClick={()=>develop('大纲规划')}>展开为章节</button>
+          <button className="btn" disabled={invalid||stale} onClick={()=>develop('剧情推演','沿此分支推演三种后续，分别写出动机、代价和后果。')}>沿此分支推演</button>
+          <button className="btn" disabled={invalid||stale} onClick={()=>develop('续写','沿所选分支续写小说正文，衔接已有情节，保持人物口吻和叙事视角。')}>沿此分支续写</button>
+          <button className="btn" disabled={invalid||stale} onClick={()=>develop('大纲规划','把此分支展开为连续章节，逐章推进冲突。')}>展开为章节</button>
         </>}
         {!grouped && <button className="btn" disabled={busy || !selected.length} onClick={()=>reject(selected)}>拒绝所选</button>}
         {grouped && <span className="sm muted">原文与候选段数不同，只能整组处理。</span>}

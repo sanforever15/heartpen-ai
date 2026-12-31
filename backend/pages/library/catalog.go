@@ -281,6 +281,9 @@ func catalogOrigin(site string) bool {
 	return site == "Open Library" || site == "Apple Books" || site == "中文维基文库"
 }
 
+const wikiSearch = "https://zh.wikisource.org/w/api.php?action=query&format=json&list=search&srnamespace=0&srlimit=10&srsearch="
+const wikiTitles = "https://api.wikimedia.org/core/v1/wikisource/zh/search/title?limit=10&q="
+
 func (result *CatalogResult) SearchOnline(ctx context.Context, client *http.Client, q string, only ...string) {
 	result.Failed = nil
 	sites := []struct {
@@ -290,7 +293,7 @@ func (result *CatalogResult) SearchOnline(ctx context.Context, client *http.Clie
 	}{
 		{name: "Open Library", endpoint: "https://openlibrary.org/search.json?fields=title,author_name,first_publish_year,key&limit=15&q="},
 		{name: "Apple Books", endpoint: "https://itunes.apple.com/search?media=ebook&entity=ebook&country=us&limit=15&term="},
-		{name: "中文维基文库", endpoint: "https://zh.wikisource.org/w/api.php?action=query&format=json&list=search&srnamespace=0&srlimit=10&srsearch="},
+		{name: "中文维基文库", endpoint: wikiSearch},
 	}
 	var wg sync.WaitGroup
 	for i := range sites {
@@ -354,9 +357,23 @@ func catalogProxy(req *http.Request) (*url.URL, error) {
 func QueryCatalog(ctx context.Context, client *http.Client, site, endpoint string) ([]CatalogEntry, error) {
 	ctx, cancel := context.WithTimeout(ctx, 12*time.Second)
 	defer cancel()
-	entries, err := fetchCatalog(ctx, client, site, endpoint)
-	// 仅对公开书目 GET 的断流重试一次，保留原代理、证书校验和总时限。
-	if ctx.Err() == nil && (errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)) {
+	first := ctx
+	term, wiki := strings.CutPrefix(endpoint, wikiSearch)
+	if wiki {
+		// 为同一文库的官方标题检索预留时间，沿用原代理和证书校验。
+		var stop context.CancelFunc
+		first, stop = context.WithTimeout(ctx, 5*time.Second)
+		defer stop()
+	}
+	entries, err := fetchCatalog(first, client, site, endpoint)
+	if err == nil || ctx.Err() != nil {
+		return entries, err
+	}
+	interrupted := errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF)
+	if wiki && (interrupted || errors.Is(first.Err(), context.DeadlineExceeded)) {
+		return fetchCatalog(ctx, client, site, wikiTitles+term)
+	}
+	if interrupted {
 		select {
 		case <-ctx.Done():
 			return nil, ctx.Err()
@@ -382,6 +399,10 @@ func fetchCatalog(ctx context.Context, client *http.Client, site, endpoint strin
 		return nil, errors.New("目录服务暂不可用")
 	}
 	var reply struct {
+		Pages []struct {
+			Title string
+			ID    int64
+		}
 		Query struct {
 			Search []struct {
 				Title  string
@@ -409,6 +430,12 @@ func fetchCatalog(ctx context.Context, client *http.Client, site, endpoint strin
 		}
 	}
 	switch {
+	case site == "中文维基文库" && reply.Pages != nil:
+		for _, page := range reply.Pages {
+			if page.ID > 0 {
+				add(page.Title, "", fmt.Sprintf("页面 %d", page.ID))
+			}
+		}
 	case site == "中文维基文库" && reply.Query.Search != nil:
 		for _, doc := range reply.Query.Search {
 			if doc.PageID > 0 {

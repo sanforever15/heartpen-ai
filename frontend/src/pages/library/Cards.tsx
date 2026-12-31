@@ -38,7 +38,17 @@ export function Cards() {
   },[book,q,mode,refresh])
   useEffect(()=>()=>{request.current++},[book])
   const missing=review && picked.some(id=>!review.some(n=>n.id===id))
+  const originalOrder=review?.map(n=>n.id).filter(id=>picked.includes(id))
   const remove=(id:string)=>pick(ids=>ids.filter(x=>x!==id))
+  function move(from:number,to:number,button:HTMLButtonElement) {
+    const next=[...picked]
+    next.splice(to,0,...next.splice(from,1))
+    pick(next)
+    requestAnimationFrame(()=>{
+      const target=button.disabled ? button.parentElement?.querySelector<HTMLButtonElement>('button:enabled') : button
+      target?.focus()
+    })
+  }
   function closeReview() {
     request.current++
     setChecking(false)
@@ -66,7 +76,7 @@ export function Cards() {
     <PageHead title="素材卡检索" desc="仅展示本地许可有效的素材。加入对话后，发送前将再次核验目的地与授权。"
       actions={<><button className="btn" onClick={()=>go('L04')}>拆书分析</button>
         {author&&<button className="btn primary" disabled={checking||!picked.length&&!noteRefs(book).length} onClick={checkRefs}>核对引用（{picked.length}）</button>}</>} />
-    {review&&<Drawer title="核对素材引用" sub={'已选 '+picked.length+' / 20 · 确认后更新本书作者对话的引用，不会自动发送'}
+    {review&&<Drawer title="核对素材引用" width={500} sub={'已选 '+picked.length+' / 20 · 确认后更新本书作者对话的引用，不会自动发送'}
       onClose={closeReview} footer={<>
         <button className="btn ghost" disabled={checking||!picked.length} onClick={()=>pick([])}>清空选择</button>
         <button className="btn" onClick={closeReview}>继续选择</button>
@@ -74,12 +84,21 @@ export function Cards() {
           {picked.length?'确认引用（'+picked.length+'）':'清除引用并返回'}</button>
       </>}>
       {missing&&<p className="callout warn" role="alert">部分素材已失效，请移除后再确认。</p>}
+      {picked.length>1&&<div className="row gap wrap">
+        <span className="grow sm muted">发送前预览会按下方顺序排列素材。</span>
+        <button className="btn sm" disabled={checking||missing||picked.every((id,i)=>id===originalOrder[i])}
+          onClick={()=>pick(originalOrder)}>还原顺序</button>
+      </div>}
       {['前情摘要','一致性检查'].includes(draft.task)&&<p className="callout info">当前任务不附带素材，请在对话中切换创作任务后再引用。</p>}
       {!picked.length&&<p className="muted">未选择素材卡。</p>}
       {picked.map((id,i)=>{
         const n=review.find(x=>x.id===id)
         return <div className="card mt-sm" key={id} style={{overflowWrap:'anywhere'}}>
-          <div className="row gap"><b className="grow">{i+1}. {n?.title||'已失效'}</b>
+          <div className="row gap-sm"><b className="grow">{i+1}. {n?.title||'已失效'}</b>
+            {picked.length>1&&<>
+              <button className="btn sm" disabled={checking||missing||i===0} aria-label={'上移第 '+(i+1)+' 张素材卡'} onClick={e=>move(i,i-1,e.currentTarget)}>上移</button>
+              <button className="btn sm" disabled={checking||missing||i===picked.length-1} aria-label={'下移第 '+(i+1)+' 张素材卡'} onClick={e=>move(i,i+1,e.currentTarget)}>下移</button>
+            </>}
             <button className="btn sm" disabled={checking} aria-label={'移除第 '+(i+1)+' 张素材卡'} onClick={()=>remove(id)}>移除</button></div>
           {n&&<details className="mt-sm"><summary>查看内容与证据</summary>
             <p style={{whiteSpace:'pre-wrap'}}>{n.body}</p>

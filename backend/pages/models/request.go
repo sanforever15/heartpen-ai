@@ -30,11 +30,13 @@ type AIRequest struct {
 	Text       string       `json:"text"`
 	Thread     string       `json:"thread"`
 	History    bool         `json:"history"`
+	OnlyTurns  []string     `json:"onlyTurns,omitempty"`
 	Recall     string       `json:"recall"`
 	SkipPlan   bool         `json:"skipPlan,omitempty"`
 }
 
 type HistoryTurn struct {
+	ID          string `json:"id"`
 	Task        string `json:"task"`
 	Instruction string `json:"instruction"`
 	Reply       string `json:"reply"`

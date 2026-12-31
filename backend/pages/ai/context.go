@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode/utf8"
 
@@ -92,6 +93,9 @@ func (a *AI) fitContext(q models.AIRequest, p models.Provider, info *models.AIPr
 			}
 		}
 	}
+	if q.OnlyTurns != nil && (len(q.OnlyTurns) == 0 || len(q.OnlyTurns) > 6) {
+		return "", errors.New("请保留 1 至 6 轮历史对话，或关闭历史引用")
+	}
 	if q.History && q.Thread != "" && len(q.Refs) == 0 && q.Task != "前情摘要" && q.Task != "一致性检查" {
 		db, e := a.Store.Project(q.ProjectID)
 		if e != nil {
@@ -119,6 +123,9 @@ func (a *AI) fitContext(q models.AIRequest, p models.Provider, info *models.AIPr
 		}
 		// 作品库使用单连接，读完最近六轮再追溯各自的历史。
 		for _, r := range recent {
+			if q.OnlyTurns != nil && !slices.Contains(q.OnlyTurns, r.ID) {
+				continue
+			}
 			old := r.Request
 			if len(r.Rejected) > 0 || r.Scope != info.Scope || r.Destination != p.URL+" · "+p.Model || r.Undone || old.Observer != q.Observer || old.ProjectID != q.ProjectID || old.ProviderID != q.ProviderID || old.Version != q.Version || len(old.Refs) > 0 || old.Task == "前情摘要" || old.Task == "一致性检查" {
 				continue
@@ -135,9 +142,12 @@ func (a *AI) fitContext(q models.AIRequest, p models.Provider, info *models.AIPr
 				break
 			}
 			info.HistoryIDs = append(info.HistoryIDs, r.ID)
-			info.HistoryTurns = append(info.HistoryTurns, models.HistoryTurn{Task: old.Task, Instruction: old.Text, Reply: r.Text})
+			info.HistoryTurns = append(info.HistoryTurns, models.HistoryTurn{ID: r.ID, Task: old.Task, Instruction: old.Text, Reply: r.Text})
 			info.Turns = len(info.HistoryTurns)
 		}
+	}
+	if q.OnlyTurns != nil && !slices.Equal(q.OnlyTurns, info.HistoryIDs) {
+		return "", errors.New("所选历史对话已变化或超出上下文窗口，请重新预览")
 	}
 	if q.Task == "续写" {
 		info.PriorText = cmp.Or(data["选区"], data["章末"], data["上一章结尾"])

@@ -428,12 +428,26 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
+  async function reviseHistory(exclude?:string) {
+    const ids=preview.historyTurns?.map(turn=>turn.id) ?? []
+    const keep:string[]=exclude ? ids.filter(id=>id!==exclude) : preview.initialTurns
+    setBusy(true)
+    setError('')
+    try {
+      const result=await api.PreviewContext({...preview.request,history:!!keep.length,onlyTurns:keep.length?keep:undefined})
+      setPreview(current=>current?.id===preview.id ? {...result,form,op:crypto.randomUUID(),
+        initialTurns:exclude ? preview.initialTurns??ids : undefined} : current)
+    } catch(e) {
+      setPreview(null)
+      fail(e)
+    } finally {setBusy(false)}
+  }
   async function alternate(r) {
     setBusy(true)
     setError('')
     try {
       await flush()
-      const result=await api.PreviewContext({...r.request, providerId:model, history:false, skipPlan:!!draft.skipPlan, recall:recall.trim()})
+      const result=await api.PreviewContext({...r.request, providerId:model, history:false, onlyTurns:undefined, skipPlan:!!draft.skipPlan, recall:recall.trim()})
       setPreview({...result,form,op:crypto.randomUUID(),original:r})
     } catch(e){fail(e)}
     finally{setBusy(false)}
@@ -659,10 +673,17 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       {warning}
       <h4>接收方</h4><p style={pre}>{preview.destination}</p>
       {preview.original&&<p className="callout info">复用原指令与选区，按当前设定重建上下文。不会附带原模型回复或历史对话。</p>}
+      {preview.initialTurns&&<div className="callout info mt sm wrap" role="status">
+        本次已排除 {preview.initialTurns.length-preview.turns} 轮。返回修改后恢复原设置。
+        <button className="btn sm" disabled={busy} onClick={()=>reviseHistory()}>还原历史选择</button>
+      </div>}
       {preview.turns ? <details className="mt sm">
         <summary style={{cursor:'pointer'}}>核对本轮携带的 {preview.turns} 轮历史对话（从近到远）</summary>
-        {preview.historyTurns.map((turn,i)=><article key={i} className="card mt-sm">
-          <h4>倒序第 {i+1} 轮 · {turn.task}</h4>
+        {preview.historyTurns.map((turn,i)=><article key={turn.id} className="card mt-sm">
+          <div className="row sp">
+            <h4>倒序第 {i+1} 轮 · {turn.task}</h4>
+            <button className="btn sm" disabled={busy} aria-label={'本次排除倒序第 '+(i+1)+' 轮'} onClick={()=>reviseHistory(turn.id)}>本次排除</button>
+          </div>
           <p className="muted mt-sm">原指令</p>
           <p style={pre}>{turn.instruction||'（未填写指令）'}</p>
           <p className="muted mt-sm">模型回复</p>

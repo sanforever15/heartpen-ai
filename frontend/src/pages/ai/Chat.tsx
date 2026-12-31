@@ -2,7 +2,7 @@ import { lazy, type Dispatch, type RefObject, type SetStateAction, Suspense, use
 import { FileDiff, Plus, Send, Square, Star } from 'lucide-react'
 import { api, hasVisibleText, instructionError } from '../../desktop'
 import { useApp } from '../../store'
-import { Drawer, Empty, Modal, PageHead } from '../../ui'
+import { Badge, Drawer, Empty, Modal, PageHead } from '../../ui'
 import { noteRefs, setNoteRefs } from '../library/selection'
 import { money, tasks, useModels } from '../models/useModels'
 import { pre } from './messageStyle'
@@ -103,6 +103,8 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const [error, setError] = useState('')
   const [refs, setRefs] = useState(() => observer === '作者' ? noteRefs(book) : [])
   const [checked,setChecked] = useState<{refs:string[], provider:string, notes:NoteRef[], error?:string}>()
+  const [refModel,setRefModel] = useState('')
+  const [confirmingRefs,setConfirmingRefs] = useState(false)
   const scroll = useRef<HTMLDivElement>(null)
   const [away,setAway] = useState(false)
   const resume = useRef<ReadingPoint>(draft.chatView?.point)
@@ -117,12 +119,16 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const canUse = usable.some(p => p.id === model)
   const provider = canUse ? model : ''
   const check = checked?.refs===refs && checked.provider===provider ? checked : undefined
-  const matches = !memory && refs.length && check && !check.error && check.notes.length===refs.length &&
+  const choices = !memory && refs.length && check && !check.error && check.notes.length===refs.length &&
     (!provider || check.notes.some(n=>n.blocked))
-    ? usable.filter(p=>check.notes.every(n=>n.allowed?.includes(p.id))) : undefined
+    ? usable.map(p=>({p, count:check.notes.filter(n=>n.allowed?.includes(p.id)).length}))
+      .filter(c=>c.count).sort((a,b)=>b.count-a.count) : undefined
+  const matches = choices?.filter(c=>c.count===refs.length)
+  const review = choices?.find(c=>c.p.id===refModel)
   const refWarning = memory || !refs.length ? '' : !check ? '正在核对素材授权…' : check.error ||
     (check.notes.length!==refs.length ? '请移除已失效的素材卡。' : !matches ? '' :
-      matches.length ? '以下模型可接收全部引用素材。' : '暂无模型可接收全部引用素材，请核对来源授权或移除不兼容的卡片。')
+      matches.length ? '以下模型可接收全部引用素材。' : choices.length ? '暂无模型可接收全部引用素材，可按模型选择保留的引用。' :
+      '暂无模型可接收这些素材，请核对来源授权和模型配置。')
   const scope = JSON.stringify([book, chapter.id, observer])
   const positionKey='chat-position:'+scope
   const thread = chosen?.thread ?? (draft.threadScope === scope ? draft.thread : null) ?? recent?.items[0]?.thread ?? ''
@@ -250,6 +256,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   }, [pending, preview])
 
   useEffect(() => {
+    closeRefReview()
     setChecked(undefined)
     if (memory || !refs.length) return
     let live=true
@@ -258,6 +265,30 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       .catch(e=>{if(live)setChecked({refs,provider,notes:[],error:String(e)})})
     return ()=>{live=false}
   }, [book,provider,refs,memory])
+  function closeRefReview() {
+    setRefModel('')
+    setConfirmingRefs(false)
+  }
+  useEffect(()=>{
+    if(!confirmingRefs || !check || !refModel)return
+    let live=true
+    api.CheckNoteRefs(book,refModel,check.refs).then((notes:NoteRef[])=>{
+      if(!live)return
+      if(notes.length!==check.notes.length || notes.some((n,i)=>{
+        const prior=check.notes[i]
+        const wasBlocked=!prior.allowed?.includes(refModel)
+        return n.id!==prior.id || n.title!==prior.title || n.blocked!==wasBlocked
+      }))throw Error('素材或授权已变化，已保留原引用，请重新核对。')
+      const keep=notes.filter(n=>!n.blocked).map(n=>n.id)
+      closeRefReview()
+      setNoteRefs(book,keep)
+      setRefs(keep)
+      setDraft(current=>({...current,model:refModel}))
+    }).catch(e=>{
+      if(live){closeRefReview();fail(e);setRefs([...check.refs])}
+    })
+    return ()=>{live=false}
+  },[book,check,refModel,confirmingRefs])
   useEffect(() => {
     let live = true
     const point=!chosen && !draft.chatView && draft.threadScope!==scope && !sent ? savedPoint(positionKey) : undefined
@@ -473,8 +504,10 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         <div style={{whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{sel.text.match(/^.{0,100}/su)[0]}</div>
       </div>}
       {refWarning&&<div role="status" className="callout warn sm wrap">{refWarning}
-        {matches?.map(p=><button key={p.id} className="chip" title={p.url} style={{overflowWrap:'anywhere'}}
+        {matches?.map(({p})=><button key={p.id} className="chip" title={p.url} style={{overflowWrap:'anywhere'}}
           disabled={busy||switching||!!active} onClick={()=>update({model:p.id})}>切换到 {p.name} · {p.model}</button>)}
+        {!!choices?.length&&!matches.length&&<button className="btn sm" disabled={busy||switching||!!active}
+          onClick={()=>{setError('');setRefModel((choices.find(c=>c.p.id===provider)??choices[0]).p.id)}}>按模型核对</button>}
         {check&&<button className="btn sm" onClick={()=>setRefs([...refs])}>重新核对</button>}
       </div>}
       {!memory && !!refs.length && <div className="tag-cloud">{refs.map((id,i)=>{
@@ -517,6 +550,24 @@ function Chat({ compact, instructionRef, search, setSearch }:{
           : <button className="btn primary" disabled={!canPreview} onClick={prepare}><Send size={13} />预览并发送</button>}
       </div>
     </div>
+    {review&&<Modal title="按模型核对引用" onClose={closeRefReview} footer={<>
+      <button className="btn" onClick={closeRefReview}>取消</button>
+      <button className="btn primary" disabled={confirmingRefs||busy||switching||!!active}
+        onClick={()=>setConfirmingRefs(true)}>{confirmingRefs?'正在核对…':'确认保留 '+review.count+' 张'}</button>
+    </>}>
+      <select className="select" aria-label="核对接收模型" value={refModel} disabled={confirmingRefs} onChange={e=>setRefModel(e.target.value)}>
+        {choices.map(({p,count})=><option key={p.id} value={p.id}>保留 {count}/{refs.length} 张 · {p.name} · {p.model}{p.id===provider?'（当前）':''}</option>)}
+      </select>
+      <p className="muted sm mt-sm" style={{overflowWrap:'anywhere'}}>{review.p.url}</p>
+      <ol>{check.notes.map((n,i)=>{
+        const keep=n.allowed?.includes(refModel)
+        return <li className="row gap mt-sm" key={n.id}>
+          <span className="grow" style={{overflowWrap:'anywhere'}}>{i+1}. {n.title}</span>
+          <Badge tone={keep?'green':'amber'}>{keep?'保留':'移除'}</Badge>
+        </li>
+      })}</ol>
+      <p className="sm mt" role="status">确认后使用所选模型，按原顺序保留 {review.count} 张，移除 {refs.length-review.count} 张引用。素材库不变，不会自动发送。</p>
+    </Modal>}
     {favorites && !recovery && <Drawer title="常用指令" sub="本书当前视角 · 按收藏时间从新到旧" onClose={()=>setFavorites(undefined)}
       footer={(favorites.page>0||favoriteResults?.more)&&<>
         <button className="btn sm" disabled={busy||!favorites.page} onClick={()=>setFavorites({...favorites,page:favorites.page-1})}>上一页</button>

@@ -102,6 +102,8 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
   const [refs, setRefs] = useState(() => observer === '作者' ? noteRefs(book) : [])
+  // 引用由全书共享，其他章节或素材页替换过清单后不能覆盖新选择。
+  const beforeFilter = draft.beforeFilter?.kept===noteRefs(book) ? draft.beforeFilter : undefined
   const [checked,setChecked] = useState<{refs:string[], provider:string, notes:NoteRef[], error?:string}>()
   const [refModel,setRefModel] = useState('')
   const [confirmingRefs,setConfirmingRefs] = useState(false)
@@ -283,7 +285,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       closeRefReview()
       setNoteRefs(book,keep)
       setRefs(keep)
-      setDraft(current=>({...current,model:refModel}))
+      setDraft(current=>({...current,model:refModel,beforeFilter:{refs:check.refs,kept:keep,model:current.model}}))
     }).catch(e=>{
       if(live){closeRefReview();fail(e);setRefs([...check.refs])}
     })
@@ -436,6 +438,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     setError('')
     try {
       const id = await api.StartRun(preview.id, preview.token, preview.op)
+      if(!preview.original && beforeFilter)setDraft(current=>({...current,beforeFilter:undefined}))
       const r = await api.GetRun(book, id)
       if(preview.original)compare({original:preview.original,id})
       else {
@@ -521,6 +524,14 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       })}</div>}
       <div className="row gap-sm wrap">{availableTasks.map(t =>
         <button className={'chip ' + (t === task ? 'on' : '')} key={t} onClick={() => update({ task: t, model: '' })}>{t}</button>)}
+        {!memory&&beforeFilter&&<button className="chip" disabled={busy||switching||!!active||!!preview}
+          title={'恢复筛选前的模型选择和 '+beforeFilter.refs.length+' 张引用，保留当前指令'} onClick={()=>{
+            setNoteRefs(book,beforeFilter.refs)
+            setRefs(beforeFilter.refs)
+            update({model:beforeFilter.model,beforeFilter:undefined})
+            setError('')
+            requestAnimationFrame(()=>input.current?.focus())
+          }}>撤销引用筛选</button>}
         <button className="chip" disabled={busy||switching||!!active} onClick={()=>{setError('');setFavorites(allFavorites)}}><Star size={13}/>常用指令</button>
         {draft.beforeFill&&<button className="chip" disabled={busy||switching||!!active} title="恢复上次填入前的指令、任务和规划章数" onClick={()=>{
           update({...draft.beforeFill,beforeFill:undefined})

@@ -20,7 +20,9 @@ export function DesktopProvider({children}:{children:ReactNode}) {
   const draft=drafts[scope]??newDraft()
   const setDraft=(value:any,action?:'fill')=>updateDrafts(prev=>{
     const current=prev[scope]??newDraft()
-    const next=typeof value==='function'?value(current):value
+    let next=typeof value==='function'?value(current):value
+    if(current.beforeFilter && next.beforeFilter===current.beforeFilter &&
+      (next.task!==current.task || next.model!==current.model))next={...next,beforeFilter:undefined}
     const {text,task,planCount}=current
     if(next.text===text&&next.task===task&&next.planCount===planCount)return {...prev,[scope]:next}
     const beforeFill=action==='fill' ? {text,task,planCount} : undefined

@@ -21,10 +21,10 @@ import { DesktopAI } from './pages/ai/Chat'
 import { DesktopProviders } from './pages/models/Providers'
 import { DesktopCosts } from './pages/models/Costs'
 import { Catalog } from './pages/library/Catalog'
-import { Analysis } from './pages/library/Analysis'
 import { DesktopStory } from './pages/shared/StoryWorkspace'
 import { DesktopSettings } from './pages/shared/Settings'
 
+const Analysis = lazy(() => import('./pages/library/Analysis').then(m => ({ default: m.Analysis })))
 const Cards = lazy(() => import('./pages/library/Cards').then(m => ({ default: m.Cards })))
 const ICONS: Record<string, any> = { creation: BookOpenText, ai: MessageSquareText, world: Globe2, people: Users, graph: Share2, library: Library, memory: Brain, models: Cpu }
 
@@ -44,7 +44,8 @@ const DESKTOP_VIEWS: Record<string, () => any> = {
   W01: DesktopStory, W03: DesktopStory, W04: DesktopStory, W05: DesktopStory,
   H01: DesktopStory, H02: DesktopStory, H03: DesktopStory,
   G01: DesktopStory, G04: DesktopStory,
-  L01: Catalog, L04: Analysis,
+  L01: Catalog,
+  L04: () => <Suspense fallback={<p role="status">正在打开拆书分析…</p>}><Analysis /></Suspense>,
   L05: () => <Suspense fallback={<p role="status">正在打开素材卡…</p>}><Cards /></Suspense>,
   M01: DesktopStory, M02: DesktopStory, M03: DesktopStory, M04: DesktopStory,
   P01: DesktopProviders, P03: DesktopProviders, P04: DesktopCosts,

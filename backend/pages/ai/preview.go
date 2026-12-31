@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -170,6 +171,28 @@ func addPlans(db store.StoryReader, q models.AIRequest, c creation.Chapter, data
 		}
 	}
 	return nil
+}
+
+func (a *AI) PreviewAvailableHistory(q models.AIRequest) (models.AIPreview, error) {
+	if !q.History || q.Thread == "" || len(q.Refs) > 0 || len(q.OnlyTurns) == 0 || len(q.OnlyTurns) > 6 || q.Task == "前情摘要" || q.Task == "一致性检查" {
+		return models.AIPreview{}, errors.New("请先选择本会话的历史对话")
+	}
+	for i, id := range q.OnlyTurns {
+		if len(id) != 32 || slices.Contains(q.OnlyTurns[:i], id) {
+			return models.AIPreview{}, errors.New("历史对话编号无效或重复")
+		}
+	}
+	v, err := a.PreviewContext(q)
+	if !errors.Is(err, errHistoryChanged) {
+		return v, err
+	}
+	// 只用核验通过的轮次重新生成预览，正式发送仍严格核验这份清单。
+	q.History = len(v.HistoryIDs) > 0
+	q.OnlyTurns = nil
+	if q.History {
+		q.OnlyTurns = v.HistoryIDs
+	}
+	return a.PreviewContext(q)
 }
 
 func (a *AI) PreviewContext(q models.AIRequest) (models.AIPreview, error) {

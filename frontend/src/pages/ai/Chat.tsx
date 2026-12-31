@@ -412,7 +412,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     trackScroll(el)
   }, [lastId,target])
 
-  async function prepare() {
+  async function prepare(recheck=false) {
     setBusy(true)
     setError('')
     try {
@@ -426,14 +426,17 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         from: s.from ?? 0, to: s.to ?? current.blocks[s.end]?.text.length,
         text: s.text,
       }
-      const result = await api.PreviewContext({
+      const previewContext = recheck ? api.PreviewAvailableHistory : api.PreviewContext
+      const result = await previewContext({
         projectId: book, chapterId: chapter.id, version: current.version, selection, planCount,
         text: draft.text || '', providerId: model, observer, refs:memory?[]:refs, task, thread,
         limit: Number(draft.limit || 2048), history: carryHistory, onlyTurns:carryHistory?onlyTurns:undefined,
         recall: observer==='作者' && !memory ? recall.trim() : '',
         skipPlan: !!draft.skipPlan,
       })
-      setPreview({ ...result, form, op: crypto.randomUUID() })
+      const skipped = recheck ? onlyTurns.length-result.turns : 0
+      setPreview({ ...result, form, op: crypto.randomUUID(), skipped,
+        historyEdit:skipped ? {...pick,keep:result.request.onlyTurns??[]} : undefined })
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
@@ -487,7 +490,11 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     } catch (e) { fail(e) }
     finally { setBusy(false) }
   }
-  const warning = error && <div role="alert" className="callout bad">{error}</div>
+  const historyChanged = /^(?:Error: )?HISTORY_CHANGED /
+  const warning = error && <div role="alert" className="callout bad wrap">{error.replace(historyChanged,'')}
+    {historyChanged.test(error)&&!preview&&!!onlyTurns?.length&&<button className="btn sm" disabled={!canPreview||switching||!!active}
+      onClick={()=>prepare(true)}>仅预览可用轮次</button>}
+  </div>
   const panel = <aside className="chat-side" aria-label="随文对话" style={{ minWidth: 0 }}>
     {compact && <header><b>随文对话</b><button className="btn sm ghost" disabled={busy||reading||switching} onClick={switchView}>展开 ↗</button></header>}
     {(hasEarlier||past) && <div className="row sp wrap gap-sm sm" style={{padding:'6px 12px'}} role="group" aria-label="对话翻页">
@@ -598,7 +605,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         {memory ? <button className="btn ghost sm" onClick={()=>go(memory)}>返回智能记忆</button> : observer === '作者' ? <button className="btn ghost sm" onClick={() => go('L05')}>＋ 引用素材</button> : <span className="sm muted">仅使用可见设定</span>}
         {!past&&away&&<button className="btn sm" onClick={jumpToLatest}>回到最新</button>}
         {active ? <button className="btn" onClick={() => api.CancelRun(book, active.id).catch(fail)}><Square size={13} />停止</button>
-          : <button className="btn primary" disabled={!canPreview} onClick={prepare}><Send size={13} />预览并发送</button>}
+          : <button className="btn primary" disabled={!canPreview} onClick={()=>prepare()}><Send size={13} />预览并发送</button>}
       </div>
     </div>
     {review&&<Modal title="按模型核对引用" onClose={closeRefReview} footer={<>
@@ -689,7 +696,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       <h4>接收方</h4><p style={pre}>{preview.destination}</p>
       {preview.original&&<p className="callout info">复用原指令与选区，按当前设定重建上下文。不会附带原模型回复或历史对话。</p>}
       {!preview.original&&onlyTurns&&<div className="callout info mt sm wrap" role="status">
-        本次已排除 {pick.initial.length-preview.turns} 轮。返回修改后保留选择。
+        {preview.skipped ? '已跳过 '+preview.skipped+' 轮不可用的历史对话。' : '本次已排除 '+(pick.initial.length-preview.turns)+' 轮。'}返回修改后保留选择。
         <button className="btn sm" disabled={busy} onClick={()=>reviseHistory()}>还原历史选择</button>
       </div>}
       {preview.turns ? <details className="mt sm">

@@ -121,14 +121,15 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const canUse = usable.some(p => p.id === model)
   const provider = canUse ? model : ''
   const check = checked?.refs===refs && checked.provider===provider ? checked : undefined
-  const choices = !memory && refs.length && check && !check.error && check.notes.length===refs.length &&
+  const missing = check && !check.error ? refs.length-check.notes.length : 0
+  const choices = !memory && refs.length && check && !check.error && !missing &&
     (!provider || check.notes.some(n=>n.blocked))
     ? usable.map(p=>({p, count:check.notes.filter(n=>n.allowed?.includes(p.id)).length}))
       .filter(c=>c.count).sort((a,b)=>b.count-a.count) : undefined
   const matches = choices?.filter(c=>c.count===refs.length)
   const review = choices?.find(c=>c.p.id===refModel)
   const refWarning = memory || !refs.length ? '' : !check ? '正在核对素材授权…' : check.error ||
-    (check.notes.length!==refs.length ? '请移除已失效的素材卡。' : !matches ? '' :
+    (missing ? '部分引用已失效，移除后可继续核对。' : !matches ? '' :
       matches.length ? '以下模型可接收全部引用素材。' : choices.length ? '暂无模型可接收全部引用素材，可按模型选择保留的引用。' :
       '暂无模型可接收这些素材，请核对来源授权和模型配置。')
   const scope = JSON.stringify([book, chapter.id, observer])
@@ -272,25 +273,26 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     setConfirmingRefs(false)
   }
   useEffect(()=>{
-    if(!confirmingRefs || !check || !refModel)return
+    if(!confirmingRefs || !check || (!refModel && !missing))return
     let live=true
-    api.CheckNoteRefs(book,refModel,check.refs).then((notes:NoteRef[])=>{
+    api.CheckNoteRefs(book,refModel||check.provider,check.refs).then((notes:NoteRef[])=>{
       if(!live)return
       if(notes.length!==check.notes.length || notes.some((n,i)=>{
         const prior=check.notes[i]
-        const wasBlocked=!prior.allowed?.includes(refModel)
+        const wasBlocked=missing ? prior.blocked : !prior.allowed?.includes(refModel)
         return n.id!==prior.id || n.title!==prior.title || n.blocked!==wasBlocked
       }))throw Error('素材或授权已变化，已保留原引用，请重新核对。')
-      const keep=notes.filter(n=>!n.blocked).map(n=>n.id)
+      const keep=notes.filter(n=>missing||!n.blocked).map(n=>n.id)
       closeRefReview()
       setNoteRefs(book,keep)
       setRefs(keep)
-      setDraft(current=>({...current,model:refModel,beforeFilter:{refs:check.refs,kept:keep,model:current.model}}))
+      setDraft(current=>({...current,model:missing?current.model:refModel,
+        beforeFilter:{refs:check.refs,kept:keep,model:current.model,missing}}))
     }).catch(e=>{
       if(live){closeRefReview();fail(e);setRefs([...check.refs])}
     })
     return ()=>{live=false}
-  },[book,check,refModel,confirmingRefs])
+  },[book,check,refModel,confirmingRefs,missing])
   useEffect(() => {
     let live = true
     const point=!chosen && !draft.chatView && draft.threadScope!==scope && !sent ? savedPoint(positionKey) : undefined
@@ -511,7 +513,9 @@ function Chat({ compact, instructionRef, search, setSearch }:{
           disabled={busy||switching||!!active} onClick={()=>update({model:p.id})}>切换到 {p.name} · {p.model}</button>)}
         {!!choices?.length&&!matches.length&&<button className="btn sm" disabled={busy||switching||!!active}
           onClick={()=>{setError('');setRefModel((choices.find(c=>c.p.id===provider)??choices[0]).p.id)}}>按模型核对</button>}
-        {check&&<button className="btn sm" onClick={()=>setRefs([...refs])}>重新核对</button>}
+        {!!missing&&<button className="btn sm" disabled={confirmingRefs||busy||switching||!!active}
+          onClick={()=>{setError('');setConfirmingRefs(true)}}>{confirmingRefs?'正在核对…':'移除失效引用（'+missing+'）'}</button>}
+        {check&&<button className="btn sm" disabled={confirmingRefs} onClick={()=>setRefs([...refs])}>重新核对</button>}
       </div>}
       {!memory && !!refs.length && <div className="tag-cloud">{refs.map((id,i)=>{
         const note=check?.notes.find(n=>n.id===id)
@@ -531,7 +535,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
             update({model:beforeFilter.model,beforeFilter:undefined})
             setError('')
             requestAnimationFrame(()=>input.current?.focus())
-          }}>撤销引用筛选</button>}
+          }}>{beforeFilter.missing?'撤销移除':'撤销引用筛选'}</button>}
         <button className="chip" disabled={busy||switching||!!active} onClick={()=>{setError('');setFavorites(allFavorites)}}><Star size={13}/>常用指令</button>
         {draft.beforeFill&&<button className="chip" disabled={busy||switching||!!active} title="恢复上次填入前的指令、任务和规划章数" onClick={()=>{
           update({...draft.beforeFill,beforeFill:undefined})

@@ -37,7 +37,8 @@ export function Cards() {
     return () => {clearTimeout(timer); stale = true}
   },[book,q,mode,refresh])
   useEffect(()=>()=>{request.current++},[book])
-  const missing=review && picked.some(id=>!review.some(n=>n.id===id))
+  const readable=review && picked.filter(id=>review.some(n=>n.id===id))
+  const missing=review && readable.length<picked.length
   const originalOrder=review?.map(n=>n.id).filter(id=>picked.includes(id))
   const remove=(id:string)=>pick(ids=>ids.filter(x=>x!==id))
   function move(from:number,to:number,button:HTMLButtonElement) {
@@ -83,7 +84,9 @@ export function Cards() {
         <button className="btn primary" disabled={checking||missing||!picked.length&&!noteRefs(book).length} onClick={checkRefs}>
           {picked.length?'确认引用（'+picked.length+'）':'清除引用并返回'}</button>
       </>}>
-      {missing&&<p className="callout warn" role="alert">部分素材已失效，请移除后再确认。</p>}
+      {missing&&<div className="callout warn wrap" role="alert">部分素材已失效，请移除后再确认。
+        <button className="btn sm" disabled={checking} onClick={()=>pick(readable)}>移除失效引用（{picked.length-readable.length}）</button>
+      </div>}
       {picked.length>1&&<div className="row gap wrap">
         <span className="grow sm muted">发送前预览会按下方顺序排列素材。</span>
         <button className="btn sm" disabled={checking||missing||picked.every((id,i)=>id===originalOrder[i])}

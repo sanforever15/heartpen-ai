@@ -91,14 +91,45 @@ func (a *Library) SearchNotes(book, q string) ([]LibraryNote, error) {
 	if len(q) > 512 {
 		return nil, errors.New("检索词过长")
 	}
-	return queryNotes(db, "", "", q)
+	return queryNotes(db, nil, "", q)
 }
 
-func queryNotes(db *sql.DB, id, dest, q string) ([]LibraryNote, error) {
-	rows, err := db.Query(`SELECT n.id,n.title,n.body,n.evidence,group_concat(g.revision,',' ORDER BY s.source_id) FROM notes n JOIN note_sources s ON n.id=s.note_id LEFT JOIN grants g ON s.source_id=g.source_id
- WHERE (?='' OR n.id=?)
+func (a *Library) ReadNoteRefs(book string, ids []string) ([]LibraryNote, error) {
+	db, err := LibraryDB(a, book)
+	if err != nil {
+		return nil, err
+	}
+	if len(ids) == 0 {
+		return []LibraryNote{}, nil
+	}
+	return queryNotes(db, ids, "", "")
+}
+
+func queryNotes(db *sql.DB, ids []string, dest, q string) ([]LibraryNote, error) {
+	join, order := "", "n.rowid DESC"
+	args := []any{}
+	if ids != nil {
+		if len(ids) > 20 {
+			return nil, errors.New("每次对话最多引用 20 张素材卡")
+		}
+		seen := make(map[string]bool)
+		for _, id := range ids {
+			if strings.TrimSpace(id) == "" || len(id) > 512 || seen[id] {
+				return nil, errors.New("素材卡编号无效或重复")
+			}
+			seen[id] = true
+		}
+		data, err := json.Marshal(ids)
+		if err != nil {
+			return nil, err
+		}
+		join, order = " JOIN json_each(?) picked ON picked.value=n.id", "picked.key"
+		args = append(args, string(data))
+	}
+	rows, err := db.Query(`SELECT n.id,n.title,n.body,n.evidence,group_concat(g.revision,',' ORDER BY s.source_id) FROM notes n`+join+`
+ JOIN note_sources s ON n.id=s.note_id LEFT JOIN grants g ON s.source_id=g.source_id
  GROUP BY n.id HAVING count(*)=sum(CASE WHEN `+LocalRights+` AND (?='' OR json_extract(g.rights,'$.destination')=?) THEN 1 ELSE 0 END)
- ORDER BY n.rowid DESC`, id, id, LibraryToday(), dest, dest)
+ ORDER BY `+order, append(args, LibraryToday(), dest, dest)...)
 	if err != nil {
 		return nil, err
 	}
@@ -124,16 +155,9 @@ func LibraryContext(db *sql.DB, ids []string, dest string) (string, error) {
 	if strings.TrimSpace(dest) == "" || len(ids) > 20 {
 		return "", errGrant
 	}
-	var notes []LibraryNote
-	for _, id := range ids {
-		if id == "" {
-			return "", errGrant
-		}
-		found, err := queryNotes(db, id, dest, "")
-		if err != nil || len(found) != 1 {
-			return "", errGrant
-		}
-		notes = append(notes, found[0])
+	notes, err := queryNotes(db, ids, dest, "")
+	if err != nil || len(notes) != len(ids) {
+		return "", errGrant
 	}
 	data, err := json.Marshal(notes)
 	return string(data), err

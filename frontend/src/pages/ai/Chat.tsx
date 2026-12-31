@@ -241,7 +241,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   }, [pending, preview])
 
   useEffect(() => {
-    if (refs.length) api.SearchNotes(book, '').then(setNotes).catch(fail)
+    if (refs.length) api.ReadNoteRefs(book, refs).then(setNotes).catch(fail)
   }, [book])
   useEffect(() => {
     let live = true

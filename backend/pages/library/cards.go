@@ -4,10 +4,9 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strconv"
 	"strings"
-
-	"heartpen-ai/pages/models"
 )
 
 func (a *Library) SaveNote(book, id, title string) (string, error) {
@@ -122,12 +121,13 @@ func noteIDs(ids []string) ([]byte, error) {
 }
 
 type NoteRef struct {
-	ID      string `json:"id"`
-	Title   string `json:"title"`
-	Blocked bool   `json:"blocked"`
+	ID      string   `json:"id"`
+	Title   string   `json:"title"`
+	Blocked bool     `json:"blocked"`
+	Allowed []string `json:"allowed,omitempty"`
 }
 
-// 仅向输入区返回本地可读的标题。预览和发送仍由 LibraryContext 核验完整授权。
+// 只返回本地可读的卡片标题和授权匹配结果。预览和发送仍由 LibraryContext 核验完整授权。
 func (a *Library) CheckNoteRefs(book, providerID string, ids []string) ([]NoteRef, error) {
 	db, err := LibraryDB(a, book)
 	if err != nil {
@@ -137,20 +137,31 @@ func (a *Library) CheckNoteRefs(book, providerID string, ids []string) ([]NoteRe
 	if err != nil {
 		return nil, err
 	}
-	dest := ""
-	if providerID != "" {
-		p, err := models.LookupProvider(a.Models, providerID)
-		if err != nil || !p.Enabled {
-			return nil, errors.New("请选择可用的模型")
+	providers, err := a.Models.ListProviders()
+	if err != nil {
+		return nil, err
+	}
+	offline := a.Store.Offline()
+	byDestination := make(map[string][]string)
+	valid := providerID == ""
+	for _, p := range providers {
+		if !p.Enabled || (offline && p.Channel != "local") || p.Valid() != nil {
+			continue
 		}
-		dest = p.URL + " · " + p.Model
+		dest := p.URL + " · " + p.Model
+		byDestination[dest] = append(byDestination[dest], p.ID)
+		valid = valid || p.ID == providerID
+	}
+	if !valid {
+		return nil, errors.New("请选择可用的模型")
 	}
 	rows, err := db.Query(`SELECT n.id,n.title,
-		?<>'' AND count(*)<>count(*) FILTER (WHERE json_extract(g.rights,'$.destination')=?)
+		min(coalesce(json_extract(g.rights,'$.destination'),'')),
+		max(coalesce(json_extract(g.rights,'$.destination'),''))
 		FROM json_each(?) picked JOIN notes n ON n.id=picked.value
 		JOIN note_sources s ON n.id=s.note_id LEFT JOIN grants g ON s.source_id=g.source_id
 		GROUP BY n.id HAVING count(*)=count(*) FILTER (WHERE `+LocalRights+`)
-		ORDER BY picked.key`, dest, dest, string(data), LibraryToday())
+		ORDER BY picked.key`, string(data), LibraryToday())
 	if err != nil {
 		return nil, err
 	}
@@ -158,9 +169,14 @@ func (a *Library) CheckNoteRefs(book, providerID string, ids []string) ([]NoteRe
 	refs := []NoteRef{}
 	for rows.Next() {
 		var ref NoteRef
-		if err := rows.Scan(&ref.ID, &ref.Title, &ref.Blocked); err != nil {
+		var first, last string
+		if err := rows.Scan(&ref.ID, &ref.Title, &first, &last); err != nil {
 			return nil, err
 		}
+		if first == last && first != "" {
+			ref.Allowed = byDestination[first]
+		}
+		ref.Blocked = providerID != "" && !slices.Contains(ref.Allowed, providerID)
 		refs = append(refs, ref)
 	}
 	return refs, rows.Err()

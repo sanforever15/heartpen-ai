@@ -13,7 +13,7 @@ const memoryPage = { '前情摘要': 'M01', '一致性检查': 'M04' }
 type ChatHit = {id:string, chapter:string, thread:string, task:string, stamp:string, prompt:boolean, excerpt:string, turns?:number, reusable?:boolean}
 type Instruction = {task:string, text:string, planCount?:number, source?:string, id?:string, favorite?:boolean, archived?:boolean, selection?:{text:string}}
 type ChatPage = {items:ChatHit[], more:boolean, error?:string}
-type NoteRef = {id:string, title:string, blocked:boolean}
+type NoteRef = {id:string, title:string, blocked:boolean, allowed?:string[]}
 type ThreadPage = {items:any[], page:number, more:boolean}
 type ChatSearch = {query:string, page:number, all:boolean, target?:ChatHit}
 type ReadingPoint = {id:string, prompt:boolean, fraction:number}
@@ -117,9 +117,12 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const canUse = usable.some(p => p.id === model)
   const provider = canUse ? model : ''
   const check = checked?.refs===refs && checked.provider===provider ? checked : undefined
+  const matches = !memory && refs.length && check && !check.error && check.notes.length===refs.length &&
+    (!provider || check.notes.some(n=>n.blocked))
+    ? usable.filter(p=>check.notes.every(n=>n.allowed?.includes(p.id))) : undefined
   const refWarning = memory || !refs.length ? '' : !check ? '正在核对素材授权…' : check.error ||
-    (check.notes.length!==refs.length ? '请移除已失效的素材卡。' :
-      check.notes.some(n=>n.blocked) ? '部分素材未授权给当前模型，请切换模型或移除标记的卡片。' : '')
+    (check.notes.length!==refs.length ? '请移除已失效的素材卡。' : !matches ? '' :
+      matches.length ? '以下模型可接收全部引用素材。' : '暂无模型可接收全部引用素材，请核对来源授权或移除不兼容的卡片。')
   const scope = JSON.stringify([book, chapter.id, observer])
   const positionKey='chat-position:'+scope
   const thread = chosen?.thread ?? (draft.threadScope === scope ? draft.thread : null) ?? recent?.items[0]?.thread ?? ''
@@ -469,7 +472,9 @@ function Chat({ compact, instructionRef, search, setSearch }:{
         </div>
         <div style={{whiteSpace:'nowrap',overflow:'hidden',textOverflow:'ellipsis'}}>{sel.text.match(/^.{0,100}/su)[0]}</div>
       </div>}
-      {refWarning&&<div role="status" className="callout warn sm">{refWarning}
+      {refWarning&&<div role="status" className="callout warn sm wrap">{refWarning}
+        {matches?.map(p=><button key={p.id} className="chip" title={p.url} style={{overflowWrap:'anywhere'}}
+          disabled={busy||switching||!!active} onClick={()=>update({model:p.id})}>切换到 {p.name} · {p.model}</button>)}
         {check&&<button className="btn sm" onClick={()=>setRefs([...refs])}>重新核对</button>}
       </div>}
       {!memory && !!refs.length && <div className="tag-cloud">{refs.map((id,i)=>{

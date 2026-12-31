@@ -1,3 +1,4 @@
+import { lazy, Suspense } from 'react'
 import { BookOpenText, MessageSquareText, Globe2, Users, Share2, Library, Brain, Cpu, Settings, WifiOff, Wifi, Check, Loader2, AlertTriangle } from 'lucide-react'
 import { MODULES, BOOKS } from './data'
 import { useApp } from './store'
@@ -21,10 +22,10 @@ import { DesktopProviders } from './pages/models/Providers'
 import { DesktopCosts } from './pages/models/Costs'
 import { Catalog } from './pages/library/Catalog'
 import { Analysis } from './pages/library/Analysis'
-import { Cards } from './pages/library/Cards'
 import { DesktopStory } from './pages/shared/StoryWorkspace'
 import { DesktopSettings } from './pages/shared/Settings'
 
+const Cards = lazy(() => import('./pages/library/Cards').then(m => ({ default: m.Cards })))
 const ICONS: Record<string, any> = { creation: BookOpenText, ai: MessageSquareText, world: Globe2, people: Users, graph: Share2, library: Library, memory: Brain, models: Cpu }
 
 const VIEWS: Record<string, () => any> = {
@@ -43,7 +44,8 @@ const DESKTOP_VIEWS: Record<string, () => any> = {
   W01: DesktopStory, W03: DesktopStory, W04: DesktopStory, W05: DesktopStory,
   H01: DesktopStory, H02: DesktopStory, H03: DesktopStory,
   G01: DesktopStory, G04: DesktopStory,
-  L01: Catalog, L04: Analysis, L05: Cards,
+  L01: Catalog, L04: Analysis,
+  L05: () => <Suspense fallback={<p role="status">正在打开素材卡…</p>}><Cards /></Suspense>,
   M01: DesktopStory, M02: DesktopStory, M03: DesktopStory, M04: DesktopStory,
   P01: DesktopProviders, P03: DesktopProviders, P04: DesktopCosts,
 }

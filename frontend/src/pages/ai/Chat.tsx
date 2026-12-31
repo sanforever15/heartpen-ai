@@ -120,7 +120,6 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const codex = usable.find(p=>p.id===model)?.channel==='codex'
   const canUse = usable.some(p => p.id === model)
   const provider = canUse ? model : ''
-  const includeHistory = !!draft.history && !memory && !refs.length
   const check = checked?.refs===refs && checked.provider===provider ? checked : undefined
   const missing = check && !check.error ? refs.length-check.notes.length : 0
   const choices = !memory && refs.length && check && !check.error && !missing &&
@@ -136,6 +135,12 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const scope = JSON.stringify([book, chapter.id, observer])
   const positionKey='chat-position:'+scope
   const thread = chosen?.thread ?? (draft.threadScope === scope ? draft.thread : null) ?? recent?.items[0]?.thread ?? ''
+  // 勾选时自动匹配最近六轮，逐轮排除后只允许使用当前草稿选定的编号。
+  const pick = draft.history?.keep ? draft.history : undefined
+  const contextChanged = pick && (pick.task!==task || (model && pick.model!==model) || (thread && pick.thread!==thread))
+  const includeHistory = !!draft.history && !memory && !refs.length && !contextChanged
+  const onlyTurns = includeHistory ? pick?.keep : undefined
+  const carryHistory = includeHistory && onlyTurns?.length!==0
   const active = latest.find(r => r.status === 'running')
   const different = recovery?.text && draft.text && recovery.text !== draft.text
   const draftError = useMemo(()=>instructionError(draft.text || ''),[draft.text])
@@ -260,8 +265,12 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   }, [pending, preview])
 
   useEffect(() => {
-    if(refs.length && draft.history)setDraft(current=>({...current,history:false}))
-  }, [refs,draft.history])
+    if(preview?.historyEdit)setDraft(current=>({...current,history:preview.historyEdit}))
+  }, [preview?.historyEdit])
+  useEffect(() => {
+    if(draft.history && (refs.length || contextChanged))
+      setDraft(current=>({...current,history:false}))
+  }, [refs,draft.history,contextChanged])
   useEffect(() => {
     closeRefReview()
     setChecked(undefined)
@@ -420,7 +429,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       const result = await api.PreviewContext({
         projectId: book, chapterId: chapter.id, version: current.version, selection, planCount,
         text: draft.text || '', providerId: model, observer, refs:memory?[]:refs, task, thread,
-        limit: Number(draft.limit || 2048), history: includeHistory,
+        limit: Number(draft.limit || 2048), history: carryHistory, onlyTurns:carryHistory?onlyTurns:undefined,
         recall: observer==='作者' && !memory ? recall.trim() : '',
         skipPlan: !!draft.skipPlan,
       })
@@ -430,13 +439,14 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   }
   async function reviseHistory(exclude?:string) {
     const ids=preview.historyTurns?.map(turn=>turn.id) ?? []
-    const keep:string[]=exclude ? ids.filter(id=>id!==exclude) : preview.initialTurns
+    const initial=pick?.initial??ids
+    const keep:string[]=exclude ? ids.filter(id=>id!==exclude) : initial
     setBusy(true)
     setError('')
     try {
       const result=await api.PreviewContext({...preview.request,history:!!keep.length,onlyTurns:keep.length?keep:undefined})
       setPreview(current=>current?.id===preview.id ? {...result,form,op:crypto.randomUUID(),
-        initialTurns:exclude ? preview.initialTurns??ids : undefined} : current)
+        historyEdit:exclude ? {initial,keep,model,thread,task} : true} : current)
     } catch(e) {
       setPreview(null)
       fail(e)
@@ -458,7 +468,10 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     setError('')
     try {
       const id = await api.StartRun(preview.id, preview.token, preview.op)
-      if(!preview.original && beforeFilter)setDraft(current=>({...current,beforeFilter:undefined}))
+      if(!preview.original && (beforeFilter||pick)){
+        setPreview(null)
+        setDraft(current=>({...current,beforeFilter:undefined,history:pick?false:current.history}))
+      }
       const r = await api.GetRun(book, id)
       if(preview.original)compare({original:preview.original,id})
       else {
@@ -520,8 +533,10 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       {memory && <p className="callout warn sm">预览将包含本章全文、可见设定与前章摘要。不会附加选区或素材卡。</p>}
       {task==='大纲规划'&&<label className="row gap wrap sm">规划章数<input className="input" style={{width:80}} type="number" min={1} max={30} value={draft.planCount??3} onChange={e=>update({planCount:e.target.value})}/><span className="muted grow">每次 1 至 30 章，生成后可修改和勾选。</span></label>}
       {!memory && <label className="check sm">
-        <input type="checkbox" disabled={!!refs.length} checked={includeHistory} onChange={e=>update({history:e.target.checked})}/>
-        {refs.length?'引用素材时不携带历史对话，移除全部引用后可重新勾选。':'携带本会话最近 6 轮（同版本、视角和模型，排除素材）'}
+        <input type="checkbox" disabled={!!refs.length} checked={carryHistory} onChange={e=>update({history:e.target.checked})}/>
+        {refs.length?'引用素材时不携带历史对话，移除全部引用后可重新勾选。':
+          onlyTurns?.length===0?'携带本会话历史（已全部排除，勾选后重新匹配）':
+          onlyTurns?'携带本会话已选的 '+onlyTurns.length+' 轮（预览中可还原）':'携带本会话最近 6 轮（同版本、视角和模型，排除素材）'}
       </label>}
       {selected && <div className="excerpt">
         <div className="row sp"><b>{summary}</b>
@@ -673,8 +688,8 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       {warning}
       <h4>接收方</h4><p style={pre}>{preview.destination}</p>
       {preview.original&&<p className="callout info">复用原指令与选区，按当前设定重建上下文。不会附带原模型回复或历史对话。</p>}
-      {preview.initialTurns&&<div className="callout info mt sm wrap" role="status">
-        本次已排除 {preview.initialTurns.length-preview.turns} 轮。返回修改后恢复原设置。
+      {!preview.original&&onlyTurns&&<div className="callout info mt sm wrap" role="status">
+        本次已排除 {pick.initial.length-preview.turns} 轮。返回修改后保留选择。
         <button className="btn sm" disabled={busy} onClick={()=>reviseHistory()}>还原历史选择</button>
       </div>}
       {preview.turns ? <details className="mt sm">

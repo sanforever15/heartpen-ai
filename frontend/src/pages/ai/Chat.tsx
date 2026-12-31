@@ -120,6 +120,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
   const codex = usable.find(p=>p.id===model)?.channel==='codex'
   const canUse = usable.some(p => p.id === model)
   const provider = canUse ? model : ''
+  const includeHistory = !!draft.history && !memory && !refs.length
   const check = checked?.refs===refs && checked.provider===provider ? checked : undefined
   const missing = check && !check.error ? refs.length-check.notes.length : 0
   const choices = !memory && refs.length && check && !check.error && !missing &&
@@ -248,7 +249,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
 
   // 保存草稿可能更新版本号，按预览实际读取的版本核对正文。
   const form = useMemo(() => ({}), [task, model, thread, refs, recall, draft.text, draft.limit,
-    draft.history, draft.skipPlan, draft.planCount, sel?.start, sel?.end, sel?.from, sel?.to, sel?.text])
+    includeHistory, draft.skipPlan, draft.planCount, sel?.start, sel?.end, sel?.from, sel?.to, sel?.text])
   const preview = pending && pending.form === form && pending.request.version === chapter.version &&
     saveState === 'saved' && canUse ? pending : null
   useEffect(() => {
@@ -258,6 +259,9 @@ function Chat({ compact, instructionRef, search, setSearch }:{
     }
   }, [pending, preview])
 
+  useEffect(() => {
+    if(refs.length && draft.history)setDraft(current=>({...current,history:false}))
+  }, [refs,draft.history])
   useEffect(() => {
     closeRefReview()
     setChecked(undefined)
@@ -416,7 +420,7 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       const result = await api.PreviewContext({
         projectId: book, chapterId: chapter.id, version: current.version, selection, planCount,
         text: draft.text || '', providerId: model, observer, refs:memory?[]:refs, task, thread,
-        limit: Number(draft.limit || 2048), history: !!draft.history && !memory && !refs.length,
+        limit: Number(draft.limit || 2048), history: includeHistory,
         recall: observer==='作者' && !memory ? recall.trim() : '',
         skipPlan: !!draft.skipPlan,
       })
@@ -501,7 +505,10 @@ function Chat({ compact, instructionRef, search, setSearch }:{
       {!usable.length && <div className="callout warn sm">暂无可用模型<button className="btn sm" onClick={() => go('P01')}>配置连接</button></div>}
       {memory && <p className="callout warn sm">预览将包含本章全文、可见设定与前章摘要。不会附加选区或素材卡。</p>}
       {task==='大纲规划'&&<label className="row gap wrap sm">规划章数<input className="input" style={{width:80}} type="number" min={1} max={30} value={draft.planCount??3} onChange={e=>update({planCount:e.target.value})}/><span className="muted grow">每次 1 至 30 章，生成后可修改和勾选。</span></label>}
-      {!memory && !refs.length && <label className="check sm"><input type="checkbox" checked={!!draft.history} onChange={e=>update({history:e.target.checked})}/>携带本会话最近 6 轮（同版本、视角和模型，排除素材）</label>}
+      {!memory && <label className="check sm">
+        <input type="checkbox" disabled={!!refs.length} checked={includeHistory} onChange={e=>update({history:e.target.checked})}/>
+        {refs.length?'引用素材时不携带历史对话，移除全部引用后可重新勾选。':'携带本会话最近 6 轮（同版本、视角和模型，排除素材）'}
+      </label>}
       {selected && <div className="excerpt">
         <div className="row sp"><b>{summary}</b>
           <button className="btn sm ghost" disabled={busy} onClick={()=>setChecking(selected)}>核对选区</button>
